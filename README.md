@@ -45,9 +45,49 @@ Expected line counts: 7,244 in `fcd.csv` (7,243 vehicle states + header) and
 `--out` is a filename prefix rather than a directory path, so make sure the
 directory exists and keep the trailing `/`.
 
+## Use psim2 in place of SUMO
+
+From the repository root, install the engine, launcher and standalone converter in a local prefix. The launcher uses the Python 3.9+ standard library.
+
+```sh
+make -j4
+make install PREFIX="$HOME/.local"
+export SUMO_BINARY="$HOME/.local/bin/psim2-sumo"
+"$SUMO_BINARY" -c examples/signal/scene.sumocfg --tripinfo-output trips.xml --fcd-output trace.xml.gz --summary-output summary.xml
+```
+
+The example runs for 120 seconds. With the included fixed demand, psim2 and SUMO 1.28.0 both produce three completed trips and 121 vehicle records across 120 FCD timesteps. Recreate the network with `python3 examples/signal/generate.py` using SUMO 1.28.0 netgenerate. The native grid example above has a separate demand file and regression baseline.
+
+For existing TraCI scripts, point `SUMO_BINARY` to the installed launcher or the absolute path of `tools/psim2-sumo`. Use an environment containing the SUMO 1.28.0 client, or put its `$SUMO_HOME/tools` directory on `PYTHONPATH`. The script can keep its usual SUMO lookup and startup calls.
+
+```python
+import sumolib
+import traci
+
+traci.start([sumolib.checkBinary("sumo"), "-c", "examples/signal/scene.sumocfg"])
+try:
+    while traci.simulation.getMinExpectedNumber():
+        traci.simulationStep()
+    print(traci.simulation.getTime())
+finally:
+    traci.close()
+```
+
+- Configuration input paths are relative to the configuration file. Command-line paths are relative to the working directory. A network alone is sufficient to start a controller. A client can step beyond the configured end time and closes its own connection.
+- Set `PSIM2_CACHE_DIR` to choose the conversion cache. The default is `~/.cache/psim2`. SUMO mode writes the requested output files. Gzip compression follows the `.gz` filename suffix. Use `stdout` or `stderr` for a standard stream.
+- GUI-only options and options that only quiet or format the console log, such as `--no-step-log` and `--duration-log.disable`, are accepted silently, as `sumo` accepts them. Options that ask for a log or report psim2 does not write, such as `--verbose`, `--log` and `--duration-log.statistics`, produce a warning. `--no-warnings` suppresses these notices. Unsupported result-changing options produce an error. Use `--psim2.allow-unsupported` only if accepting those omissions is appropriate for your experiment. [Command-line option table](docs/SUMO_OPTIONS.md)
+- The server accepts one local client. It supports simulation, vehicle, lane, edge, traffic light and variable subscription calls. Signal program installation supports fixed-time logic. Context subscriptions, multi-client coordination, vehicle insertion or removal, and in-process reload remain outside the supported interface. [TraCI method table](docs/TRACI.md)
+- `--threads 4` selects parallel execution. `--psim2.sumo-order` uses a single thread and SUMO processing order for reference comparisons. In the native CLI the spelling is `--sumo-order`. Use the launcher or converter for `--no-internal-links` so the network is constructed with the requested geometry.
+- Summary XML omits the optional per-step wall-clock `duration` field so output bytes are reproducible. Use `--duration-log.disable` on the reference SUMO process for an attribute-by-attribute comparison. Stochastic trajectories can differ because the engines use different random generators. The demonstrated signal comparisons use fixed demand and fixed vehicle parameters.
+- `tools/tracicheck.py` compares official client calls, subscriptions, thread counts and signal-control episodes. `tools/xmlcheck.py` checks all default XML attributes against SUMO and checks output bytes across psim2 thread counts. [Native diagnostic environment](docs/ENVIRONMENT.md)
+
+The 2026-12-11 deterministic comparison covered seven networks for 60 steps (51,796 recorded values) and nine 60-step signal-control episodes (8,814 observation components and rewards). The reference-order, one-thread and four-thread runs each matched SUMO, with absolute tolerance 1e-9 for doubles. The 1-thread and 4-thread recordings were byte-identical.
+
+The unchanged upstream TraCI scripts have additional stdout, stderr and output-file expectations. On the 24 single-client cases selected by `tools/traci_official.py`, SUMO 1.28.0 matched 24/24 and psim2 matched 8/24. The other 16 need outputs psim2 does not write (saved state, vehicle routes, lane data, statistics, netstate), SUMO's exact diagnostic or verbose log text, or agreement of stochastic trajectories. The runner exits with status 1 for any mismatch or an empty selection. Run it against the `tests/` directory of the SUMO 1.28.0 source distribution.
+
 ## Usage
 
-Converting SUMO XML scenarios requires Python 3.12+:
+The standalone converter uses the Python 3.9+ standard library.
 
 ```sh
 python3 tools/psim2scen.py net.net.xml routes.rou.xml scene.psim2 --full-net
@@ -188,6 +228,8 @@ Notes on this measurement:
 | SL2015 sublane | 207 / 302 | Older run; lateral maneuver reservations and sublane lane-change output remain incomplete. Notes (Chinese): [docs/SUBLANE.md](docs/SUBLANE.md). |
 | Ten other suites | 1,421 / 1,881 | Older run on a previous engine/harness version (includes 14 matched errors); mismatches are mainly unsupported features or stochastic demand. |
 
+The rail baseline was recorded on the candidate published as `61cd8885`. On 2026-12-11 the full 323-case rail run on the SUMO compatibility working tree based on `02dff8a5` reproduced 321 matches, including seven expected errors, and the two known tram reversal differences. The sublane and ten-suite counts first appear in that commit as historical runs. Their exact measured revisions were not recorded. The BeST measurements above also use `61cd8885`.
+
 The 2 rail differences (`rail/tramwayLoop/basic` at 1,863 s and `track_closed`
 at 2,286 s, where `tram8` is at 51.94 m / 6.19 m/s vs SUMO's 52.47 m / 6.71
 m/s) are intentional: psim2's reversal logic counts only ordinary route edges,
@@ -214,7 +256,7 @@ macOS.
 ### Running SUMO comparison scripts
 
 To run the SUMO 1.28 comparison harnesses, install the pinned packages in a
-Python 3.12+ virtual environment and point to `tests/sumo` from the
+Python 3.12 virtual environment and point to `tests/sumo` from the
 [SUMO v1_28_0 source tree](https://github.com/eclipse-sumo/sumo/tree/v1_28_0/tests/sumo):
 
 ```sh
@@ -245,7 +287,7 @@ bash tools/railbench.sh
 
 ## Limitations
 
-- Command-line batch simulator only: no GUI and no TraCI server.
+- The engine runs headless in batch mode or with one local TraCI client. GUI rendering is unavailable.
 - No live topology editing yet: `--edits` only supports lane speed limits and
   lane permissions (plus internal signal program updates), not adding/removing
   lanes or rebuilding junctions mid-run.
