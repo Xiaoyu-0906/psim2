@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read right-on-red traffic light junctions and preserve repeated declared lane indices on legacy internal edges. The lane vector retains its connection order and TraCI reports the declared index.
+
 - Add the `psim2-sumo` launcher for SUMO configuration, network, route and additional files. Relative configuration paths, command-line overrides, additive file lists and net-only startup are supported. Multiple processes can share a content-addressed conversion cache. GUI-only and console-quieting options are accepted silently, as `sumo` accepts them.
 - Add a single-client, loopback TraCI API 22 server, variable subscriptions and fixed-time signal control. Preserve additional signal programs, phase names and fixed-time transitions during conversion. Detect ports reserved on all interfaces on macOS while retaining same-port episode restarts.
 - Stream SUMO tripinfo, FCD and summary XML to files, gzip files or the selected standard stream. Keep simulation time independent of wall-clock timing and preserve native grid CSV output.

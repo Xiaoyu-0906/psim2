@@ -145,7 +145,10 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         const int idx = (int)lanes.size();
         laneIdx[l.id] = idx;
         Edge& e = edges[l.edge];
-        if ((int)e.lanes.size() != l.index) {
+        // Legacy SUMO internal edges can repeat the declared (TraCI-visible)
+        // index. Connectivity uses the independent position in edge.lanes.
+        const int ordinal = (int)e.lanes.size();
+        if (l.index < 0 || l.index > ordinal || (!e.internal && l.index != ordinal)) {
             throw std::runtime_error("lanes of edge " + e.id + " out of order");
         }
         e.lanes.push_back(idx);
@@ -185,14 +188,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             }
         }
         j.internalJ = j.type == "internal";
-        static const char* supported[] = {"dead_end", "priority", "priority_stop", "right_before_left", "left_before_right",
-                                          "allway_stop", "traffic_light", "traffic_light_unregulated", "unregulated",
-                                          "internal", "zipper", "rail_signal", "rail_crossing"};
-        bool ok = false;
-        for (const char* st : supported) {
-            ok |= j.type == st;
-        }
-        if (!ok) {
+        if (!j.logic && !j.internalJ && j.type != "dead_end" && j.type != "traffic_light_unregulated" && j.type != "unregulated") {
             throw std::runtime_error("unsupported junction type " + j.type + " at " + j.id);
         }
         junctionIdx[j.id] = (int)junctions.size();

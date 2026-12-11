@@ -238,7 +238,12 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
         if e.get("routingType") or e.get("type"):
             out.write("ETYPE %s %s\n" % (eid, e.get("routingType") or e.get("type")))
         n_edges += 1
-        for ln in sorted(lanes_of[eid], key=lambda l: int(l["index"])):
+        lanes = lanes_of[eid]
+        # On legacy internal edges lane position in XML and declared index are
+        # separate. SUMO resolves connections by position and reports the index.
+        if func != "internal" or len({int(ln["index"]) for ln in lanes}) == len(lanes):
+            lanes = sorted(lanes, key=lambda ln: int(ln["index"]))
+        for ln in lanes:
             shape = ";".join(",".join(p.split(",")[:2]) for p in ln["shape"].split())
             out.write("LANE %s %s %s %s %s %s %d %d %d %s\n" % (
                 ln["id"], eid, ln["index"], ln["speed"], ln["length"], ln.get("width", "3.2"),
