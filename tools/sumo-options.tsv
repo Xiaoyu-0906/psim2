@@ -253,7 +253,7 @@ device.rerouting.invalidation	BOOL		unsupported	false	routing
 device.rerouting.with-taz	BOOL	device.routing.with-taz with-taz	both	false	routing	with-taz
 device.rerouting.mode	STR		engine	0	routing
 device.rerouting.init-with-loaded-weights	BOOL		engine	false	routing
-device.rerouting.threads	INT	routing-threads	unsupported	0	routing
+device.rerouting.threads	INT	routing-threads	quiet	0	routing
 device.rerouting.synchronize	BOOL		engine-value	false	routing
 device.rerouting.railsignal	BOOL		engine	false	routing
 device.rerouting.bike-speeds	BOOL		engine	false	routing

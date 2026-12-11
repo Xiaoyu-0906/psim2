@@ -296,7 +296,8 @@ def prepare(argv, resources=None):
         opt = table[name]
         target = "--" + (opt.target or name)
         if opt.mode == "quiet":
-            # GUI-only and console-quieting options: sumo accepts them silently and psim2 already complies.
+            # GUI-only, console-quieting and sumo-internal threading options: sumo accepts them silently
+            # and they do not change its results, so psim2 already complies.
             continue
         if opt.mode in ("ignore", "unsupported"):
             if opt.mode == "unsupported" and matches_template_default(opt, value):

@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request detector, edgeData, laneData, probe or timed-event output, or that contain calibrators, WAUTs, vaporizers or includes, require `--psim2.allow-unsupported` to continue without them.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request detector, edgeData, laneData, probe or timed-event output, or that contain calibrators, WAUTs, vaporizers or includes, require `--psim2.allow-unsupported` to continue without them.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
@@ -256,7 +256,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--device.rerouting.with-taz` | device.routing.with-taz with-taz | BOOL | Engine and converter |
 | `--device.rerouting.mode` |  | STR | Engine |
 | `--device.rerouting.init-with-loaded-weights` |  | BOOL | Engine |
-| `--device.rerouting.threads` | routing-threads | INT | Unsupported |
+| `--device.rerouting.threads` | routing-threads | INT | Accepted, no effect |
 | `--device.rerouting.synchronize` |  | BOOL | Engine |
 | `--device.rerouting.railsignal` |  | BOOL | Engine |
 | `--device.rerouting.bike-speeds` |  | BOOL | Engine |

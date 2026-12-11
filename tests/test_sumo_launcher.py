@@ -153,7 +153,9 @@ class Launcher(unittest.TestCase):
             self.assertEqual(r.returncode, code, r.stderr)
             self.assertIn(word, r.stderr)
         # sumo accepts GUI-only and console-quieting options without a message. psim2 already complies.
-        r = self.launch("-n", self.net, "--start", "--window-size", "800,600", "--no-step-log", "--duration-log.disable")
+        # The rerouting thread count only sets sumo's own parallelism.
+        r = self.launch("-n", self.net, "--start", "--window-size", "800,600", "--no-step-log", "--duration-log.disable",
+                        "--device.rerouting.threads", "4")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_shared_cache(self):
