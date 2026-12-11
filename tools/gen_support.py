@@ -8,10 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def options_document():
     rows = ["# SUMO 1.28.0 command-line options", "",
-            "An unknown name fails. Unsupported options fail unless explicitly allowed with "
+            "An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. "
+            "Other unsupported values fail unless explicitly allowed with "
             "`--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console "
             "log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does "
-            "not write are accepted with a warning unless `--no-warnings` is set.", "",
+            "not write are accepted with a warning unless `--no-warnings` is set. Additional files requesting "
+            "E1/E2 detector or edgeData/laneData output require `--psim2.allow-unsupported` to continue "
+            "without those outputs.", "",
             "| Option | Aliases | Type | Handling |", "|---|---|---|---|"]
     for o in dict.fromkeys(registry().values()):
         status = {"convert": "Converter", "engine": "Engine", "engine-value": "Engine", "both": "Engine and converter",

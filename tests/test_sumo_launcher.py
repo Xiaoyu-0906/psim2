@@ -1,11 +1,13 @@
 """Exercise the executable, the shared cache and SUMO-style option precedence."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import gzip
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "tools/psim2-sumo"
@@ -62,6 +64,72 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already set", r.stderr)
 
+    def test_explicit_template_defaults(self):
+        r = self.launch("-n", self.net, "-e1", "--time-to-teleport.highways=00:00:00",
+                        "--routing-algorithm=dijkstra", "--mesosim=off", "--save-state.prefix=state")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        r = self.launch("-n", self.net, "-e1", "--time-to-teleport.highways=-0.0", "--weights.tls-penalty=-0.0")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        for opt in ("--routing-algorithm=astar", "--time-to-teleport.highways=0.5", "--save-state.prefix=custom"):
+            r = self.launch("-n", self.net, "-e1", opt)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("not implemented", r.stderr)
+
+    def test_save_configuration_and_output_prefix(self):
+        nested = self.cwd / "saved"
+        nested.mkdir()
+        (self.cwd / "001").mkdir()
+        (self.input / "first.xml").write_text("<routes/>")
+        (self.cwd / "two & more.xml").write_text("<routes/>")
+        cfg = self.input / "base.sumocfg"
+        cfg.write_text('<configuration><input><net-file value="road.net.xml"/><route-files value="first.xml"/>'
+                       '</input></configuration>')
+        saved = nested / "run.sumocfg"
+        args = ["-c", cfg, "+r", "two & more.xml", "--output-prefix", "001/",
+                "--tripinfo-output", "trip.xml.gz", "--end", "2", "--save-configuration"]
+        r = self.launch(*args, saved)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertFalse(self.cache.exists())
+        doc = ET.parse(saved)
+        self.assertEqual(doc.find("input/route-files").get("value"), "../../config/first.xml,../two%20&%20more.xml")
+        self.assertEqual(doc.find("output/tripinfo-output").get("value"), "../trip.xml.gz")
+        self.assertIsNone(doc.find(".//save-configuration"))
+        r = self.launch("-c", saved)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        with gzip.open(self.cwd / "001/trip.xml.gz") as f:
+            self.assertEqual(ET.parse(f).getroot().tag, "tripinfos")
+        for relative in (False, True):
+            r = self.launch("-n", self.net, "--save-configuration", saved,
+                            "--save-configuration.relative=" + str(relative))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            value = ET.parse(saved).find("input/net-file").get("value")
+            self.assertEqual(Path(value).is_absolute(), not relative)
+            self.assertEqual((nested / value).resolve(), self.net)
+        r = self.launch("-n", self.net, "--save-configuration", "-")
+        self.assertEqual(ET.fromstring(r.stdout).tag, "sumoConfiguration")
+        r = self.launch("-n", self.net, "-e1", "--output-prefix", "001/", "--tripinfo-output", "stdout")
+        self.assertIn("<tripinfos", r.stdout)
+        r = self.launch("-n", self.net, "-e1", "--output-prefix", "xTIME_", "--tripinfo-output", "dated.xml.gz")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        dated, = self.cwd.glob("*dated.xml.gz")
+        self.assertRegex(dated.name, r"^x\d{4}(-\d{2}){5}_dated\.xml\.gz$")
+
+    def test_unavailable_additional_output(self):
+        add = self.input / "requests.xml.gz"
+        with gzip.open(add, "wt") as f:
+            f.write('<additional><edgeData id="d" file="weights.xml"/><inductionLoop id="a" lane="ab_0" '
+                    'pos="10" file="loops.xml"/><inductionLoop id="b" lane="ab_0" pos="20" file="loops.xml"/>'
+                    '</additional>')
+        args = ["-n", self.net, "-a", add, "-e1"]
+        strict = self.launch(*args, "--no-warnings")
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("edgeData (1), inductionLoop (2)", strict.stderr)
+        allow = self.launch(*args, "--psim2.allow-unsupported")
+        self.assertEqual(allow.returncode, 0, allow.stderr)
+        self.assertEqual(allow.stderr.count("Warning:"), 1)
+        quiet = self.launch(*args, "--psim2.allow-unsupported", "--no-warnings")
+        self.assertEqual((quiet.returncode, quiet.stderr), (0, ""))
+
     def test_policy(self):
         for args,code,word in [
             (["--made-up"], 1, "No option"), (["--mesosim"], 1, "not implemented"),
@@ -77,7 +145,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_shared_cache(self):
-        # Stage the real launcher. A test-only engine entry limits simulations to two while
+        # Stage the real launcher. A test-only engine entry serializes simulations while
         # all eight independent launcher processes prepare the same cold conversion concurrently.
         tools = self.root / "tools"
         tools.mkdir()
@@ -87,12 +155,12 @@ class Launcher(unittest.TestCase):
         stage.mkdir()
         gate = stage / "psim2"
         gate.write_text("#!/usr/bin/env python3\nimport fcntl,sys,subprocess,os\n"
-                        "with open(os.environ['TEST_SLOT'] + str(int(os.environ['CASE']) % 2), 'a+') as lock:\n"
+                        "with open(os.environ['TEST_SLOT'], 'a+') as lock:\n"
                         "    fcntl.flock(lock, fcntl.LOCK_EX)\n"
                         "    sys.exit(subprocess.call([os.environ['TEST_ENGINE'], *sys.argv[1:]]))\n")
         gate.chmod(0o755)
-        def launch(i):
-            env = dict(self.env, CASE=str(i), TEST_ENGINE=str(ROOT / "psim2/psim2"), TEST_SLOT=str(stage / "slot"))
+        def launch(_):
+            env = dict(self.env, TEST_ENGINE=str(ROOT / "psim2/psim2"), TEST_SLOT=str(stage / "slot"))
             return subprocess.run([tools / "psim2-sumo", "-n", self.net, "-e", "2"], env=env,
                                   cwd=self.cwd, capture_output=True, text=True, timeout=30)
         with ThreadPoolExecutor(max_workers=8) as pool:

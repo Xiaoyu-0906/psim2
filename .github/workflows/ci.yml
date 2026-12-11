@@ -111,6 +111,7 @@ jobs:
         run: |
           make -j4
           python3 tools/gen_traci_constants.py --check
+          python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check
           python3 tools/gen_support.py --check
           c++ -std=c++17 -Wall -Wextra tests/traci_codec.cpp -o "$RUNNER_TEMP/codec"
           "$RUNNER_TEMP/codec"

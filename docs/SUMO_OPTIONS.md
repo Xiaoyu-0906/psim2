@@ -1,12 +1,12 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Unsupported options fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files requesting E1/E2 detector or edgeData/laneData output require `--psim2.allow-unsupported` to continue without those outputs.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
 | `--configuration-file` | c configuration | FILE | Launcher |
-| `--save-configuration` | C save-config | FILE | Unsupported |
-| `--save-configuration.relative` | save-config.relative | BOOL | Unsupported |
+| `--save-configuration` | C save-config | FILE | Launcher |
+| `--save-configuration.relative` | save-config.relative | BOOL | Launcher |
 | `--save-template` |  | FILE | Unsupported |
 | `--save-schema` |  | FILE | Unsupported |
 | `--save-commented` | save-template.commented | BOOL | Unsupported |
@@ -21,7 +21,7 @@ An unknown name fails. Unsupported options fail unless explicitly allowed with `
 | `--junction-taz` |  | BOOL | Converter |
 | `--write-license` |  | BOOL | Unsupported |
 | `--write-metadata` |  | BOOL | Unsupported |
-| `--output-prefix` |  | STR | Unsupported |
+| `--output-prefix` |  | STR | Launcher |
 | `--output-suffix` |  | STR | Unsupported |
 | `--precision` |  | INT | Unsupported |
 | `--precision.geo` |  | INT | Unsupported |

@@ -20,7 +20,7 @@ under Creative Commons Attribution 4.0 International.
 https://www.dcaiti.tu-berlin.de/research/simulation/downloads/get/best-scenario-v2.zip
 https://creativecommons.org/licenses/by/4.0/
 
-The SUMO 1.28.0 option names, types and aliases in tools/sumo-options.tsv
+The SUMO 1.28.0 option names, types, aliases, groups and defaults in tools/sumo-options.tsv
 derive from its configuration template, under the same upstream EPL-2.0 terms.
 The numeric constants in psim2/traci_constants.hpp are generated from SUMO
 1.28.0 tools/traci/constants.py (2009-2026 DLR and others). The TraCI wire

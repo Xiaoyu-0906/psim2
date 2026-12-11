@@ -1,5 +1,7 @@
 """Translate the SUMO 1.28 command line and cache its converted input scene."""
 from contextlib import ExitStack
+from collections import Counter
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -12,10 +14,13 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from typing import NamedTuple
+from urllib.parse import unquote
 
 import psim2scen
 
 HERE = Path(__file__).resolve().parent
+XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output")
+FILE_LISTS = ("route-files", "additional-files", "weight-files")
 
 
 class Option(NamedTuple):
@@ -23,39 +28,59 @@ class Option(NamedTuple):
     kind: str
     aliases: str
     mode: str
-    target: str
+    default: str
+    group: str
+    target: str = ""
 
 
 def registry():
     options = []
     for line in (HERE / "sumo-options.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
-            name, kind, aliases, mode, *target = line.split("\t")
-            options.append(Option(name, kind, aliases, mode, target[0] if target else ""))
-    options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", ""),
-                Option("psim2.sumo-order", "BOOL", "", "engine", "sumo-order")]
+            options.append(Option(*line.split("\t")))
+    options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", "false", "psim2"),
+                Option("psim2.sumo-order", "BOOL", "", "engine", "false", "psim2", "sumo-order")]
     return {alias: opt for opt in options for alias in [opt.name] + opt.aliases.split()}
 
 
-def put(values, opt, value, base):
+def scalar(kind, value):
+    if kind == "BOOL":
+        return "true" if psim2scen.sumo_bool(value) else "false"
+    if kind == "INT":
+        return str(int(value))
+    if kind in ("TIME", "FLOAT"):
+        number = psim2scen.parse_time(value) if kind == "TIME" else float(value)
+        if not math.isfinite(number):
+            raise ValueError("expected a finite number")
+        return str(number)
+    return value
+
+
+def matches_template_default(opt, value):
+    if not opt.default:
+        return False
+    expected = scalar(opt.kind, opt.default)
+    if opt.kind in ("FLOAT", "TIME"):
+        # The parser has normalized both strings. Positive and negative zero compare equal in SUMO.
+        return float(value) == float(expected)
+    return value == expected
+
+
+def special_file(name, value):
+    return ((name in XML_OUTPUTS and value in ("stdout", "stderr"))
+            or (name == "save-configuration" and value in ("-", "stdout")))
+
+
+def put(values, opt, value, base, file_sources):
     if opt.name in values:
         raise ValueError(f"A value for the option '{opt.name}' was already set.")
     try:
-        if opt.kind == "BOOL":
-            value = "true" if psim2scen.sumo_bool(value) else "false"
-        elif opt.kind == "INT":
-            value = str(int(value))
-        elif opt.kind in ("TIME", "FLOAT"):
-            number = psim2scen.parse_time(value) if opt.kind == "TIME" else float(value)
-            if not math.isfinite(number):
-                raise ValueError("expected a finite number")
-            value = str(number)
-        elif opt.kind == "FILE" and value and opt.mode not in ("quiet", "ignore", "unsupported"):
-            if opt.name in ("tripinfo-output", "fcd-output", "summary-output") and value in ("stdout", "stderr"):
-                values[opt.name] = value
-                return
-            files = value.split(",") if opt.name in ("route-files", "additional-files", "weight-files") else [value]
-            value = ",".join(str((base / f.strip()).resolve()) for f in files)
+        value = scalar(opt.kind, value)
+        if opt.kind == "FILE" and value and not special_file(opt.name, value):
+            files = value.split(",") if opt.name in FILE_LISTS else [value]
+            file_sources[opt.name] = [(f.strip(), base) for f in files]
+            if opt.mode not in ("quiet", "ignore", "unsupported"):
+                value = ",".join(os.path.abspath(base / f.strip()) for f in files)
     except ValueError as err:
         raise ValueError(f"invalid --{opt.name} value '{value}': {err}") from err
     values[opt.name] = value
@@ -67,9 +92,10 @@ def lookup(table, name):
     return table[name]
 
 
-def parse(argv, table):
+def parse(argv, table, file_sources):
     cli = {}
     additions = {}
+    extra_sources = {}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -98,14 +124,16 @@ def parse(argv, table):
                 i += 1
             else:
                 raise ValueError(f"Missing value for option '{name}'.")
-        if append and (opt.name in ("route-files", "additional-files", "weight-files") or opt.kind.endswith("[]")):
+        if append and (opt.name in FILE_LISTS or opt.kind.endswith("[]")):
             one = {}
-            put(one, opt, value, Path.cwd())
+            sources = {}
+            put(one, opt, value, Path.cwd(), sources)
+            extra_sources.setdefault(opt.name, []).extend(sources.get(opt.name, []))
             additions.setdefault(opt.name, []).append(one[opt.name])
         else:
             if opt.name in additions:
                 raise ValueError(f"A value for the option '{opt.name}' was already set.")
-            put(cli, opt, value, Path.cwd())
+            put(cli, opt, value, Path.cwd(), file_sources)
     values = {}
     if "configuration-file" in cli:
         cfg = Path(cli["configuration-file"])
@@ -115,13 +143,71 @@ def parse(argv, table):
                     if "value" in el.attrib:
                         opt = lookup(table, el.tag)
                         if opt.name not in cli:
-                            put(values, opt, el.attrib["value"], cfg.parent)
+                            value = el.attrib["value"]
+                            put(values, opt, unquote(value) if opt.kind == "FILE" else value, cfg.parent, file_sources)
         except (OSError, ET.ParseError, ValueError) as err:
             raise ValueError(f"{cfg}: {err}") from err
     values.update(cli)
     for name, extra in additions.items():
         values[name] = ",".join(([values[name]] if values.get(name) else []) + extra)
+        if extra_sources[name]:
+            file_sources.setdefault(name, []).extend(extra_sources[name])
     return values
+
+
+def save_configuration(values, table, sources):
+    target = values["save-configuration"]
+    stream = special_file("save-configuration", target)
+    base = Path.cwd() if stream else Path(target).parent
+    root = ET.Element("sumoConfiguration")
+    groups = {}
+    for opt in dict.fromkeys(table.values()):
+        if opt.group == "configuration" or opt.name not in values:
+            continue
+        value = values[opt.name]
+        if opt.name in sources and not (opt.mode == "unsupported" and matches_template_default(opt, value)):
+            files = []
+            for name, origin in sources[opt.name]:
+                path = origin / name
+                if not Path(name).is_absolute() or values.get("save-configuration.relative") == "true":
+                    path = os.path.relpath(path, base)
+                files.append(str(path).replace("%", "%25").replace(" ", "%20").replace(";", "%3B"))
+            value = ",".join(files)
+        if opt.group not in groups:
+            groups[opt.group] = ET.SubElement(root, opt.group)
+        ET.SubElement(groups[opt.group], opt.name, value=value)
+    ET.indent(root, space="    ")
+    data = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    if stream:
+        sys.stdout.buffer.write(data)
+    else:
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            staged = Path(tmp) / "config.xml"
+            staged.write_bytes(data)
+            os.replace(staged, target)
+
+
+def check_additional_outputs(files, allow, quiet):
+    if not files or (allow and quiet):
+        return
+    tags = {"e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector", "edgeData", "laneData"}
+    for path in files.split(","):
+        counts = Counter()
+        with psim2scen.open_xml(path) as src:
+            events = ET.iterparse(src, events=("start", "end"))
+            _, root = next(events)
+            for event, element in events:
+                if event == "end":
+                    if element.tag in tags and element.get("file"):
+                        counts[element.tag] += 1
+                    element.clear()
+                    root.clear()
+        if counts:
+            detail = ", ".join(f"{tag} ({n})" for tag, n in sorted(counts.items()))
+            message = f"{path}: requested additional outputs are not implemented: {detail}."
+            if not allow:
+                raise ValueError(message)
+            print(f"Warning: {message}", file=sys.stderr)
 
 
 def digest(files, flags):
@@ -169,7 +255,8 @@ def cached_scene(net, routes, additional, flags, weights):
 
 def prepare(argv, resources=None):
     table = registry()
-    v = parse(argv, table)
+    file_sources = {}
+    v = parse(argv, table, file_sources)
     if not argv or v.get("help") == "true":
         print("Usage: psim2-sumo -c FILE | -n NET [-r ROUTES] [-a ADDITIONAL] [SUMO options]\n"
               "Use --psim2.sumo-order for single-thread reference comparisons. See docs/SUMO_OPTIONS.md.")
@@ -177,7 +264,17 @@ def prepare(argv, resources=None):
     if v.get("version") == "true":
         print("psim2 (SUMO 1.28.0 compatibility)")
         return None
-    outputs = [v[k] for k in ("tripinfo-output", "fcd-output", "summary-output") if v.get(k)]
+    if v.get("save-configuration"):
+        if v.get("save-commented") == "true":
+            raise ValueError("--save-commented is not implemented by psim2.")
+        save_configuration(v, table, file_sources)
+        return None
+    prefix = v.get("output-prefix", "").replace("TIME", datetime.now().strftime("%Y-%m-%d-%H-%M-%S"))
+    for name in XML_OUTPUTS:
+        if prefix and v.get(name) and not special_file(name, v[name]):
+            path = Path(v[name])
+            v[name] = os.path.normpath(str(path.parent) + os.sep + prefix + path.name)
+    outputs = [v[k] for k in XML_OUTPUTS if v.get(k)]
     if len(set(outputs)) != len(outputs):
         raise ValueError("Each SUMO XML output must have its own filename.")
     engine = ["--sumo-mode"]
@@ -189,6 +286,8 @@ def prepare(argv, resources=None):
             # GUI-only and console-quieting options: sumo accepts them silently and psim2 already complies.
             continue
         if opt.mode in ("ignore", "unsupported"):
+            if opt.mode == "unsupported" and matches_template_default(opt, value):
+                continue
             if opt.mode == "unsupported" and v.get("psim2.allow-unsupported") != "true":
                 raise ValueError(f"SUMO option --{name} is not implemented by psim2.")
             if v.get("no-warnings") != "true":
@@ -206,6 +305,8 @@ def prepare(argv, resources=None):
                 engine.extend(args)
     if "net-file" not in v:
         raise ValueError("No network file specified with -n or -c.")
+    check_additional_outputs(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
+                             v.get("no-warnings") == "true")
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])
