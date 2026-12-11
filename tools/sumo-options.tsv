@@ -1,0 +1,484 @@
+# SUMO 1.28.0 option registry, derived from sumo --save-template (EPL-2.0).
+# name, type, aliases, handling, optional target (tab separated)
+configuration-file	FILE	c configuration	launcher
+save-configuration	FILE	C save-config	unsupported
+save-configuration.relative	BOOL	save-config.relative	unsupported
+save-template	FILE		unsupported
+save-schema	FILE		unsupported
+save-commented	BOOL	save-template.commented	unsupported
+net-file	FILE	n net	launcher
+route-files	FILE	r routes	launcher
+additional-files	FILE	a additional	launcher
+weight-files	FILE	w weights	convert
+weight-attribute	STR	measure x	unsupported
+load-state	FILE		unsupported
+load-state.offset	TIME		unsupported
+load-state.remove-vehicles	STR[]		unsupported
+junction-taz	BOOL		convert
+write-license	BOOL		unsupported
+write-metadata	BOOL		unsupported
+output-prefix	STR		unsupported
+output-suffix	STR		unsupported
+precision	INT		unsupported
+precision.geo	INT		unsupported
+output.compression	STR		unsupported
+output.format	STR		unsupported
+output.column-header	STR		unsupported
+output.column-separator	STR		unsupported
+human-readable-time	BOOL	H	unsupported
+netstate-dump	FILE	ndump netstate netstate-output	unsupported
+netstate-dump.empty-edges	BOOL	dump-empty-edges netstate-output.empty-edges netstate.empty-edges	unsupported
+netstate-dump.precision	INT	dump-precision netstate-output.precision netstate.precision	unsupported
+emission-output	FILE		unsupported
+emission-output.precision	INT		unsupported
+emission-output.geo	BOOL		unsupported
+emission-output.step-scaled	BOOL		unsupported
+emission-output.attributes	STR[]		unsupported
+battery-output	FILE		unsupported
+battery-output.precision	INT		unsupported
+elechybrid-output	FILE		unsupported
+elechybrid-output.precision	INT		unsupported
+elechybrid-output.aggregated	BOOL		unsupported
+chargingstations-output	FILE		unsupported
+chargingstations-output.aggregated	BOOL		unsupported
+chargingstations-output.aggregated.write-unfinished	BOOL		unsupported
+overheadwiresegments-output	FILE		unsupported
+substations-output	FILE		unsupported
+substations-output.precision	INT		unsupported
+fcd-output	FILE		engine	fcd-output
+fcd-output.geo	BOOL		unsupported
+fcd-output.utm	BOOL		unsupported
+fcd-output.signals	BOOL		unsupported
+fcd-output.distance	BOOL		unsupported
+fcd-output.acceleration	BOOL		unsupported
+fcd-output.speed-relative	BOOL		unsupported
+fcd-output.max-leader-distance	FLOAT		unsupported
+fcd-output.params	STR[]		unsupported
+fcd-output.filter-edges.input-file	FILE		unsupported
+fcd-output.attributes	STR[]		unsupported
+fcd-output.filter-shapes	STR[]		unsupported
+fcd-output.skip-empty	BOOL		unsupported
+person-fcd-output	FILE	person-fcd	unsupported
+device.ssm.filter-edges.input-file	FILE		unsupported
+full-output	FILE		unsupported
+queue-output	FILE		unsupported
+queue-output.period	TIME		unsupported
+queue-output.aggregation	TIME		unsupported
+queue-output.speed-threshold	FLOAT		unsupported
+queue-output.percentile	FLOAT		unsupported
+queue-output.skip-empty	BOOL		unsupported
+vtk-output	FILE		unsupported
+amitran-output	FILE		unsupported
+summary-output	FILE	summary	engine	summary-output
+summary-output.period	TIME		engine	sumo-summary-period
+person-summary-output	FILE		unsupported
+tripinfo-output	FILE	tripinfo	engine	tripinfo-output
+tripinfo-output.write-unfinished	BOOL		engine	tripinfo-unfinished
+tripinfo-output.write-undeparted	BOOL		unsupported
+personinfo-output	FILE	personinfo	unsupported
+vehroute-output	FILE	vehroutes	unsupported
+vehroute-output.exit-times	BOOL	vehroutes.exit-times	unsupported
+vehroute-output.last-route	BOOL	vehroutes.last-route	unsupported
+vehroute-output.sorted	BOOL	vehroutes.sorted	unsupported
+vehroute-output.dua	BOOL	vehroutes.dua	unsupported
+vehroute-output.cost	BOOL		unsupported
+vehroute-output.intended-depart	BOOL	vehroutes.intended-depart	unsupported
+vehroute-output.route-length	BOOL	vehroutes.route-length	unsupported
+vehroute-output.write-unfinished	BOOL		unsupported
+vehroute-output.skip-ptlines	BOOL		unsupported
+vehroute-output.incomplete	BOOL		unsupported
+vehroute-output.stop-edges	BOOL		unsupported
+vehroute-output.speedfactor	BOOL		unsupported
+vehroute-output.internal	BOOL		unsupported
+personroute-output	FILE	personroutes	unsupported
+link-output	FILE		unsupported
+railsignal-block-output	FILE		unsupported
+railsignal-vehicle-output	FILE		unsupported
+bt-output	FILE		unsupported
+lanechange-output	FILE		unsupported
+lanechange-output.started	BOOL		unsupported
+lanechange-output.ended	BOOL		unsupported
+lanechange-output.xy	BOOL		unsupported
+stop-output	FILE		unsupported
+stop-output.write-unfinished	BOOL		unsupported
+collision-output	FILE		unsupported
+edgedata-output	FILE		unsupported
+lanedata-output	FILE		unsupported
+statistic-output	FILE	statistics-output	unsupported
+deadlock-output	FILE		unsupported
+save-state.times	STR[]		unsupported
+save-state.period	TIME		unsupported
+save-state.period.keep	INT		unsupported
+save-state.prefix	FILE		unsupported
+save-state.suffix	STR		unsupported
+save-state.files	FILE		unsupported
+save-state.rng	BOOL		unsupported
+save-state.transportables	BOOL		unsupported
+save-state.constraints	BOOL		unsupported
+save-state.precision	INT		unsupported
+pedestrian.jupedsim.wkt	FILE		unsupported
+pedestrian.jupedsim.wkt.geo	BOOL		unsupported
+pedestrian.jupedsim.py	FILE		unsupported
+begin	TIME	b	launcher
+end	TIME	e	launcher
+step-length	TIME		convert	step
+step-method.ballistic	BOOL		engine
+extrapolate-departpos	BOOL		engine
+threads	INT		engine
+lateral-resolution	FLOAT		engine
+route-steps	TIME	s	engine
+no-internal-links	BOOL		convert
+ignore-junction-blocker	TIME		engine
+ignore-route-errors	BOOL		engine
+ignore-accidents	BOOL		unsupported
+collision.action	STR		engine
+intermodal-collision.action	STR		unsupported
+collision.stoptime	TIME		unsupported
+intermodal-collision.stoptime	TIME		unsupported
+collision.check-junctions	BOOL		engine
+collision.check-junctions.mingap	FLOAT		engine
+collision.mingap-factor	FLOAT		engine
+keep-after-arrival	TIME		unsupported
+max-num-vehicles	INT		engine
+max-num-persons	INT		unsupported
+max-num-teleports	INT		unsupported
+scale	FLOAT		convert
+scale-suffix	STR		unsupported
+time-to-teleport	TIME		engine
+time-to-teleport.highways	TIME		unsupported
+time-to-teleport.highways.min-speed	FLOAT		unsupported
+time-to-teleport.disconnected	TIME		unsupported
+time-to-teleport.remove	BOOL		engine
+time-to-teleport.remove-constraint	BOOL		engine
+time-to-teleport.ride	TIME		unsupported
+time-to-teleport.bidi	TIME		unsupported
+time-to-teleport.railsignal-deadlock	TIME		engine
+waiting-time-memory	TIME		engine
+startup-wait-threshold	TIME		engine
+max-depart-delay	TIME		engine
+sloppy-insert	BOOL		unsupported
+eager-insert	BOOL		engine
+emergency-insert	BOOL		engine
+insertion-checks	STR		engine
+random-depart-offset	TIME		unsupported
+lanechange.duration	TIME		engine
+lanechange.overtake-right	BOOL		engine
+tls.all-off	BOOL		engine
+tls.actuated.show-detectors	BOOL		unsupported
+tls.actuated.jam-threshold	FLOAT		unsupported
+tls.actuated.detector-length	FLOAT		unsupported
+tls.delay_based.detector-range	FLOAT		unsupported
+tls.yellow.min-decel	FLOAT		unsupported
+railsignal-moving-block	BOOL	railsignal.moving-block	engine
+railsignal.moving-block.default-classes	STR[]		engine
+railsignal.moving-block.max-dist	FLOAT		engine
+railsignal.max-block-length	FLOAT		engine
+railsignal.default-classes	STR[]		engine
+slope-centered	BOOL		unsupported
+time-to-impatience	TIME		unsupported
+default.departspeed	STR		convert	default-departspeed
+default.departlane	STR		convert	default-departlane
+default.action-step-length	FLOAT		engine
+default.carfollowmodel	STR	carfollow.model	unsupported
+default.speeddev	FLOAT		convert	default-speeddev
+default.emergencydecel	STR		unsupported
+overhead-wire.solver	BOOL		unsupported
+overhead-wire.recuperation	BOOL		unsupported
+overhead-wire.substation-current-limits	BOOL		unsupported
+emergencydecel.warning-threshold	FLOAT		unsupported
+parking.maneuver	BOOL		unsupported
+use-stop-ended	BOOL		convert
+use-stop-started	BOOL		engine
+pedestrian.model	STR		engine-value
+pedestrian.timegap-crossing	FLOAT		engine-value
+pedestrian.striping.stripe-width	FLOAT		engine-value
+pedestrian.striping.dawdling	FLOAT		engine-value
+pedestrian.striping.mingap-to-vehicle	FLOAT		engine-value
+pedestrian.striping.jamtime	TIME		engine-value
+pedestrian.striping.jamtime.crossing	TIME		engine-value
+pedestrian.striping.jamtime.narrow	TIME		engine-value
+pedestrian.striping.jamfactor	FLOAT		engine-value
+pedestrian.striping.reserve-oncoming	FLOAT		engine-value
+pedestrian.striping.reserve-oncoming.junctions	FLOAT		engine-value
+pedestrian.striping.reserve-oncoming.max	FLOAT		engine-value
+pedestrian.striping.legacy-departposlat	BOOL		engine-value
+pedestrian.striping.walkingarea-detail	INT		engine-value
+pedestrian.jupedsim.step-length	TIME		unsupported
+pedestrian.jupedsim.exit-tolerance	FLOAT		unsupported
+pedestrian.jupedsim.model	STR		unsupported
+pedestrian.jupedsim.strength-neighbor-repulsion	FLOAT		unsupported
+pedestrian.jupedsim.range-neighbor-repulsion	FLOAT		unsupported
+pedestrian.jupedsim.strength-geometry-repulsion	FLOAT		unsupported
+pedestrian.jupedsim.range-geometry-repulsion	FLOAT		unsupported
+ride.stop-tolerance	FLOAT		unsupported
+mapmatch.distance	FLOAT		convert	mapmatch-distance
+mapmatch.junctions	BOOL		convert	mapmatch-junctions
+mapmatch.taz	BOOL		convert	mapmatch-taz
+weights.turnaround-penalty	FLOAT		engine
+weights.reversal-penalty	FLOAT		engine
+persontrip.walk-opposite-factor	FLOAT		engine
+routing-algorithm	STR		unsupported
+weights.random-factor	FLOAT		engine
+weights.random-factor.dynamic	BOOL		engine
+weights.minor-penalty	FLOAT		engine
+weights.tls-penalty	FLOAT		unsupported
+weights.priority-factor	FLOAT		engine
+weights.separate-turns	FLOAT		engine
+astar.all-distances	FILE		unsupported
+astar.landmark-distances	FILE		unsupported
+persontrip.walkfactor	FLOAT		engine
+persontrip.transfer.car-walk	STR[]		engine
+persontrip.transfer.taxi-walk	STR[]		engine
+persontrip.transfer.walk-taxi	STR[]		engine
+persontrip.default.group	STR		unsupported
+persontrip.taxi.waiting-time	TIME		engine
+persontrip.ride-public-line	BOOL		engine-value
+railway.max-train-length	FLOAT		engine
+replay-rerouting	BOOL		unsupported
+device.rerouting.probability	FLOAT		engine
+device.rerouting.explicit	STR[]	device.rerouting.knownveh	engine
+device.rerouting.deterministic	BOOL		unsupported
+device.rerouting.period	TIME	device.routing.period	engine
+device.rerouting.pre-period	TIME	device.routing.pre-period	engine
+device.rerouting.adaptation-weight	FLOAT	device.routing.adaptation-weight	engine
+device.rerouting.adaptation-steps	INT	device.routing.adaptation-steps	engine
+device.rerouting.adaptation-interval	TIME	device.routing.adaptation-interval	engine
+device.rerouting.cch-update-threshold.factor	FLOAT		unsupported
+device.rerouting.cch-update-threshold.constant	TIME		unsupported
+device.rerouting.cch-ensemble	INT		unsupported
+device.rerouting.threshold.factor	FLOAT		engine
+device.rerouting.threshold.constant	TIME		engine
+device.rerouting.invalidation	BOOL		unsupported
+device.rerouting.with-taz	BOOL	device.routing.with-taz with-taz	both	with-taz
+device.rerouting.mode	STR		engine
+device.rerouting.init-with-loaded-weights	BOOL		engine
+device.rerouting.threads	INT	routing-threads	unsupported
+device.rerouting.synchronize	BOOL		engine-value
+device.rerouting.railsignal	BOOL		engine
+device.rerouting.bike-speeds	BOOL		engine
+device.rerouting.output	FILE		unsupported
+person-device.rerouting.probability	FLOAT		unsupported
+person-device.rerouting.explicit	STR[]	person-device.rerouting.knownveh	unsupported
+person-device.rerouting.deterministic	BOOL		unsupported
+person-device.rerouting.period	TIME	person-device.routing.period	unsupported
+person-device.rerouting.mode	STR		unsupported
+person-device.rerouting.scope	STR		unsupported
+verbose	BOOL	v	ignore
+print-options	BOOL		unsupported
+help	BOOL	?	launcher
+version	BOOL	V	launcher
+xml-validation	STR	X	unsupported
+xml-validation.net	STR		unsupported
+xml-validation.routes	STR		unsupported
+no-warnings	BOOL	W suppress-warnings	launcher
+aggregate-warnings	INT		ignore
+log	FILE	l log-file	ignore
+message-log	FILE		ignore
+error-log	FILE		ignore
+log.timestamps	BOOL		ignore
+log.processid	BOOL		unsupported
+language	STR		ignore
+duration-log.disable	BOOL	no-duration-log	ignore
+duration-log.statistics	BOOL	t	ignore
+no-step-log	BOOL		ignore
+step-log.period	INT		unsupported
+emissions.volumetric-fuel	BOOL		unsupported
+phemlight-path	FILE		unsupported
+phemlight-year	INT		unsupported
+phemlight-temperature	FLOAT		unsupported
+device.emissions.probability	FLOAT		unsupported
+device.emissions.explicit	STR[]	device.emissions.knownveh	unsupported
+device.emissions.deterministic	BOOL		unsupported
+device.emissions.begin	STR		unsupported
+device.emissions.period	STR		unsupported
+device.btreceiver.probability	FLOAT		unsupported
+device.btreceiver.explicit	STR[]	device.btreceiver.knownveh	unsupported
+device.btreceiver.deterministic	BOOL		unsupported
+device.btreceiver.range	FLOAT		unsupported
+device.btreceiver.all-recognitions	BOOL		unsupported
+device.btreceiver.offtime	FLOAT		unsupported
+device.btsender.probability	FLOAT		unsupported
+device.btsender.explicit	STR[]	device.btsender.knownveh	unsupported
+device.btsender.deterministic	BOOL		unsupported
+person-device.btsender.probability	FLOAT		unsupported
+person-device.btsender.explicit	STR[]	person-device.btsender.knownveh	unsupported
+person-device.btsender.deterministic	BOOL		unsupported
+person-device.btreceiver.probability	FLOAT		unsupported
+person-device.btreceiver.explicit	STR[]	person-device.btreceiver.knownveh	unsupported
+person-device.btreceiver.deterministic	BOOL		unsupported
+device.stationfinder.probability	FLOAT		unsupported
+device.stationfinder.explicit	STR[]	device.stationfinder.knownveh	unsupported
+device.stationfinder.deterministic	BOOL		unsupported
+device.stationfinder.rescueTime	TIME		unsupported
+device.stationfinder.rescueAction	STR		unsupported
+device.stationfinder.reserveFactor	FLOAT		unsupported
+device.stationfinder.emptyThreshold	FLOAT		unsupported
+device.stationfinder.radius	TIME		unsupported
+device.stationfinder.maxEuclideanDistance	FLOAT		unsupported
+device.stationfinder.repeat	TIME		unsupported
+device.stationfinder.chargeType	STR		unsupported
+device.stationfinder.waitForCharge	TIME		unsupported
+device.stationfinder.minOpportunityDuration	TIME		unsupported
+device.stationfinder.saturatedChargeLevel	FLOAT		unsupported
+device.stationfinder.needToChargeLevel	FLOAT		unsupported
+device.stationfinder.opportunisticChargeLevel	FLOAT		unsupported
+device.stationfinder.replacePlannedStop	FLOAT		unsupported
+device.stationfinder.maxDistanceToReplacedStop	FLOAT		unsupported
+device.stationfinder.chargingStrategy	STR		unsupported
+device.stationfinder.checkEnergyForRoute	BOOL		unsupported
+device.battery.probability	FLOAT		unsupported
+device.battery.explicit	STR[]	device.battery.knownveh	unsupported
+device.battery.deterministic	BOOL		unsupported
+device.battery.track-fuel	BOOL		unsupported
+device.example.probability	FLOAT		unsupported
+device.example.explicit	STR[]	device.example.knownveh	unsupported
+device.example.deterministic	BOOL		unsupported
+device.example.parameter	FLOAT		unsupported
+device.ssm.probability	FLOAT		unsupported
+device.ssm.explicit	STR[]	device.ssm.knownveh	unsupported
+device.ssm.deterministic	BOOL		unsupported
+device.ssm.measures	STR		unsupported
+device.ssm.thresholds	STR		unsupported
+device.ssm.trajectories	BOOL		unsupported
+device.ssm.range	FLOAT		unsupported
+device.ssm.extratime	FLOAT		unsupported
+device.ssm.mdrac.prt	FLOAT		unsupported
+device.ssm.file	STR		unsupported
+device.ssm.geo	BOOL		unsupported
+device.ssm.write-positions	BOOL		unsupported
+device.ssm.write-lane-positions	BOOL		unsupported
+device.ssm.write-na	BOOL		unsupported
+device.ssm.exclude-conflict-types	STR		unsupported
+device.toc.probability	FLOAT		unsupported
+device.toc.explicit	STR[]	device.toc.knownveh	unsupported
+device.toc.deterministic	BOOL		unsupported
+device.toc.manualType	STR		unsupported
+device.toc.automatedType	STR		unsupported
+device.toc.responseTime	FLOAT		unsupported
+device.toc.recoveryRate	FLOAT		unsupported
+device.toc.lcAbstinence	FLOAT		unsupported
+device.toc.initialAwareness	FLOAT		unsupported
+device.toc.mrmDecel	FLOAT		unsupported
+device.toc.dynamicToCThreshold	FLOAT		unsupported
+device.toc.dynamicMRMProbability	FLOAT		unsupported
+device.toc.mrmKeepRight	BOOL		unsupported
+device.toc.mrmSafeSpot	STR		unsupported
+device.toc.mrmSafeSpotDuration	FLOAT		unsupported
+device.toc.maxPreparationAccel	FLOAT		unsupported
+device.toc.ogNewTimeHeadway	FLOAT		unsupported
+device.toc.ogNewSpaceHeadway	FLOAT		unsupported
+device.toc.ogMaxDecel	FLOAT		unsupported
+device.toc.ogChangeRate	FLOAT		unsupported
+device.toc.useColorScheme	BOOL		unsupported
+device.toc.file	STR		unsupported
+device.driverstate.probability	FLOAT		unsupported
+device.driverstate.explicit	STR[]	device.driverstate.knownveh	unsupported
+device.driverstate.deterministic	BOOL		unsupported
+device.driverstate.initialAwareness	FLOAT		unsupported
+device.driverstate.errorTimeScaleCoefficient	FLOAT		unsupported
+device.driverstate.errorNoiseIntensityCoefficient	FLOAT		unsupported
+device.driverstate.speedDifferenceErrorCoefficient	FLOAT		unsupported
+device.driverstate.headwayErrorCoefficient	FLOAT		unsupported
+device.driverstate.freeSpeedErrorCoefficient	FLOAT		unsupported
+device.driverstate.speedDifferenceChangePerceptionThreshold	FLOAT		unsupported
+device.driverstate.headwayChangePerceptionThreshold	FLOAT		unsupported
+device.driverstate.minAwareness	FLOAT		unsupported
+device.driverstate.maximalReactionTime	FLOAT		unsupported
+device.bluelight.probability	FLOAT		unsupported
+device.bluelight.explicit	STR[]	device.bluelight.knownveh	unsupported
+device.bluelight.deterministic	BOOL		unsupported
+device.bluelight.reactiondist	FLOAT		unsupported
+device.bluelight.mingapfactor	FLOAT		unsupported
+device.fcd.probability	FLOAT		unsupported
+device.fcd.explicit	STR[]	device.fcd.knownveh	unsupported
+device.fcd.deterministic	BOOL		unsupported
+device.fcd.begin	STR		unsupported
+device.fcd.period	STR		unsupported
+device.fcd.radius	FLOAT		unsupported
+person-device.fcd.probability	FLOAT		unsupported
+person-device.fcd.explicit	STR[]	person-device.fcd.knownveh	unsupported
+person-device.fcd.deterministic	BOOL		unsupported
+person-device.fcd.period	STR		unsupported
+device.elechybrid.probability	FLOAT		unsupported
+device.elechybrid.explicit	STR[]	device.elechybrid.knownveh	unsupported
+device.elechybrid.deterministic	BOOL		unsupported
+device.taxi.probability	FLOAT		unsupported
+device.taxi.explicit	STR[]	device.taxi.knownveh	unsupported
+device.taxi.deterministic	BOOL		unsupported
+device.taxi.dispatch-algorithm	STR		unsupported
+device.taxi.dispatch-algorithm.output	FILE		unsupported
+device.taxi.dispatch-algorithm.params	STR		unsupported
+device.taxi.dispatch-period	TIME		unsupported
+device.taxi.dispatch-keep-unreachable	TIME		unsupported
+device.taxi.idle-algorithm	STR		unsupported
+device.taxi.idle-algorithm.output	FILE		unsupported
+device.taxi.vclasses	STR[]	taxi.vclasses	unsupported
+device.glosa.probability	FLOAT		unsupported
+device.glosa.explicit	STR[]	device.glosa.knownveh	unsupported
+device.glosa.deterministic	BOOL		unsupported
+device.glosa.range	FLOAT		unsupported
+device.glosa.max-speedfactor	FLOAT		unsupported
+device.glosa.min-speed	FLOAT		unsupported
+device.glosa.add-switchtime	FLOAT		unsupported
+device.glosa.use-queue	BOOL		unsupported
+device.glosa.override-safety	BOOL		unsupported
+device.glosa.ignore-cfmodel	BOOL		unsupported
+device.tripinfo.probability	FLOAT		unsupported
+device.tripinfo.explicit	STR[]	device.tripinfo.knownveh	unsupported
+device.tripinfo.deterministic	BOOL		unsupported
+device.vehroute.probability	FLOAT		unsupported
+device.vehroute.explicit	STR[]	device.vehroute.knownveh	unsupported
+device.vehroute.deterministic	BOOL		unsupported
+device.friction.probability	FLOAT		unsupported
+device.friction.explicit	STR[]	device.friction.knownveh	unsupported
+device.friction.deterministic	BOOL		unsupported
+device.friction.stdDev	FLOAT		unsupported
+device.friction.offset	FLOAT		unsupported
+device.fcd-replay.probability	FLOAT		unsupported
+device.fcd-replay.explicit	STR[]	device.fcd-replay.knownveh	unsupported
+device.fcd-replay.deterministic	BOOL		unsupported
+device.fcd-replay.files	FILE	device.fcd-replay.file	unsupported
+device.fcd-replay.consistency	STR[]		unsupported
+remote-port	INT		engine
+num-clients	INT		launcher
+mesosim	BOOL		unsupported
+meso-ltm	BOOL		unsupported
+meso-edgelength	FLOAT		unsupported
+meso-tauff	TIME		unsupported
+meso-taufj	TIME		unsupported
+meso-taujf	TIME		unsupported
+meso-taujj	TIME		unsupported
+meso-jam-threshold	FLOAT		unsupported
+meso-multi-queue	BOOL		unsupported
+meso-lane-queue	BOOL		unsupported
+meso-ignore-lanes-by-vclass	STR[]	meso.ignore-lanes.by-vclass	unsupported
+meso-junction-control	BOOL		unsupported
+meso-junction-control.limited	BOOL		unsupported
+meso-tls-penalty	FLOAT		unsupported
+meso-tls-flow-penalty	FLOAT		unsupported
+meso-minor-penalty	TIME		unsupported
+meso-overtaking	BOOL		unsupported
+meso-recheck	TIME		unsupported
+meso-interpolate-pos	BOOL		unsupported
+random	BOOL	abs-rand	launcher
+seed	INT	srand	launcher
+thread-rngs	INT		unsupported
+gui-settings-file	FILE	g	ignore
+quit-on-end	BOOL	Q	ignore
+game	BOOL	G	ignore
+game.mode	STR		ignore
+start	BOOL	S	ignore
+delay	FLOAT	d	ignore
+breakpoints	STR[]	B	ignore
+edgedata-files	FILE	data-files m	ignore
+alternative-net-file	FILE	N	ignore
+selection-file	FILE		ignore
+demo	BOOL	D	ignore
+disable-textures	BOOL	T	ignore
+registry-viewport	BOOL		ignore
+window-size	STR[]		ignore
+window-pos	STR[]		ignore
+tracker-interval	TIME		ignore
+gui-testing	BOOL		ignore
+gui-testing-debug	BOOL		ignore
+gui-testing.setting-output	FILE		ignore

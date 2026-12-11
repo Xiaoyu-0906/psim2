@@ -1,0 +1,7 @@
+<configuration>
+    <input>
+        <net-file value="road.net.xml"/>
+        <route-files value="demand.rou.xml"/>
+    </input>
+    <time><end value="120"/></time>
+</configuration>

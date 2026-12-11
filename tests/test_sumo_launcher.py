@@ -1,0 +1,109 @@
+"""Exercise the executable, the shared cache and SUMO-style option precedence."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ROOT / "tools/psim2-sumo"
+# One self-contained, straight road. No SUMO installation is needed.
+NETWORK = """<net version="1.20"><edge id="ab" from="a" to="b"><lane id="ab_0" index="0"
+speed="10" length="100" shape="0,0 100,0"/></edge>
+<junction id="a" type="dead_end" x="0" y="0" incLanes="" intLanes="" shape="0,0"/>
+<junction id="b" type="dead_end" x="100" y="0" incLanes="ab_0" intLanes="" shape="100,0"/></net>"""
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.input = self.root / "config"
+        self.input.mkdir()
+        self.net = self.input / "road.net.xml"
+        self.net.write_text(NETWORK)
+        self.cwd = self.root / "cwd"
+        self.cwd.mkdir()
+        self.cache = self.root / "cache"
+        self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PSIM2_CACHE_DIR=str(self.cache))
+
+    def launch(self, *args):
+        return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
+                              capture_output=True, text=True, timeout=15)
+
+    def test_configuration(self):
+        cfg = self.input / "road.sumocfg"
+        cfg.write_text('<configuration><input><net-file value="road.net.xml"/><route-files value="missing.xml"/>'
+                       '</input><time><end value="20"/></time></configuration>')
+        for index in range(2):
+            (self.cwd / f"r{index}.xml").write_text("<routes/>")
+        r = self.launch("-c", cfg, "--route-files=r0.xml,r1.xml", "-b 2", "-e3", "--start", "--no-warnings=yes")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(sorted(p.name for p in self.cwd.iterdir()), ["r0.xml", "r1.xml"])
+
+    def test_xml_stream_destinations(self):
+        for token in ("stdout", "stderr"):
+            result = self.launch("-n", self.net, "-e", "1", "--fcd-output", token, "--no-warnings")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("<fcd-export", getattr(result, token))
+            self.assertFalse((self.cwd / token).exists())
+
+    def test_append_files(self):
+        (self.input / "first.xml").write_text("<routes/>")
+        (self.cwd / "second.xml").write_text("<routes/>")
+        cfg = self.input / "scenario.sumocfg"
+        cfg.write_text('<configuration><input><net-file value="road.net.xml"/><route-files value="first.xml"/></input></configuration>')
+        r = self.launch("-c", cfg, "+r", "second.xml", "+e", "2")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        r = self.launch("-c", cfg, "+r", "second.xml", "-r", "second.xml")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already set", r.stderr)
+
+    def test_policy(self):
+        for args,code,word in [
+            (["--made-up"], 1, "No option"), (["--mesosim"], 1, "not implemented"),
+            (["--mesosim", "--psim2.allow-unsupported"], 0, "Warning:"),
+            (["--start", "--no-warnings", "off"], 0, "Warning:"),
+            (["--no-step-log=invalid"], 1, "invalid"), (["-b0", "--begin=2"], 1, "already set"),
+        ]:
+            r = self.launch("-n", self.net, *args)
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertIn(word, r.stderr)
+
+    def test_shared_cache(self):
+        # Stage the real launcher. A test-only engine entry limits simulations to two while
+        # all eight independent launcher processes prepare the same cold conversion concurrently.
+        tools = self.root / "tools"
+        tools.mkdir()
+        for filename in ("psim2-sumo", "sumo_launcher.py", "sumo-options.tsv", "psim2scen.py", "psim2net.py", "mapmatch.py"):
+            shutil.copy2(ROOT / "tools" / filename, tools / filename)
+        stage = self.root / "psim2"
+        stage.mkdir()
+        gate = stage / "psim2"
+        gate.write_text("#!/usr/bin/env python3\nimport fcntl,sys,subprocess,os\n"
+                        "with open(os.environ['TEST_SLOT'] + str(int(os.environ['CASE']) % 2), 'a+') as lock:\n"
+                        "    fcntl.flock(lock, fcntl.LOCK_EX)\n"
+                        "    sys.exit(subprocess.call([os.environ['TEST_ENGINE'], *sys.argv[1:]]))\n")
+        gate.chmod(0o755)
+        def launch(i):
+            env = dict(self.env, CASE=str(i), TEST_ENGINE=str(ROOT / "psim2/psim2"), TEST_SLOT=str(stage / "slot"))
+            return subprocess.run([tools / "psim2-sumo", "-n", self.net, "-e", "2"], env=env,
+                                  cwd=self.cwd, capture_output=True, text=True, timeout=30)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for r in pool.map(launch, range(8)):
+                self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(list(self.cache.glob("*.psim2"))), 1)
+        self.assertFalse(any(self.cwd.iterdir()))
+        old = next(self.cache.glob("*.psim2")).read_bytes()
+        self.net.write_text(NETWORK.replace('speed="10"', 'speed="12"'))
+        self.assertEqual(self.launch("-n", self.net, "-e", "2").returncode, 0)
+        scenes = [p.read_bytes() for p in self.cache.glob("*.psim2")]
+        self.assertEqual(len(set(scenes)), 2)
+        self.assertIn(old, scenes)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,8 @@
+<routes>
+    <vType id="car" sigma="0" speedFactor="1" speedDev="0"/>
+    <route id="east" edges="A1B1 B1C1"/>
+    <route id="north" edges="B0B1 B1B2"/>
+    <vehicle id="east.0" type="car" route="east" depart="0" departLane="0" departSpeed="0"/>
+    <vehicle id="north.0" type="car" route="north" depart="1" departLane="0" departSpeed="0"/>
+    <vehicle id="east.1" type="car" route="east" depart="4" departLane="0" departSpeed="0"/>
+</routes>

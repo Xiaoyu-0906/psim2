@@ -1,0 +1,258 @@
+"""Translate the SUMO 1.28 command line and cache its converted input scene."""
+from contextlib import ExitStack
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import socket
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from typing import NamedTuple
+
+import psim2scen
+
+HERE = Path(__file__).resolve().parent
+
+
+class Option(NamedTuple):
+    name: str
+    kind: str
+    aliases: str
+    mode: str
+    target: str
+
+
+def registry():
+    options = []
+    for line in (HERE / "sumo-options.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            name, kind, aliases, mode, *target = line.split("\t")
+            options.append(Option(name, kind, aliases, mode, target[0] if target else ""))
+    options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", ""),
+                Option("psim2.sumo-order", "BOOL", "", "engine", "sumo-order")]
+    return {alias: opt for opt in options for alias in [opt.name] + opt.aliases.split()}
+
+
+def put(values, opt, value, base):
+    if opt.name in values:
+        raise ValueError(f"A value for the option '{opt.name}' was already set.")
+    try:
+        if opt.kind == "BOOL":
+            value = "true" if psim2scen.sumo_bool(value) else "false"
+        elif opt.kind == "INT":
+            value = str(int(value))
+        elif opt.kind in ("TIME", "FLOAT"):
+            number = psim2scen.parse_time(value) if opt.kind == "TIME" else float(value)
+            if not math.isfinite(number):
+                raise ValueError("expected a finite number")
+            value = str(number)
+        elif opt.kind == "FILE" and value and opt.mode not in ("ignore", "unsupported"):
+            if opt.name in ("tripinfo-output", "fcd-output", "summary-output") and value in ("stdout", "stderr"):
+                values[opt.name] = value
+                return
+            files = value.split(",") if opt.name in ("route-files", "additional-files", "weight-files") else [value]
+            value = ",".join(str((base / f.strip()).resolve()) for f in files)
+    except ValueError as err:
+        raise ValueError(f"invalid --{opt.name} value '{value}': {err}") from err
+    values[opt.name] = value
+
+
+def lookup(table, name):
+    if name not in table:
+        raise ValueError(f"No option with the name '{name}' exists.")
+    return table[name]
+
+
+def parse(argv, table):
+    cli = {}
+    additions = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        i += 1
+        append = arg.startswith("+")
+        if append:
+            name, sep, value = arg[1:].partition("=")
+        elif arg.startswith("--"):
+            name, sep, value = arg[2:].partition("=")
+        elif arg.startswith("-") and len(arg) >= 2:
+            name = arg[1]
+            value = arg[2:].lstrip()
+            sep = bool(value)
+            if value.startswith("="):
+                value = value[1:]
+        elif len(argv) == 1:
+            name, sep, value = "configuration-file", True, arg
+        else:
+            raise ValueError(f"Expected an option, got '{arg}'.")
+        opt = lookup(table, name)
+        if not sep:
+            if opt.kind == "BOOL" and (i == len(argv) or argv[i].startswith(("-", "+")) and argv[i] != "-"):
+                value = "true"
+            elif i < len(argv):
+                value = argv[i]
+                i += 1
+            else:
+                raise ValueError(f"Missing value for option '{name}'.")
+        if append and (opt.name in ("route-files", "additional-files", "weight-files") or opt.kind.endswith("[]")):
+            one = {}
+            put(one, opt, value, Path.cwd())
+            additions.setdefault(opt.name, []).append(one[opt.name])
+        else:
+            if opt.name in additions:
+                raise ValueError(f"A value for the option '{opt.name}' was already set.")
+            put(cli, opt, value, Path.cwd())
+    values = {}
+    if "configuration-file" in cli:
+        cfg = Path(cli["configuration-file"])
+        try:
+            for group in ET.parse(cfg).getroot():
+                for el in group:
+                    if "value" in el.attrib:
+                        opt = lookup(table, el.tag)
+                        if opt.name not in cli:
+                            put(values, opt, el.attrib["value"], cfg.parent)
+        except (OSError, ET.ParseError, ValueError) as err:
+            raise ValueError(f"{cfg}: {err}") from err
+    values.update(cli)
+    for name, extra in additions.items():
+        values[name] = ",".join(([values[name]] if values.get(name) else []) + extra)
+    return values
+
+
+def digest(files, flags):
+    h = hashlib.sha256(json.dumps(flags, separators=(",", ":")).encode())
+    for role, path in files:
+        block = hashlib.sha256()
+        with path.open("rb") as src:
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                block.update(chunk)
+        h.update(role.encode() + b"\0" + bytes([path.suffix == ".gz"]) + block.digest())
+    return h.hexdigest()
+
+
+def cached_scene(net, routes, additional, flags, weights):
+    files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py")]
+    for role, group in (("network", net), ("route", routes), ("additional", additional), ("weight", weights)):
+        names = ([group] if role == "network" else group.split(",")) if group else []
+        files.extend((role, Path(path)) for path in names)
+    # Include file roles, list order, compression and conversion flags. Paths alone are not cache identities.
+    key = digest(files, flags)
+    cache = Path(os.environ.get("PSIM2_CACHE_DIR") or Path.home() / ".cache" / "psim2")
+    cache.mkdir(parents=True, exist_ok=True)
+    scene = cache / (key + ".psim2")
+    if scene.is_file():
+        return scene.resolve()
+    with (cache / (key + ".lock")).open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not scene.is_file():
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                target = Path(tmp) / "scene"
+                args = [net, routes, str(target), "--full-net", *flags]
+                if additional:
+                    args += ["--additional", additional]
+                if weights:
+                    args += ["--weight-files", weights]
+                try:
+                    psim2scen.main(args, quiet=True)
+                except (ValueError, KeyError, IndexError, OSError, ET.ParseError) as err:
+                    raise ValueError(f"Converting network '{net}', routes '{routes}', additional '{additional}': {err}") from err
+                if key != digest(files, flags):
+                    raise ValueError("An input changed during conversion. Retry with stable inputs.")
+                os.replace(target, scene)
+    return scene.resolve()
+
+
+def prepare(argv, resources=None):
+    table = registry()
+    v = parse(argv, table)
+    if not argv or v.get("help") == "true":
+        print("Usage: psim2-sumo -c FILE | -n NET [-r ROUTES] [-a ADDITIONAL] [SUMO options]\n"
+              "Use --psim2.sumo-order for single-thread reference comparisons. See docs/SUMO_OPTIONS.md.")
+        return None
+    if v.get("version") == "true":
+        print("psim2 (SUMO 1.28.0 compatibility)")
+        return None
+    outputs = [v[k] for k in ("tripinfo-output", "fcd-output", "summary-output") if v.get(k)]
+    if len(set(outputs)) != len(outputs):
+        raise ValueError("Each SUMO XML output must have its own filename.")
+    engine = ["--sumo-mode"]
+    flags = []
+    for name, value in sorted(v.items()):
+        opt = table[name]
+        target = "--" + (opt.target or name)
+        if opt.mode in ("ignore", "unsupported"):
+            if opt.mode == "unsupported" and v.get("psim2.allow-unsupported") != "true":
+                raise ValueError(f"SUMO option --{name} is not implemented by psim2.")
+            if v.get("no-warnings") != "true":
+                print(f"Warning: psim2 ignores --{name}.", file=sys.stderr)
+        elif opt.mode in ("engine", "engine-value", "convert", "both"):
+            if name == "weight-files":
+                continue
+            if opt.kind == "BOOL" and opt.mode != "engine-value":
+                args = [target] if value == "true" else []
+            else:
+                args = [target, value]
+            if opt.mode in ("convert", "both"):
+                flags.extend(args)
+            if opt.mode in ("engine", "engine-value", "both"):
+                engine.extend(args)
+    if "net-file" not in v:
+        raise ValueError("No network file specified with -n or -c.")
+    for name in ("begin", "end"):
+        if name in v:
+            engine.extend(["--" + name, v[name]])
+            if float(v[name]) >= 0 and (name != "end" or not int(v.get("remote-port", 0))):
+                flags.extend(["--" + name, v[name]])
+    if int(v.get("num-clients", 1)) != 1:
+        raise ValueError("psim2 supports one TraCI client.")
+    if int(v.get("threads", "1")) < 1:
+        raise ValueError("--threads must be positive.")
+    if float(v.get("step-length", "1")) < .001:
+        raise ValueError("--step-length must be at least 0.001 seconds.")
+    if float(v.get("begin", "0")) < 0:
+        raise ValueError("--begin must be non-negative.")
+    seed = str(secrets.randbits(31)) if v.get("random") == "true" else v.get("seed", "23423")
+    engine.extend(["--seed", seed, "--sumo-seed", seed])
+    port = int(v.get("remote-port", 0))
+    if not 0 <= port <= 65535:
+        raise ValueError("--remote-port outside [0, 65535]")
+    if port and resources is not None:
+        listener = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            with ExitStack() as checking:
+                if sys.platform == "darwin":
+                    # Darwin permits a specific bind over a wildcard owner with SO_REUSEADDR.
+                    # Hold an unlistened reservation until the loopback listener owns the port.
+                    reserved = checking.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                    reserved.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    reserved.bind(("", port))
+                listener.bind(("127.0.0.1", port))
+                listener.listen(1)
+        except OSError as err:
+            raise ValueError(f"TraCI listen on 127.0.0.1:{port}: {err}") from err
+        listener.set_inheritable(True)
+        engine += ["--listen-fd", str(listener.fileno())]
+    scene = cached_scene(v["net-file"], v.get("route-files", ""), v.get("additional-files", ""),
+                         flags, v.get("weight-files", ""))
+    return [str(scene), *engine]
+
+
+def main(argv):
+    try:
+        with ExitStack() as resources:
+            args = prepare(argv, resources)
+            if args is None:
+                return 0
+            binary = HERE.parent / "psim2" / "psim2"
+            if not binary.is_file():
+                binary = HERE.parents[1] / "bin" / "psim2"
+            os.execv(binary, [str(binary), *args])
+    except (OSError, ValueError, ET.ParseError) as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
