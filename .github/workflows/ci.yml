@@ -91,3 +91,37 @@ jobs:
           out=$(mktemp -d)
           ./psim2/psim2-tsan examples/grid3x3/scene.psim2 --threads 4 --fcd --out "$out/"
           test "$(wc -l < "$out/tripinfo.csv")" -eq 114
+
+  traci:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the reference SUMO 1.28.0 distribution
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sumo-venv"
+          "$RUNNER_TEMP/sumo-venv/bin/python" -m pip install -r tools/requirements.txt
+          "$RUNNER_TEMP/sumo-venv/bin/python" -c 'from sumo import SUMO_HOME; print("SUMO_HOME=" + SUMO_HOME)' >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/sumo-venv/bin" >> "$GITHUB_PATH"
+          echo "PSIM2_CACHE_DIR=$RUNNER_TEMP/psim2-cache" >> "$GITHUB_ENV"
+      - name: Build and check generated interfaces
+        run: |
+          make -j4
+          python3 tools/gen_traci_constants.py --check
+          python3 tools/gen_support.py --check
+          c++ -std=c++17 -Wall -Wextra tests/traci_codec.cpp -o "$RUNNER_TEMP/codec"
+          "$RUNNER_TEMP/codec"
+      - name: Compare the official client and XML readers
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 tools/tracicheck.py examples/signal/road.net.xml --routes examples/signal/demand.rou.xml --output "$RUNNER_TEMP/trace"
+          python3 tools/tracicheck.py examples/signal/road.net.xml --rl --output "$RUNNER_TEMP/episodes"
+      - name: Exercise installed entry points
+        run: |
+          make install PREFIX="$RUNNER_TEMP/install"
+          "$RUNNER_TEMP/install/bin/psim2scen" examples/signal/road.net.xml examples/signal/demand.rou.xml "$RUNNER_TEMP/test.psim2" --full-net
+          "$RUNNER_TEMP/install/bin/psim2-sumo" -c examples/signal/scene.sumocfg --tripinfo-output "$RUNNER_TEMP/trips.xml"
+          test -s "$RUNNER_TEMP/trips.xml"
