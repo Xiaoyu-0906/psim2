@@ -20,8 +20,10 @@ struct Socket {
     int fd;
 };
 
-std::runtime_error socketError(const std::string& op) {
-    return std::runtime_error(op + ": " + std::strerror(errno));
+struct TransportError : std::runtime_error { using std::runtime_error::runtime_error; };
+
+TransportError socketError(const std::string& op) {
+    return TransportError(op + ": " + std::strerror(errno));
 }
 
 bool receive(int fd, uint8_t* dst, size_t length, bool allowEof = false) {
@@ -254,7 +256,17 @@ void runTraci(Sim& s) {
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     s.beginRun();
-    TraciSession(s).serve(fd);
+    // A client that breaks the framing or the connection fails between two commands, where the
+    // simulation state is consistent. Finish the requested outputs before reporting it, as sumo does.
+    std::string failure;
+    try {
+        TraciSession(s).serve(fd);
+    } catch (const Error& e) {
+        failure = e.what();
+    } catch (const TransportError& e) {
+        failure = e.what();
+    }
     s.finishRun();
+    if (!failure.empty()) throw std::runtime_error(failure);
 }
 }  // namespace ps

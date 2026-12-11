@@ -1,11 +1,14 @@
 """Checks requiring local SUMO 1.28, the official client and the built psim2 engine."""
 import copy
+import gzip
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +94,43 @@ class ControlTest(unittest.TestCase):
                         trace.append([c.trafficlight.getPhase(light), c.trafficlight.getNextSwitch(light)])
                     results.append(trace)
             self.assertEqual(results[0], results[1])
+
+    def test_broken_client_keeps_outputs_readable(self):
+        # sumo closes its XML outputs when a client breaks off inside a message. A crashed
+        # controller must leave the trips written so far readable here as well.
+        step = struct.pack("!iBBd", 14, 10, tc.CMD_SIMSTEP, 0.)
+        with tempfile.TemporaryDirectory() as tmp:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            trips = Path(tmp) / "trips.xml.gz"
+            summary = Path(tmp) / "summary.xml"
+            server = subprocess.Popen([LAUNCHER, "-c", EXAMPLE / "scene.sumocfg", "--remote-port", str(port),
+                                       "--no-step-log", "--tripinfo-output", trips, "--summary-output", summary],
+                                      stderr=subprocess.PIPE, text=True)
+            try:
+                for _ in range(200):
+                    try:
+                        client = socket.create_connection(("127.0.0.1", port), timeout=5)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                else:
+                    self.fail("no TraCI listener")
+                with client:
+                    for _ in range(60):
+                        client.sendall(step)
+                        left = struct.unpack("!i", client.recv(4, socket.MSG_WAITALL))[0] - 4
+                        client.recv(left, socket.MSG_WAITALL)
+                    client.sendall(struct.pack("!iBB", 50, 10, tc.CMD_SIMSTEP))
+                _, err = server.communicate(timeout=10)
+            finally:
+                server.kill()
+            self.assertEqual(server.returncode, 1)
+            self.assertIn("Error: Incomplete TraCI message", err)
+            self.assertEqual(len(ET.parse(summary).getroot()), 60)
+            with gzip.open(trips) as f:
+                self.assertEqual([v.tag for v in ET.parse(f).getroot()], ["tripinfo"] * 3)
 
     def test_port_in_use(self):
         native = [ROOT / "psim2/psim2", ROOT / "examples/grid3x3/scene.psim2", "--sumo-mode"]
