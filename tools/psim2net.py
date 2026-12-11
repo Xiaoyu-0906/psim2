@@ -124,6 +124,11 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
     via lanes, junctions have no internal lanes and internal junctions are not built; the unconnected internal
     edges are left out)."""
     edges, lanes_of, junctions, conns, tls = {}, {}, {}, [], {}
+    programs = {}
+    def keep_program(tid, item):
+        programs.setdefault(tid, {})[item[0].get("programID", "0")] = item
+        tls[tid] = item
+
     roundabout_edges = set()
     cur = None
     version = (0, 0)
@@ -152,8 +157,8 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 junctions[d["id"]] = d
                 el.clear()
             elif el.tag == "tlLogic":
-                tls[el.get("id")] = (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
-                                     [(p.get("key"), p.get("value")) for p in el.findall("param")])
+                keep_program(el.get("id"), (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
+                                     [(p.get("key"), p.get("value")) for p in el.findall("param")]))
             elif el.tag == "connection":
                 conns.append(dict(el.attrib))
                 el.clear()
@@ -279,18 +284,19 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             c.get("indirect", "0").replace("true", "1").replace("false", "0")))
         n_conns += 1
     extra_params = {}
-    for tid, (attrs, phases, params) in (tls_override or {}).items():
+    overrides = tls_override.items() if isinstance(tls_override, dict) else (tls_override or [])
+    for tid, (attrs, phases, params) in overrides:
         if not phases and attrs.get("programID") == "off":
             # NLJunctionControlBuilder: the program "off" is an MSOffTrafficLightLogic (psim2 builds its phase)
-            tls[tid] = ({"type": "off", "programID": "off", "offset": "0"}, [], params)
+            keep_program(tid, ({"type": "off", "programID": "off", "offset": "0"}, [], params))
         elif not phases:
             # a program without phases only sets parameters of the loaded one (e.g. moving-block of a rail signal)
             if tid in tls:
-                tls[tid] = (tls[tid][0], tls[tid][1], tls[tid][2] + list(params))
+                keep_program(tid, (tls[tid][0], tls[tid][1], tls[tid][2] + list(params)))
             else:
                 extra_params.setdefault(tid, []).extend(params)
         else:
-            tls[tid] = (attrs, phases, params)
+            keep_program(tid, (attrs, phases, params))
     # creation order of the logics (numerical ids of rail signals): the programs in file order, then the rail
     # signals and crossings of junctions without a program (NLJunctionControlBuilder::closeJunction)
     tls_order = [tid for tid in tls if tid in used_tls]
@@ -308,17 +314,24 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             continue
         if tid not in tls:
             raise ValueError("junction %s (%s) controls links without a tlLogic" % (tid, jtype))
-        attrs, phases, params = tls[tid]
-        out.write("TLS %s %s %s %s\n" % (tid, attrs.get("type", "static"), attrs.get("programID", "0"), attrs.get("offset", "0")))
-        for p in phases:
-            d = p["duration"]
-            if p.get("next") or p.get("earliestEnd") or p.get("latestEnd"):
-                raise ValueError("phase attributes next/earliestEnd/latestEnd are not supported (tls %s)" % tid)
-            # NLHandler::addPhase: maxDur defaults to "unlimited" when minDur is given
-            max_default = "2147483.647" if p.get("minDur") is not None else d
-            out.write("PHASE %s %s %s %s %s\n" % (tid, d, p.get("minDur", d), p.get("maxDur", max_default), p["state"]))
-        for k, v in params:
-            out.write("TLPARAM %s %s %s\n" % (tid, k, v))
+        current = tls[tid][0].get("programID", "0")
+        for program_id, (attrs, phases, params) in [(current, tls[tid])] + [
+                item for item in programs[tid].items() if item[0] != current]:
+            active = program_id == current
+            tag = "TLS" if active else "TLPROGRAM"
+            out.write(f"{tag} {tid} {attrs.get('type', 'static')} {program_id} {attrs.get('offset', '0')}\n")
+            for p in phases:
+                d = p["duration"]
+                if p.get("earliestEnd") or p.get("latestEnd") or (p.get("next") and attrs.get("type") == "actuated"):
+                    raise ValueError("unsupported conditional phase switching at tls " + tid)
+                max_default = "2147483.647" if p.get("minDur") is not None else d
+                suffix = ""
+                if p.get("next") or p.get("name"):
+                    suffix = " " + (",".join(p.get("next","").split()) or "-") + " " + (p.get("name","").encode().hex() or "-")
+                tag = "PHASE" if active else "ALTPHASE"
+                out.write(f"{tag} {tid} {d} {p.get('minDur',d)} {p.get('maxDur',max_default)} {p['state']}{suffix}\n")
+            for k, v in params:
+                out.write(f"{'TLPARAM' if active else 'ALTPARAM'} {tid} {k} {v}\n")
     for eid in sorted(roundabout_edges & keep_edges):
         out.write("ROUNDABOUT %s\n" % eid)
     out.close()

@@ -280,6 +280,8 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
         x.departSpeedActual = speed;
         x.departPosActual = pos;
         x.departLaneActual = net.lanes[lane].index;
+        if (!opt.xmlTripPath.empty()) { x.departNetworkLane = lane; x.departLatActual = kin[v].posLat; }
+        if (!opt.xmlSummaryPath.empty()) xmlDepartDelay += now - (x.depart / DELTA_T) * DELTA_T;
         x.routeLength = -pos;
         x.lc = LCState();
     } else if (x.status == VehStatus::TELEPORTING) {
@@ -987,6 +989,16 @@ void Sim::loadRoutesStep() {
 
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
 void Sim::vehicleBuilt(int v) {
+    if (!opt.xmlSummaryPath.empty()) ++xmlLoaded;
+    if (opt.remotePort) {
+        const Veh& x = veh[v];
+        loadedVehicles[x.id] = v;
+        loadedEvents.push_back(v);
+        if (x.fromFlow) {
+            auto it = remainingFlowVehicles.find(x.id.substr(0, x.id.rfind('.')));
+            if (it != remainingFlowVehicles.end() && --it->second == 0) remainingFlowVehicles.erase(it);
+        }
+    }
     Veh& x = veh[v];
     static const bool traceBuild = getenv("PSIM_TRACE_BUILD") != nullptr;
     if (traceBuild) {
@@ -1082,6 +1094,7 @@ void Sim::insertVehicles() {
         }
         if ((opt.maxNumVehicles < 0 || nRunning < opt.maxNumVehicles) && tryInsert(v)) {
             running.push_back(v);
+            if (opt.remotePort) departedEvents.push_back(v);
             nInserted++;
             nRunning++;
         } else if (!descheduled.empty() && std::find(descheduled.begin(), descheduled.end(), v) != descheduled.end()) {

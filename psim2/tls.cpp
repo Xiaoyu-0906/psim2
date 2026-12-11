@@ -341,7 +341,7 @@ Time Sim::tlsTrySwitch(int t) {
         return railCrossingUpdate(t);
     }
     if (!r.actuated) {
-        r.step = (r.step + 1) % (int)d.phases.size();
+        r.step = d.phases[r.step].next.empty() ? (r.step + 1) % (int)d.phases.size() : d.phases[r.step].next.front();
         r.lastSwitch[r.step] = now;
         return d.phases[r.step].duration;
     }

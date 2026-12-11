@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Build a psim2 scenario file from SUMO inputs (net, routes, additional files).
 
 Usage: psim2scen.py NET ROUTES[,ROUTES2...] OUT [--additional ADD] [--step 1] [--begin B] [--end E]
@@ -17,7 +18,8 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import psim2net  # noqa: E402
 import mapmatch  # noqa: E402
 
@@ -320,7 +322,7 @@ def parse_rerouter(el):
     return (dict(el.attrib), intervals)
 
 
-def main():
+def main(argv=None, *, quiet=False):
     ap = argparse.ArgumentParser()
     ap.add_argument("net")
     ap.add_argument("routes")
@@ -346,7 +348,7 @@ def main():
     ap.add_argument("--mapmatch-junctions", action="store_true", help="SUMO --mapmatch.junctions")
     ap.add_argument("--mapmatch-taz", action="store_true", help="SUMO --mapmatch.taz")
     ap.add_argument("--weight-files", help="SUMO --weight-files (edge travel times per interval)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.mapmatch_junctions:
         a.junction_taz = True  # MSFrame::checkOptions
     matcher_cache = []
@@ -960,7 +962,7 @@ def main():
         used_edges.update(routes[r])
     busstops = {}
     parkareas = {}  # id -> (attributes, [space attributes])
-    tls_override = {}
+    tls_override = []
     deadlocks = []  # rail signal deadlock hints (signal ids)
     constraints = []  # rail signal constraints (signal, kind, tripId, foe signal, limit, active, foe trips)
     if a.additional:
@@ -988,8 +990,8 @@ def main():
                                                     c.get("active", "true") in ("true", "1"), foes))
                         el.clear()
                     elif el.tag == "tlLogic":
-                        tls_override[el.get("id")] = (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
-                                                      [(p.get("key"), p.get("value")) for p in el.findall("param")])
+                        tls_override.append((el.get("id"), (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
+                                                      [(p.get("key"), p.get("value")) for p in el.findall("param")])))
     used_stops = set()
     used_pas = {r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "PARK"}
     used_stops.update(r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "STATION")
@@ -1398,7 +1400,8 @@ def main():
                                                           at.get("actType", "-")))
     info.update(vehicles=len(vehicles), flows=len(flows), routes=len(used_routes), busStops=len(used_stops),
                 persons=len(persons))
-    print(info)
+    if not quiet:
+        print(info)
 
 
 if __name__ == "__main__":

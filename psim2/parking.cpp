@@ -16,6 +16,8 @@
 
 #include "model.hpp"
 
+#include "scene.hpp"
+
 namespace ps {
 
 // MSStoppingPlaceRerouter's evaluation parameters, in the (alphabetical) order of its std::map
@@ -42,15 +44,15 @@ static constexpr double LANE_WIDTH = 3.2;  // SUMO_const_laneWidth
 // PASPACE id x y
 void Sim::parseParkingAreaLine(const std::vector<std::string>& tok) {
     if (tok[0] == "PASPACE") {
-        ParkingArea& pa = parkingAreas.at(parkingAreaIdx.at(tok[1]));
+        ParkingArea& pa = parkingAreas.at(sceneId(parkingAreaIdx, tok[1], "parking area"));
         if (pa.onRoad) {
             throw std::runtime_error("Cannot not add lot entry to on-road parking area.");
         }
         // MSParkingArea::addLotEntry: without parking manoeuvres, a lot ends at the end of the area
         ParkingLot lot;
         lot.endPos = pa.endPos;
-        lot.position = Pos{std::stod(tok[2]), std::stod(tok[3])};
-        lot.rotation = tok.size() > 4 && tok[4] != "-" ? std::stod(tok[4]) : pa.angle;
+        lot.position = Pos{sceneNumber(tok[2]), sceneNumber(tok[3])};
+        lot.rotation = tok.size() > 4 && tok[4] != "-" ? sceneNumber(tok[4]) : pa.angle;
         pa.lots.push_back(lot);
         pa.capacity++;
         paComputeLastFreePos(pa);
@@ -58,10 +60,10 @@ void Sim::parseParkingAreaLine(const std::vector<std::string>& tok) {
     }
     ParkingArea pa;
     pa.id = tok[1];
-    pa.lane = net.laneIdx.at(tok[2]);
+    pa.lane = sceneId(net.laneIdx, tok[2], "lane");
     const double laneLength = net.lanes[pa.lane].length;
-    double beg = std::stod(tok[3]);
-    double end = tok[4] == "-" ? laneLength : std::stod(tok[4]);
+    double beg = sceneNumber(tok[3]);
+    double end = tok[4] == "-" ? laneLength : sceneNumber(tok[4]);
     const bool friendlyPos = tok[5] == "1";
     // SUMORouteHandler::checkStopPos
     bool valid = POSITION_EPS <= laneLength;
@@ -84,16 +86,16 @@ void Sim::parseParkingAreaLine(const std::vector<std::string>& tok) {
     }
     pa.begPos = beg;
     pa.endPos = end;
-    pa.roadsideCapacity = std::stoi(tok[6]);
+    pa.roadsideCapacity = sceneInteger(tok[6]);
     pa.onRoad = tok[7] == "1";
-    pa.width = std::stod(tok[8]);
+    pa.width = sceneNumber(tok[8]);
     if (pa.width == 0) {
         pa.width = LANE_WIDTH;
     }
-    pa.length = std::stod(tok[9]);
-    pa.angle = std::stod(tok[10]);
+    pa.length = sceneNumber(tok[9]);
+    pa.angle = sceneNumber(tok[10]);
     if (tok[11] != "-") {
-        pa.departPos = std::stod(tok[11]);
+        pa.departPos = sceneNumber(tok[11]);
         if (pa.departPos < 0 || pa.departPos > laneLength) {
             throw std::runtime_error("Invalid departPos for parkingArea '" + pa.id + "'");
         }

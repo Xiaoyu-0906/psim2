@@ -24,6 +24,7 @@
 
 #include "cf.hpp"
 #include "net.hpp"
+#include "xml_output.hpp"
 #include "ped.hpp"
 #include "pedrouter.hpp"
 #include "intermodal.hpp"
@@ -276,6 +277,7 @@ struct VehExtra {
     int jumpEdge = -1;            // the edge of the last stop with jump and the time the jump ends
     Time jumpProceed = -1;
     std::vector<int> riders;      // MSDevice_Transportable::myTransportables (persons)
+    bool hadPersonDevice = false, hadContainerDevice = false;
     bool ridersStopped = false;   // MSDevice_Transportable::myStopped
     std::vector<int> cargo;       // the containers (the container device)
     bool cargoStopped = false;
@@ -380,7 +382,8 @@ struct Veh {
     double stopTime = 0;
     double lastStepDist = 0;     // MSVehicle::State::myLastCoveredDist
     int waitingCount = 0;
-    int departLaneActual = -1;
+    int departLaneActual = -1, departNetworkLane = -1;
+    double departLatActual = 0;
     int nLaneChanges = 0;
     int nTeleports = 0;
     bool tripAmWaiting = false;  // MSDevice_Tripinfo::myAmWaiting
@@ -637,6 +640,11 @@ struct Options {
     double checkJunctionsMinGap = 0;     // --collision.check-junctions.mingap
     double timeToImpatience = 180;
     std::string outPrefix = "out";
+    int remotePort = 0, listenFd = -1;
+    Time waitingMemory = 100000;
+    std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
+    Time xmlSummaryPeriod = 0;
+    bool sumoMode = false;  // write only explicitly requested SUMO outputs
     bool lcOutput = true;
     bool gzip = false;  // the streamed outputs (fcd, person fcd, lane changes) are written gzip-compressed
     bool fcd = false;
@@ -886,7 +894,20 @@ class Sim {
 public:
     explicit Sim(const Options& o) : opt(o), pool(o.threads) {}
     void load(const std::string& file);
+    void loadRecord(const std::vector<std::string>& tok, size_t line);
     void run();
+    void beginRun();
+    bool advance();
+    void finishRun();
+    double runStarted = 0, vehicleSteps = 0;
+    size_t peakRunning = 0;
+    // Main-thread event order between two client simulationStep commands.
+    std::vector<int> departedEvents, arrivedEvents, loadedEvents;
+    int teleportStarts = 0, teleportEnds = 0;
+    std::unordered_map<std::string,int> loadedVehicles;
+    std::unordered_map<int,std::deque<std::pair<Time,Time>>> waitIntervals;
+    std::map<std::string,int> remainingFlowVehicles;
+    void observeWaiting();
 
     Options opt;
     Network net;
@@ -1912,7 +1933,16 @@ public:
     void executeMovements();
     void integrate();
     void rebuildPartials();
-    void writeTripinfo(int v, bool unfinished = false);
+    void writeTripinfo(int v, bool unfinished = false, bool teleported = false);
+    XmlOutput xmlTrip, xmlFcd, xmlSummary;
+    int xmlLoaded = 0, xmlDiscarded = 0;
+    Time xmlDepartDelay = 0, xmlTravelTime = 0;
+    void writeXmlTrip(int v, bool unfinished, bool teleported, double duration, double length, double stopped);
+    void writeXmlPersonTrip(int pi, Time outputTime);
+    void writeXmlFcd();
+    void writeXmlSummary();
+    std::vector<int> fcdVehicles() const;
+    void writeUnfinishedTrips();
     void removeFromNet(int v, int dwReason = DWR_ARRIVED);
     void releaseVehicle(int v);
     void writeOutputs();
@@ -1942,6 +1972,7 @@ public:
     // ---- persons and the striping pedestrian model (peds.cpp) --------------
     std::vector<Person> persons;
     std::vector<std::string> personDepartPos;  // departPos as given (resolved with the first stage)
+    std::vector<size_t> personLineNumbers;
     std::vector<std::vector<std::string>> personLines;  // PERSON / PWALK / PSTOP lines until the network is complete
     std::map<Time, std::vector<int>> waiting4Departure;  // MSTransportableControl::myWaiting4Departure
     std::map<Time, std::vector<int>> waitingUntil;       // MSTransportableControl::myWaitingUntil
@@ -1985,7 +2016,7 @@ public:
     std::vector<std::string> personRows;           // personinfo.csv
     FILE* pfcdFile = nullptr;
 
-    void loadPersonLines();
+    void loadPersonLines(size_t& line);
     void parsePersonLine(const std::vector<std::string>& tok);
     void parsePersonStageLine(const std::vector<std::string>& tok);
     double interpretEdgePos(double pos, double maximumValue) const;
@@ -2154,7 +2185,7 @@ public:
     void checkWalkingAreaFoe(int ego, int link, int foeLane, std::vector<LinkLeader>& result) const;
     // output
     void writePersonInfo(int pi);
-    void writePersonFcd();
+    void writePersonFcd(bool xml = false);
     // non-interacting pedestrian model (--pedestrian.model nonInteracting)
     bool pedNonInteracting = false;
     std::map<std::pair<Time, uint64_t>, int> niEvents;  // MoveToNextEdge events (time, insertion order) -> person

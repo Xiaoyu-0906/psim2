@@ -7,6 +7,8 @@
 #include <map>
 #include <stdexcept>
 
+#include "scene.hpp"
+
 namespace ps {
 
 // SUMO's vehicle class names in bit order
@@ -57,8 +59,8 @@ SVCPermissions vclassFromName(const std::string& name) {
 }
 
 
-static double toD(const std::string& s) { return std::strtod(s.c_str(), nullptr); }
-static int toI(const std::string& s) { return (int)std::strtol(s.c_str(), nullptr, 10); }
+static double toD(const std::string& s) { return sceneNumber(s); }
+static int toI(const std::string& s) { return sceneInteger(s); }
 
 static std::vector<std::string> splitBy(const std::string& s, char c) {
     std::vector<std::string> out;
@@ -77,16 +79,6 @@ static std::vector<std::string> splitBy(const std::string& s, char c) {
     return out;
 }
 
-namespace {
-// connection lines refer to a traffic light that is defined later in the file
-struct PendingTL {
-    int link;
-    std::string tls;
-    int index;
-};
-std::vector<PendingTL> pendingTL;
-}  // namespace
-
 int Network::linkIdxTo(int from, int target) const {
     const bool internal = lanes[target].internal;
     for (int l : lanes[from].links) {
@@ -102,7 +94,7 @@ const Link* Network::linkTo(int from, int target) const {
     return l < 0 ? nullptr : &links[l];
 }
 
-void Network::loadLine(const std::vector<std::string>& t) {
+void Network::loadLine(const std::vector<std::string>& t, size_t line) {
     const std::string& k = t[0];
     if (k == "EDGE") {
         Edge e;
@@ -116,36 +108,39 @@ void Network::loadLine(const std::vector<std::string>& t) {
         e.to = t[4];
         e.priority = toI(t[5]);
         if (t.size() > 6 && t[6] != "-") {
-            pendingBidi.push_back({(int)edges.size(), t[6]});
+            pendingBidi.push_back({line, (int)edges.size(), t[6]});
         }
         edgeIdx[e.id] = (int)edges.size();
         edges.push_back(e);
+        edgeLines.push_back(line);
     } else if (k == "ETYPE") {
         auto it = routingTypeIdx.find(t[2]);
         if (it == routingTypeIdx.end()) {
             it = routingTypeIdx.emplace(t[2], (int)routingTypes.size()).first;
             routingTypes.push_back(t[2]);
         }
-        edges[edgeIdx.at(t[1])].routingType = it->second;
+        edges[sceneId(edgeIdx, t[1], "edge")].routingType = it->second;
     } else if (k == "LANE") {
         Lane l;
         l.id = t[1];
-        l.edge = edgeIdx.at(t[2]);
-        l.index = toI(t[3]);
-        l.speed = toD(t[4]);
-        l.length = toD(t[5]);
-        l.width = toD(t[6]);
-        l.permissions = std::stoll(t[7]);
+        l.edge = sceneId(edgeIdx, t[2], "edge");
+        l.index = sceneInteger(t[3], "lane index");
+        l.speed = sceneNumber(t[4], "lane speed");
+        l.length = sceneNumber(t[5], "lane length");
+        l.width = sceneNumber(t[6], "lane width");
+        l.permissions = sceneInteger<long long>(t[7]);
         l.origPermissions = l.permissions;
-        l.changeLeft = std::stoll(t[8]);
-        l.changeRight = std::stoll(t[9]);
+        l.changeLeft = sceneInteger<long long>(t[8]);
+        l.changeRight = sceneInteger<long long>(t[9]);
         l.internal = edges[l.edge].internal;
         l.crossing = edges[l.edge].isCrossing();
         l.walkingArea = edges[l.edge].isWalkingArea();
         for (const std::string& p : splitBy(t[10], ';')) {
             const size_t c = p.find(',');
+            if (c == std::string::npos) throw std::runtime_error("invalid shape point " + p);
             l.shape.push_back(Pos{toD(p.substr(0, c)), toD(p.substr(c + 1))});
         }
+        if (l.shape.empty() || l.length <= 0 || l.width <= 0) throw std::runtime_error("invalid lane shape, length or width");
         l.lengthGeometryFactor = std::max(POSITION_EPS, geom::length2D(l.shape)) / l.length;
         const int idx = (int)lanes.size();
         laneIdx[l.id] = idx;
@@ -156,11 +151,12 @@ void Network::loadLine(const std::vector<std::string>& t) {
         e.lanes.push_back(idx);
         lanes.push_back(l);
     } else if (k == "LANEZ") {
-        Lane& l = lanes[laneIdx.at(t[1])];
+        Lane& l = lanes[sceneId(laneIdx, t[1], "lane")];
         for (const std::string& z : splitBy(t[2], ',')) {
             l.z.push_back(toD(z));
         }
         // MSLane::myLengthGeometryFactor: the length of the 3D shape
+        if (l.z.size() != l.shape.size()) throw std::runtime_error("elevation count differs from shape");
         double len3D = 0;
         for (size_t i = 0; i + 1 < l.shape.size(); ++i) {
             const double d2 = l.shape[i].distanceTo2D(l.shape[i + 1]);
@@ -169,16 +165,16 @@ void Network::loadLine(const std::vector<std::string>& t) {
         l.lengthGeometryFactor = std::max(POSITION_EPS, len3D) / l.length;
         haveElevation = true;
     } else if (k == "LBIDI") {
-        pendingLaneBidi.push_back({t[1], t[2]});
+        pendingLaneBidi.push_back({line, t[1], t[2]});
     } else if (k == "JUNC") {
         Junction j;
         j.id = t[1];
         j.type = t[2];
         for (const std::string& s : splitBy(t[3], ',')) {
-            j.incLanes.push_back(laneIdx.at(s));
+            j.incLanes.push_back(sceneId(laneIdx, s, "lane"));
         }
         for (const std::string& s : splitBy(t[4], ',')) {
-            j.intLanes.push_back(laneIdx.at(s));
+            j.intLanes.push_back(sceneId(laneIdx, s, "lane"));
         }
         static const char* logicTypes[] = {"traffic_light", "traffic_light_right_on_red", "right_before_left",
                                            "left_before_right", "priority", "priority_stop", "allway_stop", "zipper",
@@ -202,7 +198,7 @@ void Network::loadLine(const std::vector<std::string>& t) {
         junctionIdx[j.id] = (int)junctions.size();
         junctions.push_back(j);
     } else if (k == "REQ") {
-        Junction& j = junctions[junctionIdx.at(t[1])];
+        Junction& j = junctions[sceneId(junctionIdx, t[1], "junction")];
         if (toI(t[2]) != (int)j.response.size()) {
             throw std::runtime_error("requests of junction " + j.id + " out of order");
         }
@@ -211,9 +207,9 @@ void Network::loadLine(const std::vector<std::string>& t) {
         j.cont.push_back(t[5] == "1");
     } else if (k == "CONN") {
         Link l;
-        l.laneBefore = laneIdx.at(t[1]);
-        l.lane = laneIdx.at(t[2]);
-        l.via = t[3] == "-" ? -1 : laneIdx.at(t[3]);
+        l.laneBefore = sceneId(laneIdx, t[1], "lane");
+        l.lane = sceneId(laneIdx, t[2], "lane");
+        l.via = t[3] == "-" ? -1 : sceneId(laneIdx, t[3], "lane");
         l.dir = t[4][0];
         l.state = l.offState = t[5][0];
         l.visibility = t[8] == "-" ? (l.state == LS_ZIPPER ? 100 : 4.5) : toD(t[8]);
@@ -226,7 +222,7 @@ void Network::loadLine(const std::vector<std::string>& t) {
         }
         const int idx = (int)links.size();
         if (t[6] != "-") {
-            pendingTL.push_back({idx, t[6], toI(t[7])});
+            pendingTL.push_back({line, idx, t[6], toI(t[7])});
         }
         links.push_back(l);
         const int next = l.via >= 0 ? l.via : l.lane;
@@ -256,14 +252,36 @@ void Network::loadLine(const std::vector<std::string>& t) {
         }
         tlsIdx[d.id] = (int)tls.size();
         tls.push_back(d);
-    } else if (k == "PHASE") {
-        TLSDef& d = tls[tlsIdx.at(t[1])];
+        tlsLines.push_back(line);
+    } else if (k == "TLPROGRAM") {
+        auto& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
+        SignalProgram p;
+        p.type = t[2];
+        p.programID = t[3];
+        p.offset = TIME2STEPS(toD(t[4]));
+        d.alternatives.push_back(std::move(p));
+    } else if (k == "PHASE" || k == "ALTPHASE") {
+        TLSDef& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
         Phase p;
         p.duration = TIME2STEPS(toD(t[2]));
+        if (p.duration <= 0) throw std::runtime_error("non-positive phase duration");
         p.minDur = TIME2STEPS(toD(t[3]));
         p.maxDur = TIME2STEPS(toD(t[4]));
         p.state = t[5];
-        d.phases.push_back(p);
+        if (t.size() > 6) for (const auto& n : splitBy(t[6], ',')) p.next.push_back(sceneInteger(n, "next phase"));
+        if (t.size() > 7 && t[7] != "-") {
+            const auto& name = t[7];
+            if (name.size() % 2) throw std::runtime_error("invalid encoded phase name");
+            for (size_t i = 0; i < name.size(); i += 2) {
+                unsigned int ch{};
+                auto end = name.data() + i + 2;
+                auto result = std::from_chars(name.data()+i, end, ch, 16);
+                if (result.ec != std::errc{} || result.ptr != end) throw std::runtime_error("invalid encoded phase name");
+                p.name.push_back(static_cast<char>(ch));
+            }
+        }
+        if (k == "ALTPHASE" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
+        (k == "PHASE" ? d.phases : d.alternatives.back().phases).push_back(std::move(p));
     } else if (k == "NETVERSION") {
         netVersion = toI(t[1]) * 1000 + toI(t[2]);
     } else if (k == "LEFTHAND") {
@@ -271,9 +289,11 @@ void Network::loadLine(const std::vector<std::string>& t) {
     } else if (k == "NOINTERNAL") {
         usingInternalLanes = false;
     } else if (k == "ROUNDABOUT") {
-        edges[edgeIdx.at(t[1])].roundabout = true;
-    } else if (k == "TLPARAM") {
-        tls[tlsIdx.at(t[1])].params.push_back({t[2], t[3]});
+        edges[sceneId(edgeIdx, t[1], "edge")].roundabout = true;
+    } else if (k == "TLPARAM" || k == "ALTPARAM") {
+        auto& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
+        if (k == "ALTPARAM" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
+        (k == "TLPARAM" ? d.params : d.alternatives.back().params).emplace_back(t[2],t[3]);
     }
 }
 
@@ -512,20 +532,23 @@ std::vector<int> Network::allowedLanesOf(int edge, SVCPermissions vclass) const 
 // ---------------------------------------------------------------------------
 // postload initialisation
 // ---------------------------------------------------------------------------
-void Network::finish() {
+void Network::finish(size_t& line) {
     // bidirectional edges and lanes (MSEdge::checkAndRegisterBiDirEdge)
     for (const auto& b : pendingBidi) {
-        edges[b.first].bidi = edgeIdx.at(b.second);
+        line = b.line;
+        edges[b.edge].bidi = sceneId(edgeIdx, b.id, "edge");
     }
     for (const auto& b : pendingLaneBidi) {
-        lanes[laneIdx.at(b.first)].bidi = laneIdx.at(b.second);
+        line = b.line;
+        lanes[sceneId(laneIdx, b.lane, "lane")].bidi = sceneId(laneIdx, b.bidi, "lane");
     }
     pendingBidi.clear();
     pendingLaneBidi.clear();
     // traffic light links
-    for (const PendingTL& p : pendingTL) {
+    for (const TLSRef& p : pendingTL) {
+        line = p.line;
         Link& l = links[p.link];
-        l.tls = tlsIdx.at(p.tls);
+        l.tls = sceneId(tlsIdx, p.tls, "traffic light");
         l.tlIndex = p.index;
         TLSDef& d = tls[l.tls];
         if (p.index < 0) {
@@ -540,12 +563,29 @@ void Network::finish() {
         d.lanes[p.index].push_back(l.laneBefore);
     }
     pendingTL.clear();
+    for (size_t i = 0; i < tls.size(); ++i) {
+        line = tlsLines[i];
+        const TLSDef& d = tls[i];
+        auto validate = [&](const SignalProgram& plan) {
+            if ((plan.type == "static" || plan.type == "actuated") && plan.phases.empty())
+                throw std::runtime_error("traffic light '" + d.id + "' has no phases");
+            for (const Phase& p : plan.phases) {
+                if (p.state.size() < d.links.size()) throw std::runtime_error("short phase state for " + d.id);
+                for (int n : p.next) if (n < 0 || n >= (int)plan.phases.size()) throw std::runtime_error("invalid next phase for " + d.id);
+            }
+        };
+        validate(d);
+        for (const auto& plan : d.alternatives) validate(plan);
+    }
+    tlsLines.clear();
     for (Link& l : links) {
         l.permissions = lanes[l.laneBefore].permissions & lanes[l.lane].permissions & (l.via < 0 ? VC_ALL : lanes[l.via].permissions);
     }
     // MSEdge::closeBuilding
     for (int e = 0; e < (int)edges.size(); ++e) {
+        line = edgeLines[e];
         Edge& ed = edges[e];
+        if (ed.lanes.empty()) throw std::runtime_error("edge '" + ed.id + "' has no lanes");
         ed.length = lanes[ed.lanes[0]].length;
         ed.hasLaneChanger = ed.lanes.size() > 1 || allEdgesChangeLanes;
         double rightSide = 0;  // MSEdge::initialize
@@ -566,7 +606,7 @@ void Network::finish() {
             ed.fromJ = f == junctionIdx.end() ? -1 : f->second;
             ed.toJ = t == junctionIdx.end() ? -1 : t->second;
         } else {
-            ed.fromJ = ed.toJ = junctionIdx.at(ed.from);
+            ed.fromJ = ed.toJ = sceneId(junctionIdx, ed.from, "junction");
         }
         for (int lane : ed.lanes) {
             for (int li : lanes[lane].links) {
@@ -784,6 +824,7 @@ void Network::finish() {
             lane.canonicalSucc = links[cand[0]].viaOrLane();
         }
     }
+    edgeLines.clear();
 }
 
 bool Network::contIntersect(int lane, int foe) const {

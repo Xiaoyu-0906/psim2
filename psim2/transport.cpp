@@ -77,6 +77,10 @@ void Sim::rideSetVehicle(int pi, int v) {
     s.vehicle = v;
     if (v >= 0) {
         s.vehicleId = veh[v].id;
+        if (!opt.xmlTripPath.empty()) {
+            if (persons[pi].container) veh[v].ex().hadContainerDevice = true;
+            else veh[v].ex().hadPersonDevice = true;
+        }
         if (veh[v].status != VehStatus::PENDING) {
             s.vehicleDistance = vehOdometer(v);
             s.rideTimeLoss = veh[v].timeLoss;

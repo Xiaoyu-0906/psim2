@@ -7,6 +7,7 @@
 #include <string>
 
 #include "model.hpp"
+#include "traci.hpp"
 
 // a list of vehicle classes (comma or space separated)
 static ps::SVCPermissions parseClasses(const std::string& s) {
@@ -30,7 +31,7 @@ int main(int argc, char** argv) {
     auto printUsage = [](FILE* out) {
         std::fprintf(out, "usage: psim2 <scenario> [--seed N] [--threads N] [--begin S] [--end S] [--out PREFIX]\n"
                           "  [--time-to-teleport S] [--ignore-junction-blocker S] [--fcd] [--stop-output] [--no-lc-output] [--gzip]\n"
-                          "  [--deterministic-speedfactor] [--trace VEH] [--sumo-order]\n"
+                          "  [--deterministic-speedfactor] [--trace VEH] [--sumo-order (forces one thread)]\n"
                           "  [--edgedata-period S] [--summary-period S (0 = off)] [--edits FILE] [--lc-levels|--lc-single]\n"
                           "  [--pedestrian.<SUMO option> VALUE] [--device.rerouting.<option> VALUE] [--weights.minor-penalty S]\n"
                           "  [--weights.turnaround-penalty S]\n");
@@ -43,8 +44,8 @@ int main(int argc, char** argv) {
         printUsage(stdout);
         return 0;
     }
+    ps::Options o;
     try {
-        ps::Options o;
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             auto next = [&]() {
@@ -53,7 +54,20 @@ int main(int argc, char** argv) {
                 }
                 return std::string(argv[++i]);
             };
-            if (a == "--seed") o.seed = std::stoull(next());
+            if (a == "--sumo-mode") o.sumoMode = true;
+            else if (a == "--tripinfo-output") o.xmlTripPath = next();
+            else if (a == "--fcd-output") o.xmlFcdPath = next();
+            else if (a == "--summary-output") o.xmlSummaryPath = next();
+            else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));
+            else if (a == "--listen-fd") o.listenFd = std::stoi(next());
+            else if (a == "--remote-port") {
+                o.remotePort = std::stoi(next());
+                if (o.remotePort < 0 || o.remotePort > 65535) throw std::runtime_error("invalid --remote-port");
+            } else if (a == "--waiting-time-memory") {
+                o.waitingMemory = ps::TIME2STEPS(std::stod(next()));
+                if (o.waitingMemory < 0) throw std::runtime_error("negative --waiting-time-memory");
+            }
+            else if (a == "--seed") o.seed = std::stoull(next());
             else if (a == "--threads") o.threads = std::stoi(next());
             else if (a == "--begin") o.begin = std::stod(next());
             else if (a == "--end") o.end = std::stod(next());
@@ -172,11 +186,16 @@ int main(int argc, char** argv) {
         if (o.sumoOrder) {
             o.threads = 1;  // validation mode: SUMO's sequential processing order
         }
+        if (o.sumoMode) {
+            o.lcOutput = false;
+            o.summaryPeriod = 0;
+        }
         ps::Sim sim(o);
         sim.load(argv[1]);
-        sim.run();
+        if (o.remotePort) ps::runTraci(sim);
+        else sim.run();
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "error: %s\n", e.what());
+        std::fprintf(stderr, "%s: %s\n", o.sumoMode ? "Error" : "error", e.what());
         return 1;
     }
     return 0;

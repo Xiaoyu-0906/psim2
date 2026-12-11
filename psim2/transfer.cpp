@@ -55,6 +55,7 @@ void Sim::transferAdd(int v, bool parking) {
         x.status = VehStatus::PARKING;
     } else {
         if (!x.jumping) {
+            if (opt.remotePort) ++teleportStarts;
             nTeleported++;
             x.nTeleports++;
         }
@@ -63,7 +64,7 @@ void Sim::transferAdd(int v, bool parking) {
             x.routeLength += x.arrivalPos;
             x.status = VehStatus::ARRIVED;
             x.arrivalTime = STEPS2TIME(now);
-            writeTripinfo(v);
+            writeTripinfo(v, false, true);
             ridersVehicleArrived(v);
             releaseVehicle(v);
             nArrived++;
@@ -490,6 +491,7 @@ void Sim::checkTransfers() {
                 x.aliasLane = l;
                 x.aliasLoopLane = x.teleportLoopLane;
             }
+            if (opt.remotePort && !x.jumping) ++teleportEnds;
             x.teleportLoopLane = -1;
             continue;
         }
@@ -510,7 +512,7 @@ void Sim::checkTransfers() {
                 x.routeLength += x.arrivalPos;  // (NOTIFICATION_TELEPORT_ARRIVED)
                 x.status = VehStatus::ARRIVED;
                 x.arrivalTime = STEPS2TIME(now);
-                writeTripinfo(v);
+                writeTripinfo(v, false, true);
                 ridersVehicleArrived(v);
                 releaseVehicle(v);
                 nArrived++;

@@ -15,6 +15,8 @@
 
 #include "model.hpp"
 
+#include "scene.hpp"
+
 namespace ps {
 
 // normal distribution capped by resampling (Distribution_Parameterized::sample)
@@ -41,7 +43,7 @@ static int parseDepartLane(const std::string& s) {
     if (s == "best_prob") return DL_BEST_PROB;
     if (s == "random") return DL_RANDOM;
     if (s == "allowed") return DL_ALLOWED;
-    return std::stoi(s);
+    return sceneInteger(s);
 }
 
 static void parseDepartSpeed(const std::string& s, int& mode, double& value) {
@@ -54,7 +56,7 @@ static void parseDepartSpeed(const std::string& s, int& mode, double& value) {
     else if (s == "last") mode = DS_LAST;
     else {
         mode = DS_GIVEN;
-        value = std::stod(s);
+        value = sceneNumber(s);
     }
 }
 
@@ -69,7 +71,7 @@ static void parseDepartPos(const std::string& s, int& mode, double& value) {
     else if (s == "splitFront") mode = DP_SPLIT_FRONT;
     else {
         mode = DP_GIVEN;
-        value = std::stod(s);
+        value = sceneNumber(s);
     }
 }
 
@@ -80,7 +82,7 @@ static void parseArrivalPos(const std::string& s, int& mode, double& value) {
     else if (s == "center") mode = AP_CENTER;
     else {
         mode = AP_GIVEN;
-        value = std::stod(s);
+        value = sceneNumber(s);
     }
 }
 
@@ -91,7 +93,7 @@ static void parseArrivalLane(const std::string& s, int& mode, int& lane) {
     else if (s == "first") mode = AL_FIRST;
     else {
         mode = AL_GIVEN;
-        lane = std::stoi(s);
+        lane = sceneInteger(s);
     }
 }
 
@@ -134,14 +136,14 @@ void parseVehicleDefinitions(Veh& x, const std::string& dl, const std::string& d
     parseDepartPos(dp, x.departPosMode, x.departPos);
     parseArrivalPos(ap, x.arrivalPosMode, x.arrivalPosGiven);
     parseArrivalLane(al, x.arrivalLaneMode, x.arrivalLane);
-    x.arrivalSpeed = (as == "current" || as == "-") ? -1 : std::stod(as);
+    x.arrivalSpeed = (as == "current" || as == "-") ? -1 : sceneNumber(as);
 }
 
 void Sim::addVehicle(Veh x, int type, const std::string& speedFactor) {
     x.vclass = types[type].vclass;
     const int v = (int)veh.size();
     if (speedFactor != "-") {
-        x.speedFactor = std::stod(speedFactor);
+        x.speedFactor = sceneNumber(speedFactor);
     } else if (opt.deterministicSpeedFactor) {
         x.speedFactor = types[type].speedFactorMean;
     } else {
@@ -159,7 +161,7 @@ int Sim::resolveType(const std::string& id, uint64_t a, uint64_t b) const {
     if (it != typeIdx.end()) {
         return it->second;
     }
-    const std::vector<std::pair<int, double>>& dist = typeDists.at(id);
+    const std::vector<std::pair<int, double>>& dist = sceneId(typeDists, id, "type or distribution");
     double sum = 0;
     for (const auto& d : dist) {
         sum += d.second;
@@ -178,14 +180,14 @@ void Sim::parseVehicleLine(const std::vector<std::string>& tok) {
     Veh x;
     x.id = tok[1];
     const int type = resolveType(tok[2], veh.size(), 0);
-    x.route = routeIdx.at(tok[3]);
+    x.route = sceneId(routeIdx, tok[3], "route");
     if (tok[4] == "triggered" || tok[4] == "split") {
         x.departSplit = tok[4] == "split";
         // waits on its first edge until a person boards (sorted behind all other vehicles)
         x.departTriggered = true;
         x.depart = TIME_MAX;
     } else {
-        x.depart = TIME2STEPS(std::stod(tok[4]));
+        x.depart = TIME2STEPS(sceneNumber(tok[4]));
     }
     const std::string al = tok.size() > 10 ? tok[10] : "current";
     const std::string as = tok.size() > 11 ? tok[11] : "current";
@@ -199,16 +201,16 @@ void Sim::parseFlowLine(const std::vector<std::string>& tok) {
     f.id = tok[1];
     f.typeName = tok[2];
     f.type = resolveType(tok[2], flows.size() + (1ULL << 40), 0);  // (the type of the proto: definitions only)
-    f.route = routeIdx.at(tok[3]);
-    f.begin = TIME2STEPS(std::stod(tok[4]));
-    const double end = std::stod(tok[5]);
+    f.route = sceneId(routeIdx, tok[3], "route");
+    f.begin = TIME2STEPS(sceneNumber(tok[4]));
+    const double end = sceneNumber(tok[5]);
     f.end = end >= 1e15 ? TIME_MAX : TIME2STEPS(end);
     f.poisson = tok[6] == "exp";
     if (!f.poisson && tok[6] != "prob") {
         throw std::runtime_error("unknown flow kind " + tok[6]);
     }
-    f.value = std::stod(tok[7]);
-    f.number = std::stoll(tok[8]);
+    f.value = sceneNumber(tok[7]);
+    f.number = sceneInteger<long long>(tok[8]);
     parseVehicleDefinitions(f.proto, tok[9], tok[10], tok[11], tok[12], tok[13], tok[14]);
     f.proto.route = f.route;
     if (tok.size() > 15) {
@@ -222,7 +224,7 @@ void Sim::parseFlowLine(const std::vector<std::string>& tok) {
 void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time departDesired) {
     Stop s;
     if (tok[2][0] == '%') {
-        s.parkingArea = parkingAreaIdx.at(tok[2].substr(1));
+        s.parkingArea = sceneId(parkingAreaIdx, tok[2].substr(1), "parking area");
         const ParkingArea& pa = parkingAreas[s.parkingArea];
         s.lane = pa.lane;
         s.startPos = pa.begPos;
@@ -250,11 +252,12 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
         while (std::getline(ss, w, ',')) {
             f.push_back(w);
         }
+        if (f.size() != 3 || f[0].empty()) throw std::runtime_error("invalid stop lane,startPos,endPos " + tok[2]);
         s.busStop = -1;
         if (f[0][0] == '=') {
             // stop on an edge: the first lane allowing the vehicle class (MSEdge::getFirstAllowed)
             s.lane = -1;
-            for (int l : net.edges[net.edgeIdx.at(f[0].substr(1))].lanes) {
+            for (int l : net.edges[sceneId(net.edgeIdx, f[0].substr(1), "edge")].lanes) {
                 if ((net.lanes[l].permissions & x.vclass) == x.vclass) {
                     s.lane = l;
                     break;
@@ -264,35 +267,35 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
                 throw std::runtime_error("vehicle " + x.id + " is not allowed to stop on any lane of edge " + f[0].substr(1));
             }
         } else {
-            s.lane = net.laneIdx.at(f[0]);
+            s.lane = sceneId(net.laneIdx, f[0], "lane");
         }
         const double len = net.lanes[s.lane].length;
-        s.endPos = f[2] == "-" ? len : std::stod(f[2]);
+        s.endPos = f[2] == "-" ? len : sceneNumber(f[2]);
         if (s.endPos < 0) {
             s.endPos += len;
         }
-        s.startPos = f[1] == "-" ? std::max(0.0, s.endPos - 2 * POSITION_EPS) : std::stod(f[1]);
+        s.startPos = f[1] == "-" ? std::max(0.0, s.endPos - 2 * POSITION_EPS) : sceneNumber(f[1]);
         if (s.startPos < 0) {
             s.startPos += len;
         }
     } else {
-        s.busStop = busStopIdx.at(tok[2]);
+        s.busStop = sceneId(busStopIdx, tok[2], "stop");
         const BusStop& b = busStops[s.busStop];
         s.lane = b.lane;
         s.startPos = b.startPos;
         s.endPos = b.endPos;
     }
-    s.duration = TIME2STEPS(std::stod(tok[3]));
+    s.duration = TIME2STEPS(sceneNumber(tok[3]));
     if (tok[4] == "-") {
         s.until = -1;
     } else if (tok[4][0] == 'D') {
-        s.until = departDesired + TIME2STEPS(std::stod(tok[4].substr(1)));
+        s.until = departDesired + TIME2STEPS(sceneNumber(tok[4].substr(1)));
     } else {
-        s.until = TIME2STEPS(std::stod(tok[4]));
+        s.until = TIME2STEPS(sceneNumber(tok[4]));
     }
     s.parking = tok[5] == "1";
     if (tok.size() > 7) {
-        s.speed = std::stod(tok[7]);  // a waypoint
+        s.speed = sceneNumber(tok[7]);  // a waypoint
     }
     for (size_t i = 8; i < tok.size(); ++i) {
         // optional key=value attributes
@@ -300,21 +303,21 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
         const std::string key = tok[i].substr(0, eq);
         const std::string value = tok[i].substr(eq + 1);
         if (key == "jump") {
-            s.jump = TIME2STEPS(std::stod(value));
+            s.jump = TIME2STEPS(sceneNumber(value));
         } else if (key == "jumpUntil") {
-            s.jumpUntil = TIME2STEPS(std::stod(value));
+            s.jumpUntil = TIME2STEPS(sceneNumber(value));
         } else if (key == "arrival") {
-            s.arrival = TIME2STEPS(std::stod(value));
+            s.arrival = TIME2STEPS(sceneNumber(value));
         } else if (key == "priority") {
-            s.priority = std::stod(value);
+            s.priority = sceneNumber(value);
         } else if (key == "skip") {
-            s.skipLooped = std::stoi(value);
+            s.skipLooped = sceneInteger(value);
         } else if (key == "started") {
-            s.startedGiven = TIME2STEPS(std::stod(value));
+            s.startedGiven = TIME2STEPS(sceneNumber(value));
         } else if (key == "flexArrival") {
-            s.flexArrival = TIME2STEPS(std::stod(value));
+            s.flexArrival = TIME2STEPS(sceneNumber(value));
         } else if (key == "posLat") {
-            s.posLat = std::stod(value);
+            s.posLat = sceneNumber(value);
         } else if (key == "triggered") {
             s.triggered = value.find('p') != std::string::npos;
             s.containerTriggered = value.find('c') != std::string::npos;
@@ -335,7 +338,7 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
         } else if (key == "onDemand") {
             s.onDemand = value == "1";
         } else if (key == "extension") {
-            s.extension = TIME2STEPS(std::stod(value));
+            s.extension = TIME2STEPS(sceneNumber(value));
         } else if (key == "expectedContainers") {
             std::stringstream ss(value);
             std::string id;
@@ -436,7 +439,7 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
         if (key == "reroute") {
             x.forceReroute = value == "1";
         } else if (key == "fullroute") {
-            x.ex().fullRoute = routeIdx.at(value);
+            x.ex().fullRoute = sceneId(routeIdx, value, "route");
         } else if (key == "via") {
             std::stringstream ss(value);
             std::string e;
@@ -451,7 +454,7 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
                     if (!source && (e.size() <= 5 || e.compare(e.size() - 5, 5, "-sink") != 0)) {
                         throw std::runtime_error("unknown via edge " + e);
                     }
-                    x.ex().via.push_back(tazNode(tazIdx.at(e.substr(0, e.size() - cut)), source));
+                    x.ex().via.push_back(tazNode(sceneId(tazIdx, e.substr(0, e.size() - cut), "zone"), source));
                 }
             }
         } else if (key == "flow") {
@@ -461,19 +464,19 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
         } else if (key == "line") {
             x.ex().line = value;
         } else if (key == "rmode") {
-            x.routingMode = (int8_t)std::stoi(value);
+            x.routingMode = (int8_t)sceneInteger(value);
         } else if (key == "deviceprob") {
-            x.deviceProb = std::stod(value);
+            x.deviceProb = sceneNumber(value);
         } else if (key == "period") {
-            x.periodParam = std::stod(value);
+            x.periodParam = sceneNumber(value);
         } else if (key == "tripId") {
             x.tripId = value;
         } else if (key == "otprio") {
-            x.ex().otPrio = std::stod(value);
+            x.ex().otPrio = sceneNumber(value);
         } else if (key == "otmaxdelay") {
-            x.ex().otMaxDelay = std::stod(value);
+            x.ex().otMaxDelay = sceneNumber(value);
         } else if (key == "crmaxdelay") {
-            x.ex().crMaxDelay = std::stod(value);
+            x.ex().crMaxDelay = sceneNumber(value);
         } else if (key == "cfignoreids" || key == "cfignoretypes" || key == "jmignoreids" || key == "jmignoretypes") {
             VehExtra& e = x.ex();
             std::vector<std::string>& list = key == "cfignoreids" ? e.cfIgnoreIDs : key == "cfignoretypes" ? e.cfIgnoreTypes
@@ -499,7 +502,7 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
                 e.departPosLatProc = DPL_RANDOM_FREE;
             } else {
                 e.departPosLatProc = DPL_GIVEN;
-                e.departPosLat = std::stod(value);
+                e.departPosLat = sceneNumber(value);
             }
         } else if (key == "aposlat") {
             VehExtra& e = x.ex();
@@ -511,17 +514,17 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
                 e.arrivalPosLatProc = APL_LEFT;
             } else {
                 e.arrivalPosLatProc = APL_GIVEN;
-                e.arrivalPosLat = std::stod(value);
+                e.arrivalPosLat = sceneNumber(value);
             }
         } else if (key == "ichecks") {
             x.ex().insertionChecks = parseInsertionChecks(value);  // the vehicle's insertionChecks
         } else if (key == "departEdge") {
-            x.routeIdx = std::stoi(value);  // MSBaseVehicle: myCurrEdge = the route begin + departEdge
+            x.routeIdx = sceneInteger(value);  // MSBaseVehicle: myCurrEdge = the route begin + departEdge
             x.departEdge = x.routeIdx;
         } else if (key == "fromtaz") {
-            x.fromTaz = tazIdx.at(value);
+            x.fromTaz = sceneId(tazIdx, value, "zone");
         } else if (key == "totaz") {
-            x.toTaz = tazIdx.at(value);
+            x.toTaz = sceneId(tazIdx, value, "zone");
         } else if (key == "tripinfo") {
             x.tripinfoDevice = value == "1";
         } else if (key == "initreplaced") {

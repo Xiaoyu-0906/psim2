@@ -12,6 +12,8 @@
 
 #include "model.hpp"
 
+#include "scene.hpp"
+
 namespace ps {
 
 namespace {
@@ -88,7 +90,7 @@ void Sim::parsePersonLine(const std::vector<std::string>& tok) {
         p.triggered = true;
         p.depart = 0;
     } else {
-        p.depart = TIME2STEPS(std::stod(tok[3]));
+        p.depart = TIME2STEPS(sceneNumber(tok[3]));
     }
     // a numeric departPos or "random"; other definitions (base, ...) mean 0 (SUMOVehicleParameter::departPos)
     std::string dp = tok[4];
@@ -104,7 +106,7 @@ void Sim::parsePersonLine(const std::vector<std::string>& tok) {
     if (tok[5] == "-") {
         p.speedFactor = sampleSpeedFactor(types[p.type], opt.seed, idx, RP_PERSON_SPEEDFACTOR);
     } else {
-        p.speedFactor = std::stod(tok[5]);
+        p.speedFactor = sceneNumber(tok[5]);
     }
     persons.push_back(p);
 }
@@ -112,9 +114,11 @@ void Sim::parsePersonLine(const std::vector<std::string>& tok) {
 // persons and person flows. PFLOW id type begin end prob|exp value number departPos speedFactor is followed by
 // the stage lines of the flow; probabilistic and Poisson flows are expanded with psim2's random numbers
 // (MSRouteHandler::closeTransportableFlow: probability per second, Poisson with a random first departure).
-void Sim::loadPersonLines() {
+void Sim::loadPersonLines(size_t& line) {
     int nFlows = 0;
     for (size_t i = 0; i < personLines.size(); ++i) {
+        const size_t head = i;
+        line = personLineNumbers[i];
         const std::vector<std::string>& t = personLines[i];
         // containers (CONTAINER, CFLOW) are transportables like persons that never walk
         auto isHead = [](const std::string& k) { return k == "PERSON" || k == "PFLOW" || k == "CONTAINER" || k == "CFLOW"; };
@@ -127,11 +131,11 @@ void Sim::loadPersonLines() {
                 stages.push_back(personLines[++i]);
             }
             const uint64_t flowKey = (uint64_t)nFlows++;
-            const Time begin = TIME2STEPS(std::stod(t[3]));
-            const double endS = std::stod(t[4]);
+            const Time begin = TIME2STEPS(sceneNumber(t[3]));
+            const double endS = sceneNumber(t[4]);
             const Time end = endS >= 1e17 ? TIME_MAX : TIME2STEPS(endS);
-            const double value = std::stod(t[6]);
-            const long long number = std::stoll(t[7]);
+            const double value = sceneNumber(t[6]);
+            const long long number = sceneInteger<long long>(t[7]);
             std::vector<Time> departs;
             uint64_t draw = 0;
             if (t[5] == "prob") {
@@ -154,7 +158,9 @@ void Sim::loadPersonLines() {
                 const std::string id = t[1] + "." + std::to_string(k);
                 parsePersonLine({"PERSON", id, t[2], std::to_string(STEPS2TIME(departs[k])), t[8], t[9]});
                 persons.back().container = t[0] == "CFLOW";
-                for (std::vector<std::string> st : stages) {
+                for (size_t j = 0; j < stages.size(); ++j) {
+                    auto st = stages[j];
+                    line = personLineNumbers[head + 1 + j];
                     st[1] = id;
                     parsePersonStageLine(st);
                 }
@@ -164,6 +170,7 @@ void Sim::loadPersonLines() {
         }
     }
     personLines.clear();
+    personLineNumbers.clear();
 }
 
 // PRIDE person from|- to|- busStop|- arrivalPos|- lines intended|-   (a ride, lines comma separated)
@@ -183,13 +190,13 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         s.kind = PStage::DRIVING;
         s.lines = splitBy(tok[6], ',');
         s.intendedVeh = tok.size() > 7 && tok[7] != "-" ? tok[7] : "";
-        const int stop = tok[4] != "-" && tok[4][0] != '%' ? busStopIdx.at(tok[4]) : -1;
-        const int parking = tok[4][0] == '%' ? parkingAreaIdx.at(tok[4].substr(1)) : -1;
+        const int stop = tok[4] != "-" && tok[4][0] != '%' ? sceneId(busStopIdx, tok[4], "stop") : -1;
+        const int parking = tok[4][0] == '%' ? sceneId(parkingAreaIdx, tok[4].substr(1), "parking area") : -1;
         int to = stop >= 0 ? net.lanes[busStops[stop].lane].edge : (parking >= 0 ? net.lanes[parkingAreas[parking].lane].edge : -1);
         if (tok[3] != "-") {
-            to = net.edgeIdx.at(tok[3]);
+            to = sceneId(net.edgeIdx, tok[3], "edge");
         }
-        int from = tok[2] != "-" ? net.edgeIdx.at(tok[2]) : -1;
+        int from = tok[2] != "-" ? sceneId(net.edgeIdx, tok[2], "edge") : -1;
         if (p.plan.empty() && p.triggered) {
             // the person starts in the vehicle: its depart and first edge
             for (const Veh& x : veh) {
@@ -215,7 +222,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             if (v == "random") {
                 dp = rand01(opt.seed, (uint64_t)pi, 0, RP_PERSON_DEPARTPOS) * len;
             } else if (v != "-") {
-                dp = std::stod(v);
+                dp = sceneNumber(v);
             }
             w.arrivalPos = interpretEdgePos(dp, len);
             w.until = p.depart;
@@ -229,7 +236,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         s.destinationStop = stop;
         s.destinationParking = parking;
         if (tok[5] != "-") {
-            s.arrivalPos = interpretEdgePos(std::stod(tok[5]), net.edges[to].length);
+            s.arrivalPos = interpretEdgePos(sceneNumber(tok[5]), net.edges[to].length);
         } else if (stop >= 0) {
             s.arrivalPos = busStops[stop].endPos;
         } else if (parking >= 0) {
@@ -270,8 +277,8 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             throw std::runtime_error("start edge not defined for person " + p.id);
         }
         int to = tok[3] != "-" ? node(tok[3]) : -1;
-        const int stop = tok[4] != "-" && tok[4][0] != '%' ? busStopIdx.at(tok[4]) : -1;
-        const int parking = tok[4][0] == '%' ? parkingAreaIdx.at(tok[4].substr(1)) : -1;
+        const int stop = tok[4] != "-" && tok[4][0] != '%' ? sceneId(busStopIdx, tok[4], "stop") : -1;
+        const int parking = tok[4][0] == '%' ? sceneId(parkingAreaIdx, tok[4].substr(1), "parking area") : -1;
         if (to < 0) {
             if (stop < 0 && parking < 0) {
                 throw std::runtime_error("no destination edge for person " + p.id);
@@ -288,7 +295,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             if (v == "random") {
                 dp = rand01(opt.seed, (uint64_t)pi, 0, RP_PERSON_DEPARTPOS) * len;
             } else if (v != "-") {
-                dp = std::stod(v);
+                dp = sceneNumber(v);
             }
             w.arrivalPos = interpretEdgePos(dp, len);
             w.until = p.depart;
@@ -305,7 +312,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             } else if (v == "max") {
                 r = len;
             } else {
-                r = std::stod(v);
+                r = sceneNumber(v);
             }
             return interpretEdgePos(r, len);
         };
@@ -328,10 +335,10 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         s.destinationStop = stop;
         s.arrivalPos = arrivalPos;
         s.hasArrivalPos = tok[5] != "-";
-        s.speed = tok[6] == "-" ? -1 : std::stod(tok[6]);
-        s.walkingTime = tok[7] == "-" ? -1 : TIME2STEPS(std::stod(tok[7]));
+        s.speed = tok[6] == "-" ? -1 : sceneNumber(tok[6]);
+        s.walkingTime = tok[7] == "-" ? -1 : TIME2STEPS(sceneNumber(tok[7]));
         s.departPosLat = parsePersonPosLat(tok[8], from, -1);
-        s.walkFactor = tok[9] == "-" ? opt.walkFactor : std::stod(tok[9]);
+        s.walkFactor = tok[9] == "-" ? opt.walkFactor : sceneNumber(tok[9]);
         s.destinationParking = parking;
         // SUMOVehicleParameter::parsePersonModes; the vehicle types add their mode (bicycle or car)
         if (tok.size() > 10 && tok[10] != "-") {
@@ -351,7 +358,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         }
         if (tok.size() > 11 && tok[11] != "-") {
             for (const std::string& t : splitBy(tok[11], ',')) {
-                const int type = typeIdx.at(t);
+                const int type = sceneId(typeIdx, t, "type");
                 s.tripVTypes.push_back(type);
                 s.tripModes |= types[type].vclass == VC_BICYCLE ? VC_BICYCLE : VC_PASSENGER;
             }
@@ -362,14 +369,14 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         PStage s;
         s.kind = PStage::TRANSHIP;
         for (const std::string& e : splitBy(tok[2], ',')) {
-            s.route.push_back(net.edgeIdx.at(e));
+            s.route.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
-        s.speed = std::stod(tok[3]);
+        s.speed = sceneNumber(tok[3]);
         const double prePos = p.plan.empty() ? 0. : p.plan.back().arrivalPos;
-        s.departPos = tok[4] == "-" ? prePos : std::stod(tok[4]);
-        s.destinationStop = tok[6] != "-" ? busStopIdx.at(tok[6]) : -1;
+        s.departPos = tok[4] == "-" ? prePos : sceneNumber(tok[4]);
+        s.destinationStop = tok[6] != "-" ? sceneId(busStopIdx, tok[6], "stop") : -1;
         s.destination = s.route.back();
-        s.arrivalPos = tok[5] != "-" ? std::stod(tok[5])
+        s.arrivalPos = tok[5] != "-" ? sceneNumber(tok[5])
                        : (s.destinationStop >= 0 ? busStops[s.destinationStop].endPos : net.edges[s.route.back()].length);
         if (p.plan.empty()) {
             PStage w;
@@ -384,10 +391,10 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         PStage s;
         s.kind = PStage::WALKING;
         for (const std::string& e : splitBy(tok[2], ',')) {
-            s.route.push_back(net.edgeIdx.at(e));
+            s.route.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
-        s.speed = tok[3] == "-" ? -1 : std::stod(tok[3]);
-        s.walkingTime = tok[4] == "-" ? -1 : TIME2STEPS(std::stod(tok[4]));
+        s.speed = tok[3] == "-" ? -1 : sceneNumber(tok[3]);
+        s.walkingTime = tok[4] == "-" ? -1 : TIME2STEPS(sceneNumber(tok[4]));
         const int fromEdge = s.route.front();
         const int toEdge = s.route.back();
         if (p.plan.empty()) {
@@ -400,7 +407,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             if (v == "random") {
                 dp = rand01(opt.seed, (uint64_t)pi, 0, RP_PERSON_DEPARTPOS) * net.edges[fromEdge].length;
             } else if (v != "-") {
-                dp = std::stod(v);
+                dp = sceneNumber(v);
             }
             w.arrivalPos = interpretEdgePos(dp, net.edges[fromEdge].length);
             w.until = p.depart;
@@ -418,7 +425,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         }
         double arrivalPos;
         if (tok[8] != "-") {
-            s.destinationStop = busStopIdx.at(tok[8]);
+            s.destinationStop = sceneId(busStopIdx, tok[8], "stop");
             arrivalPos = stopAccessPos(s.destinationStop, toEdge);
         } else if (tok[5] != "-") {
             const double len = net.edges[toEdge].length;
@@ -429,7 +436,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             } else if (tok[5] == "max") {
                 arrivalPos = len;
             } else {
-                arrivalPos = std::stod(tok[5]);
+                arrivalPos = sceneNumber(tok[5]);
             }
             arrivalPos = interpretEdgePos(arrivalPos, len);
         } else {
@@ -450,14 +457,17 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         PStage s;
         s.kind = PStage::WAITING;
         if (tok[2][0] == '@') {
-            s.destinationStop = busStopIdx.at(tok[2].substr(1));
+            s.destinationStop = sceneId(busStopIdx, tok[2].substr(1), "stop");
             s.destination = net.lanes[busStops[s.destinationStop].lane].edge;
         } else {
-            s.destination = net.edgeIdx.at(tok[2]);
+            s.destination = sceneId(net.edgeIdx, tok[2], "edge");
         }
-        s.duration = tok[3] == "-" ? -1 : TIME2STEPS(std::stod(tok[3]));
-        s.until = tok[4] == "-" ? -1 : TIME2STEPS(std::stod(tok[4]));
-        s.actType = tok.size() > 5 ? tok[5] : "";
+        s.duration = tok[3] == "-" ? -1 : TIME2STEPS(sceneNumber(tok[3]));
+        s.until = tok[4] == "-" ? -1 : TIME2STEPS(sceneNumber(tok[4]));
+        if (tok.size() > 5 && tok[5] != "-") {
+            s.actType = tok[5];
+            for (size_t i = 6; i < tok.size(); ++i) s.actType += " " + tok[i];
+        }
         if (p.plan.empty()) {
             PStage w;
             w.kind = PStage::WAITING_FOR_DEPART;
@@ -469,7 +479,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
             if (v == "random") {
                 dp = rand01(opt.seed, (uint64_t)pi, 0, RP_PERSON_DEPARTPOS) * len;
             } else if (v != "-") {
-                dp = std::stod(v);
+                dp = sceneNumber(v);
             } else if (s.destinationStop >= 0) {
                 dp = (busStops[s.destinationStop].startPos + busStops[s.destinationStop].endPos) / 2;
             }
@@ -519,7 +529,7 @@ double Sim::parsePersonPosLat(const std::string& value, int edge, int departLane
         const double usableWidth = net.lanes[lane].width - 0.5;
         return value == "right" ? -usableWidth / 2 : (value == "left" ? usableWidth / 2 : 0.);
     }
-    return std::stod(value);
+    return sceneNumber(value);
 }
 
 // SUMO options of the pedestrian model
@@ -2535,7 +2545,7 @@ double Sim::vehAngle(int v) const {
         return p2.angleTo2D(p1);
     }
     const Lane& L = net.lanes[kin[v].lane];
-    return geom::rotationAtOffset(L.shape, L.interpolateLanePosToGeometryPos(kin[v].pos));
+    return geom::rotationAtOffset(L.shape, L.horizontalOffset(kin[v].pos));
 }
 
 // MSVehicle::getPosition(offset) with validatePosition: behind the front, on the further lanes if needed
@@ -2544,14 +2554,14 @@ Pos Sim::vehPositionAtOffset(int v, double offset) const {
     const Kin& k = kin[v];
     const Lane& L = net.lanes[k.lane];
     if (k.pos + offset >= 0) {
-        return geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(k.pos + offset), 0);
+        return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos + offset), 0);
     }
     double lastLength = k.pos;
     for (int i = 0; i < k.nFurther; ++i) {
         const Lane& F = net.lanes[k.further[i]];
         offset += lastLength;
         if (F.length + offset >= 0) {
-            return geom::positionAtOffset(F.shape, F.interpolateLanePosToGeometryPos(F.length + offset), 0);
+            return geom::positionAtOffset(F.shape, F.horizontalOffset(F.length + offset), 0);
         }
         lastLength = F.length;
     }
@@ -2563,7 +2573,7 @@ Pos Sim::vehPositionAtOffset(int v, double offset) const {
 Pos Sim::vehPosition(int v) const {
     const Kin& k = KV(v);
     const Lane& L = net.lanes[k.lane];
-    return geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(k.pos), (net.lefthand ? 1 : -1) * k.posLat);
+    return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos), (net.lefthand ? 1 : -1) * k.posLat);
 }
 
 Pos Sim::vehBackPosition(int v) const {
@@ -2571,14 +2581,14 @@ Pos Sim::vehBackPosition(int v) const {
     const double length = vt(v).length;
     if (k.pos >= length) {
         const Lane& L = net.lanes[k.lane];
-        return geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(k.pos - length), 0);
+        return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos - length), 0);
     }
     if (k.nFurther > 0) {
         // truncate to 0 if the vehicle starts on an edge that is shorter than its length
         const int back = k.further[k.nFurther - 1];
         const double backPos = std::max(0.0, backPositionOnLane(v, back));
         const Lane& L = net.lanes[back];
-        return geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(backPos), 0);
+        return geom::positionAtOffset(L.shape, L.horizontalOffset(backPos), 0);
     }
     const Lane& L = net.lanes[k.lane];
     return geom::positionAtOffset(L.shape, 0, 0);
@@ -2653,6 +2663,8 @@ void Sim::addWalkingAreaVehicleFoes(int lane, const WalkingAreaPath& path, int d
 // ---------------------------------------------------------------------------
 // one row per walk (MSStageWalking::tripInfoOutput)
 void Sim::writePersonInfo(int pi) {
+    if (xmlTrip.file) writeXmlPersonTrip(pi, now);
+    if (opt.sumoMode) return;
     const Person& p = persons[pi];
     for (int si = 0; si < (int)p.plan.size(); ++si) {
         const PStage& s = p.plan[si];
@@ -2676,10 +2688,10 @@ void Sim::writePersonInfo(int pi) {
 }
 
 // persons in fcd output: walking persons at their striping position, waiting persons at the roadside
-void Sim::writePersonFcd() {
+void Sim::writePersonFcd(bool xml) {
     std::vector<int> ps;
     for (int pi = 0; pi < (int)persons.size(); ++pi) {
-        if (persons[pi].departed && !persons[pi].arrived && !persons[pi].container) {
+        if (persons[pi].departed && !persons[pi].arrived && (xml || !persons[pi].container)) {
             ps.push_back(pi);
         }
     }
@@ -2760,8 +2772,19 @@ void Sim::writePersonFcd() {
                 angle = geom::rotationAtOffset(L.shape, pos) + (s.destinationStop >= 0 ? busStops[s.destinationStop].angle : M_PI / 2);
             }
         }
-        std::fprintf(pfcdFile, "%.2f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
-                     xy.x, xy.y, geom::naviDegree(angle), speed);
+        if (xml) {
+            const Lane& first = net.lanes[net.edges[edge].lanes.front()];
+            double elevation = 0, offset = 0, slope = 0;
+            first.elevationAtOffset(pos, elevation, offset, &slope);
+            std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.2f\" y=\"%.2f\"", q.container ? "container" : "person",
+                         xmlEscape(q.id).c_str(), xy.x, xy.y);
+            if (net.haveElevation) std::fprintf(xmlFcd.file, " z=\"%.2f\"", elevation);
+            std::fprintf(xmlFcd.file, " angle=\"%.2f\" type=\"%s\" speed=\"%.2f\" pos=\"%.2f\" edge=\"%s\" slope=\"%.2f\"/>\n",
+                         geom::naviDegree(angle), xmlEscape(types[q.type].id).c_str(), speed, pos, xmlEscape(net.edges[edge].id).c_str(), slope);
+        } else {
+            std::fprintf(pfcdFile, "%.2f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
+                         xy.x, xy.y, geom::naviDegree(angle), speed);
+        }
     }
 }
 

@@ -12,6 +12,8 @@
 
 #include "model.hpp"
 
+#include "scene.hpp"
+
 namespace ps {
 
 Time DELTA_T = 1000;
@@ -160,6 +162,220 @@ private:
 };
 }  // namespace
 
+void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
+    // The trailing fields of older formats are optional. Check the required prefix before indexing.
+    static const std::unordered_map<std::string, size_t> required = {
+        {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
+        {"TYPEDIST",4}, {"RSC",7}, {"DEADLOCK",2}, {"RAILTYPE",3}, {"BUSSTOP",6},
+        {"BSACCESS",6}, {"VDEFAULTS",3}, {"PTSCHED",8}, {"PARKINGAREA",14}, {"PASPACE",4},
+        {"ROUTE",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
+        {"RRINTERVAL",4}, {"RRCLOSE",4}, {"RRCLOSELANE",4}, {"RRDEST",4}, {"RRVIA",4},
+        {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"PERSON",6}, {"PFLOW",10},
+        {"CONTAINER",6}, {"CFLOW",10}, {"PWALK",9}, {"PSTOP",5}, {"PTRIP",10},
+        {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LANE",11}, {"LANEZ",3},
+        {"LBIDI",3}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
+        {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4}
+    };
+    const auto schema = required.find(tok[0]);
+    if (schema == required.end()) throw std::runtime_error("unknown record");
+    if (tok.size() < schema->second) {
+        throw std::runtime_error("missing field " + std::to_string(tok.size()) + " (expected at least " +
+                                 std::to_string(schema->second - 1) + " fields)");
+    }
+    if (tok[0] == "STOP" || tok[0] == "VOPT") {
+        if ((lastFlow < 0 && (veh.empty() || tok[1] != veh.back().id)) ||
+            (lastFlow >= 0 && tok[1] != flows[lastFlow].id)) {
+            throw std::runtime_error("expected preceding vehicle or flow '" + tok[1] + "'");
+        }
+    }
+    const std::string& k = tok[0];
+    if (k == "STEP") {
+        TS = sceneNumber(tok[1], "step length");
+        if (TS < 0.001 || TS >= STEPS2TIME(TIME_MAX)) throw std::runtime_error("step length outside representable milliseconds");
+        DELTA_T = TIME2STEPS(TS);
+    } else if (k == "TYPE") {
+        VType t;
+        t.id = tok[1];
+        t.vclass = vclassFromName(tok[2]);
+        net.usedClasses |= t.vclass;
+        net.usedIgnoring |= t.vclass == 0;
+        for (size_t i = 3; i < tok.size(); ++i) {
+            const size_t eq = tok[i].find('=');
+            if (eq == std::string::npos) throw std::runtime_error("expected key=value, got " + tok[i]);
+            setTypeParam(t, tok[i].substr(0, eq), sceneNumber(tok[i].substr(eq + 1), tok[i].substr(0, eq).c_str()));
+        }
+        t.initDerived();
+        initCarFollowModel(t);
+        typeIdx[t.id] = (int)types.size();
+        types.push_back(t);
+    } else if (k == "CFTYPE") {
+        setCarFollowModel(types[sceneId(typeIdx, tok[1], "type")], tok);
+    } else if (k == "TAZ") {
+        // TAZ id source,source...|- sink,sink...|-
+        Taz z;
+        z.id = tok[1];
+        auto edgesOf = [&](const std::string& list, std::vector<int>& into) {
+            if (list == "-") {
+                return;
+            }
+            std::stringstream ss(list);
+            std::string e;
+            while (std::getline(ss, e, ',')) {
+                into.push_back(sceneId(net.edgeIdx, e, "edge"));
+            }
+        };
+        edgesOf(tok[2], z.sources);
+        edgesOf(tok[3], z.sinks);
+        tazIdx[z.id] = (int)tazs.size();
+        tazs.push_back(z);
+    } else if (k == "WEIGHT") {
+        // WEIGHT edge begin end traveltime (MSNet::getWeightsStorage)
+        if (loadedWeights.empty()) {
+            loadedWeights.resize(net.edges.size());
+        }
+        loadedWeights[sceneId(net.edgeIdx, tok[1], "edge")].push_back({sceneNumber(tok[2]), sceneNumber(tok[3]), sceneNumber(tok[4])});
+    } else if (k == "PREFERENCE") {
+        preferenceLines.push_back(tok);  // resolved with the vehicle types (buildRoutingGraph)
+    } else if (k == "TYPEDIST") {
+        // TYPEDIST id type prob type prob ...
+        if (tok.size() % 2) throw std::runtime_error("missing type probability");
+        std::vector<std::pair<int, double>>& d = typeDists[tok[1]];
+        for (size_t i = 2; i + 1 < tok.size(); i += 2) {
+            d.push_back({sceneId(typeIdx, tok[i], "type"), sceneNumber(tok[i + 1])});
+        }
+    } else if (k == "RSC") {
+        railConstraintLines.push_back(tok);
+    } else if (k == "DEADLOCK") {
+        railDeadlockLines.push_back(std::vector<std::string>(tok.begin() + 1, tok.end()));
+    } else if (k == "RAILTYPE") {
+        setRailType(types[sceneId(typeIdx, tok[1], "type")], tok);
+    } else if (k == "BUSSTOP") {
+        BusStop b;
+        b.id = tok[1];
+        b.lane = sceneId(net.laneIdx, tok[2], "lane");
+        // NLTriggerBuilder::parseAndBuildStoppingPlace, SUMORouteHandler::checkStopPos: the end defaults to
+        // the lane end, negative positions count from the lane end
+        const double laneLength = net.lanes[b.lane].length;
+        b.startPos = sceneNumber(tok[3]);
+        b.endPos = tok[4] == "-" ? laneLength : sceneNumber(tok[4]);
+        if (b.startPos < 0) {
+            b.startPos += laneLength;
+        }
+        if (b.endPos < 0) {
+            b.endPos += laneLength;
+        }
+        // friendlyPos (without it SUMO refuses invalid positions)
+        b.endPos = std::max(POSITION_EPS, std::min(b.endPos, laneLength));
+        b.startPos = std::max(0.0, std::min(b.startPos, b.endPos - POSITION_EPS));
+        b.parkingLength = sceneNumber(tok[5]);
+        b.parkingFactor = b.parkingLength <= 0 ? 1 : (b.endPos - b.startPos) / b.parkingLength;
+        b.lastFreePos = b.endPos;
+        if (tok.size() > 7) {
+            b.angle = sceneNumber(tok[7]) * M_PI / 180.;  // NLTriggerBuilder: default 90 degrees
+        }
+        if (tok.size() > 8) {
+            b.category = tok[8][0];
+        }
+        if (tok.size() > 6 && tok[6] != "-") {
+            b.waitingCapacity = sceneInteger(tok[6]);
+        } else {
+            // NLTriggerBuilder::parseAndBuildStoppingPlace: three rows of persons (at least 6), one of containers
+            const int abreast = std::max(1, (int)std::floor((b.endPos - b.startPos) / (b.category == 'C' ? 2.5 : 0.8)));
+            b.waitingCapacity = b.category == 'C' ? abreast : std::max(abreast * 3, 6);
+        }
+        if (tok.size() > 9) {
+            b.loadOrder = sceneInteger(tok[9]);
+            for (size_t i = 10; i < tok.size(); ++i) {
+                b.name += (i > 10 ? " " : "") + tok[i];
+            }
+        }
+        busStopIdx[b.id] = (int)busStops.size();
+        busStops.push_back(b);
+    } else if (k == "BSACCESS") {
+        // NLTriggerBuilder::addAccess, MSStoppingPlace::addAccess (BSACCESS stop lane pos|random|doors|carriage length
+        // friendlyPos)
+        BusStop& b = busStops[sceneId(busStopIdx, tok[1], "stop")];
+        BusStop::Access acc;
+        acc.lane = sceneId(net.laneIdx, tok[2], "lane");
+        const double laneLength = net.lanes[acc.lane].length;
+        if (tok[3] == "random" || tok[3] == "doors" || tok[3] == "carriage") {
+            acc.startPos = 0;
+            acc.endPos = laneLength;
+            acc.exit = tok[3] == "doors" ? 1 : (tok[3] == "carriage" ? 2 : 0);
+        } else {
+            acc.startPos = sceneNumber(tok[3]);
+            if (acc.startPos < 0) {
+                acc.startPos += laneLength;
+            }
+            if (tok[5] == "1") {
+                acc.startPos = std::max(0.0, std::min(acc.startPos, laneLength));
+            }
+            acc.endPos = acc.startPos;
+        }
+        acc.length = sceneNumber(tok[4]);
+        if (acc.length < 0) {
+            const Lane& al = net.lanes[acc.lane];
+            const Lane& sl = net.lanes[b.lane];
+            const Pos accPos = geom::positionAtOffset(al.shape, al.interpolateLanePosToGeometryPos((acc.startPos + acc.endPos) / 2.), 0);
+            const Pos stopPos = geom::positionAtOffset(sl.shape, sl.interpolateLanePosToGeometryPos((b.startPos + b.endPos) / 2.), 0);
+            acc.length = accPos.distanceTo2D(stopPos);
+        }
+        bool dup = false;
+        for (const BusStop::Access& o : b.accesses) {
+            dup = dup || o.lane == acc.lane;
+        }
+        if (!dup && (net.lanes[acc.lane].permissions & VC_PEDESTRIAN) != 0) {
+            b.accesses.push_back(acc);
+        }
+    } else if (k == "VDEFAULTS") {
+        vDefDepartLane = tok[1];
+        vDefDepartSpeed = tok[2];
+    } else if (k == "PTSCHED") {
+        // PTSCHED F|V id line begin repetitionNumber offset lastDepart stop:until...
+        PTSched ps;
+        ps.flow = tok[1] == "F";
+        ps.id = tok[2];
+        ps.line = tok[3];
+        ps.begin = sceneInteger<long long>(tok[4]);
+        ps.repetitionNumber = sceneInteger<long long>(tok[5]);
+        ps.offset = sceneInteger<long long>(tok[6]);
+        ps.lastDepart = sceneInteger<long long>(tok[7]);
+        for (size_t i = 8; i < tok.size() && tok[i] != "-"; ++i) {
+            const size_t c = tok[i].rfind(':');
+            const std::string place = tok[i].substr(0, c);
+            ps.stops.push_back({place == "-" ? "" : place, sceneInteger<long long>(tok[i].substr(c + 1))});
+        }
+        ptScheds.push_back(std::move(ps));
+    } else if (k == "PARKINGAREA" || k == "PASPACE") {
+        parseParkingAreaLine(tok);
+    } else if (k == "ROUTE") {
+        std::vector<int> r;
+        for (size_t i = 2; i < tok.size(); ++i) {
+            r.push_back(sceneId(net.edgeIdx, tok[i], "edge"));
+        }
+        routeIdx[tok[1]] = (int)routes.size();
+        routes.push_back(r);
+    } else if (k == "VEH") {
+        parseVehicleLine(tok);
+    } else if (k == "FLOW") {
+        parseFlowLine(tok);
+    } else if (k == "STOP") {
+        parseStopLine(tok);
+    } else if (k == "VOPT") {
+        parseVehicleOptions(tok);
+    } else if (k == "REROUTER" || k.rfind("RR", 0) == 0) {
+        parseRerouterLine(tok);
+    } else if (k == "VSS") {
+        speedSignLines.push_back(tok);  // after the network
+    } else if (k == "PERSON" || k == "PFLOW" || k == "PWALK" || k == "PSTOP" || k == "PTRIP" || k == "PRIDE" || k == "CONTAINER"
+               || k == "CFLOW" || k == "PTRANSHIP") {
+        personLineNumbers.push_back(line);
+        personLines.push_back(tok);  // resolved after the network (edge lengths)
+    } else {
+        net.loadLine(tok, line);
+    }
+}
+
 void Sim::load(const std::string& file) {
     LineReader in(file);
     std::string line;
@@ -173,8 +389,10 @@ void Sim::load(const std::string& file) {
     veh.reserve(nVeh);
     kin.reserve(nVeh);
     in.rewind();
+    size_t lineNumber = 0;
     std::vector<std::string> tok;
     while (in.getline(line)) {
+        ++lineNumber;
         if (line.empty() || line[0] == '#') {
             continue;
         }
@@ -187,194 +405,25 @@ void Sim::load(const std::string& file) {
         if (tok.empty() || tok[0][0] == '#') {
             continue;
         }
-        const std::string& k = tok[0];
-        if (k == "STEP") {
-            TS = std::stod(tok[1]);
-            DELTA_T = TIME2STEPS(TS);
-        } else if (k == "TYPE") {
-            VType t;
-            t.id = tok[1];
-            t.vclass = vclassFromName(tok[2]);
-            net.usedClasses |= t.vclass;
-            net.usedIgnoring |= t.vclass == 0;
-            for (size_t i = 3; i < tok.size(); ++i) {
-                const size_t eq = tok[i].find('=');
-                setTypeParam(t, tok[i].substr(0, eq), std::stod(tok[i].substr(eq + 1)));
-            }
-            t.initDerived();
-            initCarFollowModel(t);
-            typeIdx[t.id] = (int)types.size();
-            types.push_back(t);
-        } else if (k == "CFTYPE") {
-            setCarFollowModel(types[typeIdx.at(tok[1])], tok);
-        } else if (k == "TAZ") {
-            // TAZ id source,source...|- sink,sink...|-
-            Taz z;
-            z.id = tok[1];
-            auto edgesOf = [&](const std::string& list, std::vector<int>& into) {
-                if (list == "-") {
-                    return;
-                }
-                std::stringstream ss(list);
-                std::string e;
-                while (std::getline(ss, e, ',')) {
-                    into.push_back(net.edgeIdx.at(e));
-                }
-            };
-            edgesOf(tok[2], z.sources);
-            edgesOf(tok[3], z.sinks);
-            tazIdx[z.id] = (int)tazs.size();
-            tazs.push_back(z);
-        } else if (k == "WEIGHT") {
-            // WEIGHT edge begin end traveltime (MSNet::getWeightsStorage)
-            if (loadedWeights.empty()) {
-                loadedWeights.resize(net.edges.size());
-            }
-            loadedWeights[net.edgeIdx.at(tok[1])].push_back({std::stod(tok[2]), std::stod(tok[3]), std::stod(tok[4])});
-        } else if (k == "PREFERENCE") {
-            preferenceLines.push_back(tok);  // resolved with the vehicle types (buildRoutingGraph)
-        } else if (k == "TYPEDIST") {
-            // TYPEDIST id type prob type prob ...
-            std::vector<std::pair<int, double>>& d = typeDists[tok[1]];
-            for (size_t i = 2; i + 1 < tok.size(); i += 2) {
-                d.push_back({typeIdx.at(tok[i]), std::stod(tok[i + 1])});
-            }
-        } else if (k == "RSC") {
-            railConstraintLines.push_back(tok);
-        } else if (k == "DEADLOCK") {
-            railDeadlockLines.push_back(std::vector<std::string>(tok.begin() + 1, tok.end()));
-        } else if (k == "RAILTYPE") {
-            setRailType(types[typeIdx.at(tok[1])], tok);
-        } else if (k == "BUSSTOP") {
-            BusStop b;
-            b.id = tok[1];
-            b.lane = net.laneIdx.at(tok[2]);
-            // NLTriggerBuilder::parseAndBuildStoppingPlace, SUMORouteHandler::checkStopPos: the end defaults to
-            // the lane end, negative positions count from the lane end
-            const double laneLength = net.lanes[b.lane].length;
-            b.startPos = std::stod(tok[3]);
-            b.endPos = tok[4] == "-" ? laneLength : std::stod(tok[4]);
-            if (b.startPos < 0) {
-                b.startPos += laneLength;
-            }
-            if (b.endPos < 0) {
-                b.endPos += laneLength;
-            }
-            // friendlyPos (without it SUMO refuses invalid positions)
-            b.endPos = std::max(POSITION_EPS, std::min(b.endPos, laneLength));
-            b.startPos = std::max(0.0, std::min(b.startPos, b.endPos - POSITION_EPS));
-            b.parkingLength = std::stod(tok[5]);
-            b.parkingFactor = b.parkingLength <= 0 ? 1 : (b.endPos - b.startPos) / b.parkingLength;
-            b.lastFreePos = b.endPos;
-            if (tok.size() > 7) {
-                b.angle = std::stod(tok[7]) * M_PI / 180.;  // NLTriggerBuilder: default 90 degrees
-            }
-            if (tok.size() > 8) {
-                b.category = tok[8][0];
-            }
-            if (tok.size() > 6 && tok[6] != "-") {
-                b.waitingCapacity = std::stoi(tok[6]);
-            } else {
-                // NLTriggerBuilder::parseAndBuildStoppingPlace: three rows of persons (at least 6), one of containers
-                const int abreast = std::max(1, (int)std::floor((b.endPos - b.startPos) / (b.category == 'C' ? 2.5 : 0.8)));
-                b.waitingCapacity = b.category == 'C' ? abreast : std::max(abreast * 3, 6);
-            }
-            if (tok.size() > 9) {
-                b.loadOrder = std::stoi(tok[9]);
-                for (size_t i = 10; i < tok.size(); ++i) {
-                    b.name += (i > 10 ? " " : "") + tok[i];
-                }
-            }
-            busStopIdx[b.id] = (int)busStops.size();
-            busStops.push_back(b);
-        } else if (k == "BSACCESS") {
-            // NLTriggerBuilder::addAccess, MSStoppingPlace::addAccess (BSACCESS stop lane pos|random|doors|carriage length
-            // friendlyPos)
-            BusStop& b = busStops[busStopIdx.at(tok[1])];
-            BusStop::Access acc;
-            acc.lane = net.laneIdx.at(tok[2]);
-            const double laneLength = net.lanes[acc.lane].length;
-            if (tok[3] == "random" || tok[3] == "doors" || tok[3] == "carriage") {
-                acc.startPos = 0;
-                acc.endPos = laneLength;
-                acc.exit = tok[3] == "doors" ? 1 : (tok[3] == "carriage" ? 2 : 0);
-            } else {
-                acc.startPos = std::stod(tok[3]);
-                if (acc.startPos < 0) {
-                    acc.startPos += laneLength;
-                }
-                if (tok[5] == "1") {
-                    acc.startPos = std::max(0.0, std::min(acc.startPos, laneLength));
-                }
-                acc.endPos = acc.startPos;
-            }
-            acc.length = std::stod(tok[4]);
-            if (acc.length < 0) {
-                const Lane& al = net.lanes[acc.lane];
-                const Lane& sl = net.lanes[b.lane];
-                const Pos accPos = geom::positionAtOffset(al.shape, al.interpolateLanePosToGeometryPos((acc.startPos + acc.endPos) / 2.), 0);
-                const Pos stopPos = geom::positionAtOffset(sl.shape, sl.interpolateLanePosToGeometryPos((b.startPos + b.endPos) / 2.), 0);
-                acc.length = accPos.distanceTo2D(stopPos);
-            }
-            bool dup = false;
-            for (const BusStop::Access& o : b.accesses) {
-                dup = dup || o.lane == acc.lane;
-            }
-            if (!dup && (net.lanes[acc.lane].permissions & VC_PEDESTRIAN) != 0) {
-                b.accesses.push_back(acc);
-            }
-        } else if (k == "VDEFAULTS") {
-            vDefDepartLane = tok[1];
-            vDefDepartSpeed = tok[2];
-        } else if (k == "PTSCHED") {
-            // PTSCHED F|V id line begin repetitionNumber offset lastDepart stop:until...
-            PTSched ps;
-            ps.flow = tok[1] == "F";
-            ps.id = tok[2];
-            ps.line = tok[3];
-            ps.begin = std::stoll(tok[4]);
-            ps.repetitionNumber = std::stoll(tok[5]);
-            ps.offset = std::stoll(tok[6]);
-            ps.lastDepart = std::stoll(tok[7]);
-            for (size_t i = 8; i < tok.size() && tok[i] != "-"; ++i) {
-                const size_t c = tok[i].rfind(':');
-                const std::string place = tok[i].substr(0, c);
-                ps.stops.push_back({place == "-" ? "" : place, std::stoll(tok[i].substr(c + 1))});
-            }
-            ptScheds.push_back(std::move(ps));
-        } else if (k == "PARKINGAREA" || k == "PASPACE") {
-            parseParkingAreaLine(tok);
-        } else if (k == "ROUTE") {
-            std::vector<int> r;
-            for (size_t i = 2; i < tok.size(); ++i) {
-                r.push_back(net.edgeIdx.at(tok[i]));
-            }
-            routeIdx[tok[1]] = (int)routes.size();
-            routes.push_back(r);
-        } else if (k == "VEH") {
-            parseVehicleLine(tok);
-        } else if (k == "FLOW") {
-            parseFlowLine(tok);
-        } else if (k == "STOP") {
-            parseStopLine(tok);
-        } else if (k == "VOPT") {
-            parseVehicleOptions(tok);
-        } else if (k == "REROUTER" || k.rfind("RR", 0) == 0) {
-            parseRerouterLine(tok);
-        } else if (k == "VSS") {
-            speedSignLines.push_back(tok);  // after the network
-        } else if (k == "PERSON" || k == "PFLOW" || k == "PWALK" || k == "PSTOP" || k == "PTRIP" || k == "PRIDE" || k == "CONTAINER"
-                   || k == "CFLOW" || k == "PTRANSHIP") {
-            personLines.push_back(tok);  // resolved after the network (edge lengths)
-        } else {
-            net.loadLine(tok);
+        try {
+            loadRecord(tok, lineNumber);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(file + ":" + std::to_string(lineNumber) + ": " + tok[0] + " " +
+                                     (tok.size() > 1 ? tok[1] + ": " : "") + e.what());
         }
+    }
+    if (net.edges.empty()) {
+        throw std::runtime_error(file + ":" + std::to_string(std::max<size_t>(1, lineNumber)) + ": missing network EDGE records");
     }
     // MSEdge::closeBuilding: every edge has a lane changer with continuous or sublane changes
     net.allEdgesChangeLanes = opt.laneChangeDuration > 0 || opt.lateralResolution > 0;
     net.lateralResolution = opt.lateralResolution;
-    net.finish();
-    loadPersonLines();
+    try {
+        net.finish(lineNumber);
+        loadPersonLines(lineNumber);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(file + ":" + std::to_string(lineNumber) + ": " + e.what());
+    }
     generateFlows();
     // vehicles are sorted by their departure step (MSVehicleContainer rounds the depart time up to the step; stable:
     // file order within a step); MSInsertionControl: flow vehicles are built when they are due, after the loaded
@@ -559,6 +608,11 @@ void Sim::load(const std::string& file) {
     computeEdgeLevels();
     initPersons();
     initPersonPreferences();
+    if (opt.remotePort) {
+        for (const Veh& x : veh) {
+            if (x.fromFlow) ++remainingFlowVehicles[x.id.substr(0, x.id.rfind('.'))];
+        }
+    }
     loadRoutesStep();  // NLBuilder::init preloads the routes (MSNet::loadRoutes) before the first step
 }
 
@@ -1077,7 +1131,7 @@ void Sim::integrate() {
                 veh[v].lf.clear();
                 veh[v].status = VehStatus::ARRIVED;
                 veh[v].arrivalTime = STEPS2TIME(now);
-                writeTripinfo(v);
+                writeTripinfo(v, false, true);
                 ridersVehicleArrived(v);
                 releaseVehicle(v);
                 nArrived++;
@@ -1347,6 +1401,8 @@ void Sim::stepOnce() {
     if (fcdFile != nullptr) {
         writeFcd();
     }
+    if (xmlFcd.file) writeXmlFcd();
+    if (xmlSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0)) writeXmlSummary();
     if (pfcdFile != nullptr) {
         writePersonFcd();
     }
@@ -1423,6 +1479,11 @@ static FILE* openGzipOutputFile(const std::string& path) {
     }
     std::setvbuf(f, nullptr, _IOFBF, 1 << 16);
     return f;
+}
+
+FILE* openNamedOutput(const std::string& path) {
+    if (path.size() >= 3 && path.compare(path.size() - 3, 3, ".gz") == 0) return openGzipOutputFile(path);
+    return openOutputFile(path);
 }
 
 FILE* Sim::openOutput(const std::string& name, bool compressible) const {
@@ -1507,7 +1568,7 @@ void Sim::vehicleDeparted(int v) {
     }
 }
 
-void Sim::writeFcd() {
+std::vector<int> Sim::fcdVehicles() const {
     // like SUMO's fcd-output, parking vehicles are written at their stop (speed 0 after the first parking step)
     std::vector<int> vs(running.begin(), running.end());
     for (int v : transfer) {
@@ -1516,6 +1577,11 @@ void Sim::writeFcd() {
         }
     }
     std::sort(vs.begin(), vs.end(), [&](int a, int b) { return veh[a].id < veh[b].id; });
+    return vs;
+}
+
+void Sim::writeFcd() {
+    const auto vs = fcdVehicles();
     static const int precision = getenv("PSIM2_FCD_PRECISION") != nullptr ? std::atoi(getenv("PSIM2_FCD_PRECISION")) : 2;
     for (int v : vs) {
         if (sublane) {
@@ -1529,7 +1595,7 @@ void Sim::writeFcd() {
 }
 
 // time2string of SUMO (output precision 2): a time in seconds as milliseconds (TIME2STEPS), rounded half up
-static std::string time2string(double seconds) {
+std::string formatSumoTime(double seconds) {
     long long ms = (long long)(seconds * 1000. + (seconds >= 0 ? 0.5 : -0.5));
     const bool neg = ms < 0;
     ms = (std::llabs(ms) + 5) / 10;
@@ -1541,6 +1607,15 @@ static std::string time2string(double seconds) {
 // unfinished: a vehicle still on the way at the end (--tripinfo-output.write-unfinished, arrival -1)
 // an arrived (or removed) vehicle keeps only what the outputs at the end need (memory of long simulations)
 void Sim::releaseVehicle(int v) {
+    if (!opt.xmlSummaryPath.empty()) {
+        if (veh[v].departTime < 0) ++xmlDiscarded;
+        else xmlTravelTime += now - TIME2STEPS(veh[v].departTime);
+    }
+    if (opt.remotePort) {
+        if (veh[v].status == VehStatus::ARRIVED) arrivedEvents.push_back(v);
+        loadedVehicles.erase(veh[v].id);
+        waitIntervals.erase(v);
+    }
     Veh& x = veh[v];
     std::vector<DriveItem>().swap(x.lf);
     x.nextDriveItem = 0;
@@ -1559,9 +1634,9 @@ void Sim::releaseVehicle(int v) {
     }
 }
 
-void Sim::writeTripinfo(int v, bool unfinished) {
+void Sim::writeTripinfo(int v, bool unfinished, bool teleported) {
     const Veh& x = veh[v];
-    if (!x.tripinfoDevice) {
+    if ((opt.sumoMode && !xmlTrip.file) || !x.tripinfoDevice) {
         return;
     }
     char buf[512];
@@ -1572,16 +1647,32 @@ void Sim::writeTripinfo(int v, bool unfinished) {
     // a stop going on at the end: SUMO also counts the step in which it was reached (notifyMove) and, while
     // parking, the time up to the simulation end (updateParkingStopTime)
     const double stopTime = x.stopTime + (!unfinished || !isStopped(v) ? 0. : (x.status == VehStatus::PARKING ? 2 * TS : TS));
-    std::snprintf(buf, sizeof(buf), "%s,%s,%s,%d,%.2f,%s,%s,%.2f,%s,%s,%d,%d,%d,%s,%d\n", x.id.c_str(), time2string(x.departTime).c_str(),
-                  time2string(STEPS2TIME(x.depart) == x.departTime ? 0.0 : x.departTime - STEPS2TIME(x.depart)).c_str(),
-                  x.departLaneActual, x.departSpeedActual, unfinished ? "-1.00" : time2string(x.arrivalTime).c_str(),
-                  time2string(duration).c_str(), routeLength, time2string(x.timeLoss).c_str(),
-                  time2string(x.tripWaiting).c_str(), x.waitingCount, x.nLaneChanges, x.nTeleports, time2string(stopTime).c_str(),
+    if (xmlTrip.file) writeXmlTrip(v, unfinished, teleported, duration, routeLength, stopTime);
+    if (opt.sumoMode) return;
+    std::snprintf(buf, sizeof(buf), "%s,%s,%s,%d,%.2f,%s,%s,%.2f,%s,%s,%d,%d,%d,%s,%d\n", x.id.c_str(), formatSumoTime(x.departTime).c_str(),
+                  formatSumoTime(STEPS2TIME(x.depart) == x.departTime ? 0.0 : x.departTime - STEPS2TIME(x.depart)).c_str(),
+                  x.departLaneActual, x.departSpeedActual, unfinished ? "-1.00" : formatSumoTime(x.arrivalTime).c_str(),
+                  formatSumoTime(duration).c_str(), routeLength, formatSumoTime(x.timeLoss).c_str(),
+                  formatSumoTime(x.tripWaiting).c_str(), x.waitingCount, x.nLaneChanges, x.nTeleports, formatSumoTime(stopTime).c_str(),
                   x.nReroutes);
     tripRows.push_back(buf);
 }
 
-void Sim::run() {
+void Sim::writeUnfinishedTrips() {
+    if (opt.tripinfoUnfinished) {
+        for (int v = 0; v < (int)veh.size(); ++v) {
+            const VehStatus st = veh[v].status;
+            if (st == VehStatus::RUNNING || st == VehStatus::PARKING || st == VehStatus::TELEPORTING) {
+                writeTripinfo(v, true);
+            }
+        }
+    }
+}
+
+void Sim::beginRun() {
+    xmlTrip.open(opt.xmlTripPath, "tripinfos", "tripinfo_file.xsd");
+    xmlFcd.open(opt.xmlFcdPath, "fcd-export", "fcd_file.xsd");
+    xmlSummary.open(opt.xmlSummaryPath, "summary", "summary_file.xsd");
     if (opt.fcd) {
         fcdFile = openOutput("fcd.csv", true);
         std::fprintf(fcdFile, sublane ? "time,id,lane,pos,speed,posLat\n" : "time,id,lane,pos,speed\n");
@@ -1608,32 +1699,37 @@ void Sim::run() {
         sumFile = openOutput("summary.csv");
         std::fprintf(sumFile, "time,inserted,running,waiting,arrived,teleports,halting,meanSpeed\n");
     }
-    const double wall0 = nowSec();
-    size_t maxRunning = 0;
-    double vehSteps = 0;
-    while (true) {
-        stepOnce();
-        maxRunning = std::max(maxRunning, running.size());
-        vehSteps += running.size();
-        // MSNet::simulationState: no active vehicles (those waiting for persons do not count), no persons
-        // other than those waiting for a vehicle
-        const bool noVehicles = nextToLoad >= veh.size() - (size_t)nTriggeredDepart
-                                && pending.size() + running.size() + transfer.size() == (size_t)nVehWaiting.load();
-        // MSTransportableControl::hasNonWaiting: riding persons do not count, walking ones do
-        const bool noPersons = waiting4Departure.empty() && nWalking == 0 && waitingUntil.empty() && !haveNewWaiting
-                               && accessEvents.empty();
-        const bool done = noVehicles && (personsDone() || noPersons);
-        if (done && !personsDone()) {
-            abortAnyWaitingForVehicle();
-        }
-        // MSNet::simulationState: the step at time 'end' is not executed any more
-        if (done || (opt.end >= 0 && now + DELTA_T >= TIME2STEPS(opt.end))) {
-            break;
-        }
-        now += DELTA_T;
-        ++step;
-    }
-    const double wall = nowSec() - wall0;
+    runStarted = nowSec();
+}
+
+// now is the beginning of the next step between calls. Output inside stepOnce uses the step just executed.
+bool Sim::advance() {
+    stepOnce();
+    peakRunning = std::max(peakRunning, running.size());
+    vehicleSteps += running.size();
+    const bool noVehicles = nextToLoad >= veh.size() - (size_t)nTriggeredDepart
+                            && pending.size() + running.size() + transfer.size() == (size_t)nVehWaiting.load();
+    const bool noPersons = waiting4Departure.empty() && nWalking == 0 && waitingUntil.empty() && !haveNewWaiting
+                           && accessEvents.empty();
+    const bool done = noVehicles && (personsDone() || noPersons);
+    if (!opt.remotePort && done && !personsDone()) abortAnyWaitingForVehicle();
+    now += DELTA_T;
+    ++step;
+    if (opt.remotePort) observeWaiting();
+    return (done && (!opt.sumoMode || opt.end < 0)) || (opt.end >= 0 && now >= TIME2STEPS(opt.end));
+}
+
+void Sim::run() {
+    beginRun();
+    while (!advance()) {}
+    finishRun();
+}
+
+void Sim::finishRun() {
+    if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
+    // Native final reports use the index and timestamp of the last executed step.
+    if (step > 0) { --step; now -= DELTA_T; }
+    const double wall = nowSec() - runStarted;
     if (fcdFile != nullptr) {
         std::fclose(fcdFile);
     }
@@ -1654,6 +1750,18 @@ void Sim::run() {
     if (sumFile != nullptr) {
         std::fclose(sumFile);
     }
+    if (xmlTrip.file && opt.sumoMode) {
+        writeUnfinishedTrips();
+        if (opt.tripinfoUnfinished) {
+            for (size_t pi = 0; pi < persons.size(); ++pi) {
+                if (persons[pi].departed && !persons[pi].arrived) writeXmlPersonTrip(static_cast<int>(pi), now + DELTA_T);
+            }
+        }
+    }
+    xmlTrip.close();
+    xmlFcd.close();
+    xmlSummary.close();
+    if (opt.sumoMode) return;
     writeOutputs();
     FILE* f = openOutput("summary.txt");
     std::fprintf(f, "steps %d\nsimEnd %.3f\nwall %.6f\nthreads %d\nvehicles %zu\ninserted %d\narrived %d\nrunning %zu\n"
@@ -1662,7 +1770,7 @@ void Sim::run() {
                  "tTLS %.6f\ntPlan %.6f\ntApproach %.6f\ntExec %.6f\ntIntegrate %.6f\ntLC %.6f\ntInsert %.6f\ntOther %.6f\n",
                  step + 1, STEPS2TIME(now), wall, pool.size(), veh.size(), nInserted, nArrived, running.size() + transfer.size(),
                  pending.size() + (veh.size() - nextToLoad), nTeleported, nTeleJam, nTeleYield, nTeleWrongLane, nCollisions, nEmergencyStops,
-                 maxRunning, vehSteps, (size_t)nLaneChangesTotal, edgesByLevel.size(), edgesByColor.size(), lcEdges.size(), nLCStages, tTLS, tPlan, tApproach, tExec, tIntegrate, tLC, tInsert, tOther);
+                 peakRunning, vehicleSteps, (size_t)nLaneChangesTotal, edgesByLevel.size(), edgesByColor.size(), lcEdges.size(), nLCStages, tTLS, tPlan, tApproach, tExec, tIntegrate, tLC, tInsert, tOther);
     std::fprintf(f, "tLcSched %.6f\ntLcSerial %.6f\ntLcPartials %.6f\nlcPartialRebuilds %lld\nlcStageEdges %lld\n", tLcSched, tLcSerial,
                  tLcPartials, nLcPartialRebuilds, lcStageEdges);
     std::fprintf(f, "lcScheduleConflicts %lld\nmaxSpanEdges %d\nfurtherOverflow %lld\n", nLcScheduleConflicts.load(), lcMaxSpanEdges.load(),
@@ -1720,14 +1828,7 @@ void Sim::writeOutputs() {
         }
         std::fclose(pf);
     }
-    if (opt.tripinfoUnfinished) {
-        for (int v = 0; v < (int)veh.size(); ++v) {
-            const VehStatus st = veh[v].status;
-            if (st == VehStatus::RUNNING || st == VehStatus::PARKING || st == VehStatus::TELEPORTING) {
-                writeTripinfo(v, true);
-            }
-        }
-    }
+    writeUnfinishedTrips();
     FILE* f = openOutput("tripinfo.csv");
     std::fprintf(f, "id,depart,departDelay,departLane,departSpeed,arrival,duration,routeLength,timeLoss,waitingTime,waitingCount,laneChanges,teleports,stopTime,rerouteNo\n");
     std::sort(tripRows.begin(), tripRows.end());  // in place (no copy of all rows)

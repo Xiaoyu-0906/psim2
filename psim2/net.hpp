@@ -159,9 +159,18 @@ struct Lane {
     bool isNormal() const { return !internal && !crossing && !walkingArea; }
     double interpolateGeometryPosToLanePos(double g) const { return g / lengthGeometryFactor; }
     double interpolateLanePosToGeometryPos(double p) const { return p * lengthGeometryFactor; }
+    double horizontalOffset(double lanePos) const {
+        double pos = interpolateLanePosToGeometryPos(lanePos);
+        if (z.empty()) return pos;
+        double elevation, offset;
+        elevationAtOffset(pos, elevation, offset);
+        return offset;
+    }
     // PositionVector::positionAtOffset with 3D segment lengths: the elevation at a geometry offset and the
     // horizontal offset of that point along the shape
-    void elevationAtOffset(double pos, double& elevation, double& offset2D) const {
+    void elevationAtOffset(double pos, double& elevation, double& offset2D, double* slope = nullptr) const {
+        if (slope) *slope = 0;
+        if (z.empty()) { elevation = 0; offset2D = pos; return; }
         double seen = 0, seen2D = 0;
         for (size_t i = 0; i + 1 < shape.size(); ++i) {
             const double d2 = shape[i].distanceTo2D(shape[i + 1]);
@@ -169,6 +178,7 @@ struct Lane {
             const double d3 = std::sqrt(d2 * d2 + dz * dz);
             if (seen + d3 >= pos || i + 2 == shape.size()) {
                 const double f = d3 > 0 ? std::min(1., std::max(0., (pos - seen) / d3)) : 0;
+                if (slope) *slope = geom::deg(std::atan2(dz, d2));
                 elevation = z[i] + f * dz;
                 offset2D = seen2D + f * d2;
                 return;
@@ -228,19 +238,25 @@ struct Junction {
 struct Phase {
     Time duration, minDur, maxDur;
     std::string state;
+    std::vector<int> next{};
+    std::string name{};
     bool isGreenPhase() const {
         return state.find_first_of("gG") != std::string::npos && state.find_first_of("yY") == std::string::npos;
     }
     bool isActuated() const { return minDur != maxDur; }
 };
 
-struct TLSDef {
-    std::string id;
+struct SignalProgram {
     std::string type;  // static | actuated
     std::string programID;
     Time offset = 0;
     std::vector<Phase> phases;
     std::vector<std::pair<std::string, std::string>> params;
+};
+
+struct TLSDef : SignalProgram {
+    std::string id;
+    std::vector<SignalProgram> alternatives;
     std::vector<std::vector<int>> links;  // per tl index
     std::vector<std::vector<int>> lanes;  // per tl index (the approach lanes)
     std::vector<int> railLinks;           // links with tl index -1: the incoming tracks of a rail crossing
@@ -270,8 +286,8 @@ public:
     bool lefthand = false;             // MSGlobals::gLefthand
     bool usingInternalLanes = true;    // MSGlobals::gUsingInternalLanes (--no-internal-links)
 
-    void loadLine(const std::vector<std::string>& tok);
-    void finish();  // postload initialisation
+    void loadLine(const std::vector<std::string>& tok, size_t line);
+    void finish(size_t& line);  // postload initialisation
     void invalidateDerived() {
         computeAllowedLanes();
         ++version;
@@ -339,8 +355,13 @@ public:
     SVCPermissions usedClasses = VC_PASSENGER;  // classes of the loaded vehicle types (allowed-lane tables)
     bool usedIgnoring = false;                  // a vehicle type with vClass "ignoring" (SVC_IGNORING = 0)
     bool edgeVersionPermissions = false;
-    std::vector<std::pair<int, std::string>> pendingBidi;            // edge, bidi edge id
-    std::vector<std::pair<std::string, std::string>> pendingLaneBidi;  // lane, bidi lane
+    struct BidiRef { size_t line; int edge; std::string id; };
+    struct LaneRef { size_t line; std::string lane, bidi; };
+    struct TLSRef { size_t line; int link; std::string tls; int index; };
+    std::vector<BidiRef> pendingBidi;
+    std::vector<LaneRef> pendingLaneBidi;
+    std::vector<TLSRef> pendingTL;
+    std::vector<size_t> edgeLines, tlsLines;
     bool haveTransientPermissions = false;  // a lane's permissions differ from its original ones
     bool haveElevation = false;             // some lanes are not flat (LANEZ)
     std::vector<std::string> routingTypes;   // routing types (edge types) of the edges

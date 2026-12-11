@@ -13,6 +13,8 @@
 
 #include "model.hpp"
 
+#include "scene.hpp"
+
 namespace ps {
 
 // REROUTER id prob off timeThreshold vTypes|- edge,edge...
@@ -33,24 +35,24 @@ void Sim::parseRerouterLine(const std::vector<std::string>& tok) {
     if (tok[0] == "REROUTER") {
         Rerouter r;
         r.id = tok[1];
-        r.prob = std::stod(tok[2]);
+        r.prob = sceneNumber(tok[2]);
         r.off = tok[3] == "1";
-        r.timeThreshold = TIME2STEPS(std::stod(tok[4]));
+        r.timeThreshold = TIME2STEPS(sceneNumber(tok[4]));
         if (tok[5] != "-") {
             r.vTypes = split(tok[5]);
         }
         for (const std::string& e : split(tok[6])) {
-            r.edges.push_back(net.edgeIdx.at(e));
+            r.edges.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
         rerouterIdx[r.id] = (int)rerouters.size();
         rerouters.push_back(r);
         return;
     }
-    Rerouter& r = rerouters.at(rerouterIdx.at(tok[1]));
+    Rerouter& r = rerouters.at(sceneId(rerouterIdx, tok[1], "rerouter"));
     if (tok[0] == "RRINTERVAL") {
         RerouteInterval iv;
-        iv.begin = std::stod(tok[2]) < 0 ? -1 : TIME2STEPS(std::stod(tok[2]));
-        const double end = std::stod(tok[3]);
+        iv.begin = sceneNumber(tok[2]) < 0 ? -1 : TIME2STEPS(sceneNumber(tok[2]));
+        const double end = sceneNumber(tok[3]);
         iv.end = end >= 1e15 ? TIME_MAX : TIME2STEPS(end);
         if (iv.begin < TIME2STEPS(opt.begin) && iv.end > TIME2STEPS(opt.begin)) {
             iv.begin = TIME2STEPS(opt.begin);  // started before the simulation, still active
@@ -58,19 +60,20 @@ void Sim::parseRerouterLine(const std::vector<std::string>& tok) {
         r.intervals.push_back(iv);
         return;
     }
+    if (r.intervals.empty()) throw std::runtime_error("missing RRINTERVAL for " + r.id);
     RerouteInterval& iv = r.intervals.back();
     if (tok[0] == "RRCLOSE") {
-        const long long perm = std::stoll(tok[3]);
-        iv.closed.push_back({net.edgeIdx.at(tok[2]), perm < 0 ? (SVCPermissions)0 : (SVCPermissions)perm});
+        const long long perm = sceneInteger<long long>(tok[3]);
+        iv.closed.push_back({sceneId(net.edgeIdx, tok[2], "edge"), perm < 0 ? (SVCPermissions)0 : (SVCPermissions)perm});
         iv.closedPermSet.push_back(perm >= 0);
         // RerouteInterval::getClosed: closed for all classes in routing unless permissions are given; 'until' ends it
-        const double until = tok.size() > 4 ? std::stod(tok[4]) : -1;
+        const double until = tok.size() > 4 ? sceneNumber(tok[4]) : -1;
         iv.prohibitions.push_back({iv.closed.back().first, iv.closed.back().second,
                                    until < 0 ? std::numeric_limits<double>::infinity() : until});
         r.haveClosingUntil |= until >= 0;
     } else if (tok[0] == "RRCLOSELANE") {
-        const int lane = net.laneIdx.at(tok[2]);
-        iv.closedLanes.push_back({lane, (SVCPermissions)std::stoll(tok[3])});
+        const int lane = sceneId(net.laneIdx, tok[2], "lane");
+        iv.closedLanes.push_back({lane, (SVCPermissions)sceneInteger<long long>(tok[3])});
         if (std::find(iv.closedLanesAffected.begin(), iv.closedLanesAffected.end(), net.lanes[lane].edge) == iv.closedLanesAffected.end()) {
             iv.closedLanesAffected.push_back(net.lanes[lane].edge);
         }
@@ -81,18 +84,18 @@ void Sim::parseRerouterLine(const std::vector<std::string>& tok) {
         } else if (tok[2] == "terminateRoute") {
             target = RR_TERMINATE_ROUTE;
         } else {
-            target = net.edgeIdx.at(tok[2]);
+            target = sceneId(net.edgeIdx, tok[2], "edge");
         }
-        iv.edgeProbs.push_back({target, std::stod(tok[3])});
-        iv.edgeProbSum += std::stod(tok[3]);
+        iv.edgeProbs.push_back({target, sceneNumber(tok[3])});
+        iv.edgeProbSum += sceneNumber(tok[3]);
         iv.isVia |= tok[0] == "RRVIA";
     } else if (tok[0] == "RRROUTE") {
-        iv.routeProbs.push_back({routeIdx.at(tok[2]), std::stod(tok[3])});
-        iv.routeProbSum += std::stod(tok[3]);
+        iv.routeProbs.push_back({sceneId(routeIdx, tok[2], "route"), sceneNumber(tok[3])});
+        iv.routeProbSum += sceneNumber(tok[3]);
     } else if (tok[0] == "RRPARK") {
         // RandomDistributor::add: a repeated (area, visible) adds to its probability
-        const std::pair<int, bool> item(parkingAreaIdx.at(tok[2]), tok[4] == "1");
-        const double prob = std::stod(tok[3]);
+        const std::pair<int, bool> item(sceneId(parkingAreaIdx, tok[2], "parking area"), tok[4] == "1");
+        const double prob = sceneNumber(tok[3]);
         auto it = std::find(iv.parkAreas.begin(), iv.parkAreas.end(), item);
         if (it == iv.parkAreas.end()) {
             iv.parkAreas.push_back(item);
@@ -106,16 +109,16 @@ void Sim::parseRerouterLine(const std::vector<std::string>& tok) {
         // RROVERTAKE id main,edges siding,edges minSaving defer|- (the signal at the siding end: after the rail init)
         RerouteInterval::OvertakeLocation o;
         for (const std::string& e : split(tok[2])) {
-            o.main.push_back(net.edgeIdx.at(e));
+            o.main.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
         for (const std::string& e : split(tok[3])) {
-            o.siding.push_back(net.edgeIdx.at(e));
+            o.siding.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
-        o.minSaving = std::stod(tok[4]);
+        o.minSaving = sceneNumber(tok[4]);
         o.defer = tok[5] == "-" ? !iv.overtakeLocations.empty() : tok[5] == "1";
         iv.overtakeLocations.push_back(o);
     } else if (tok[0] == "RRSTATION") {
-        iv.stopAlternatives.push_back(busStopIdx.at(tok[2]));
+        iv.stopAlternatives.push_back(sceneId(busStopIdx, tok[2], "stop"));
     } else {
         throw std::runtime_error("unknown rerouter line " + tok[0]);
     }
@@ -134,18 +137,18 @@ void Sim::initSpeedSigns() {
         std::stringstream ss(tok[2]);
         std::string l;
         while (std::getline(ss, l, ',')) {
-            signLanes.push_back(net.laneIdx.at(l));
+            signLanes.push_back(sceneId(net.laneIdx, l, "lane"));
         }
         const double defaultSpeed = net.lanes[signLanes[0]].speed;
         for (size_t i = 3; i < tok.size(); ++i) {
             const size_t colon = tok[i].find(':');
-            const Time t = TIME2STEPS(std::stod(tok[i].substr(0, colon)));
+            const Time t = TIME2STEPS(sceneNumber(tok[i].substr(0, colon)));
             const std::string sp = tok[i].substr(colon + 1);
             for (int lane : signLanes) {
                 EditRequest e;
                 e.kind = EditRequest::LANE_SPEED;
                 e.target = lane;
-                e.value = sp == "-" ? defaultSpeed : std::stod(sp);
+                e.value = sp == "-" ? defaultSpeed : sceneNumber(sp);
                 scheduledEdits.push_back({eventStep(t), e});
             }
         }
@@ -170,7 +173,7 @@ void Sim::initRerouters() {
         }
         for (const std::string& t : r.vTypes) {
             if (typeIdx.count(t) != 0) {
-                r.vTypeIdx.push_back(typeIdx.at(t));
+                r.vTypeIdx.push_back(sceneId(typeIdx, t, "type"));
             }
         }
         if (r.off) {

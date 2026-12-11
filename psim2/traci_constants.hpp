@@ -1,0 +1,81 @@
+// Generated from Eclipse SUMO 1.28.0 tools/traci/constants.py.
+// Copyright (C) 2009-2026 German Aerospace Center (DLR) and others.
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+#pragma once
+
+namespace ps::tc {
+inline constexpr int CMD_CLOSE = 127;
+inline constexpr int CMD_GETVERSION = 0;
+inline constexpr int CMD_GET_EDGE_VARIABLE = 170;
+inline constexpr int CMD_GET_LANE_VARIABLE = 163;
+inline constexpr int CMD_GET_SIM_VARIABLE = 171;
+inline constexpr int CMD_GET_TL_VARIABLE = 162;
+inline constexpr int CMD_GET_VEHICLE_VARIABLE = 164;
+inline constexpr int CMD_SETORDER = 3;
+inline constexpr int CMD_SET_LANE_VARIABLE = 195;
+inline constexpr int CMD_SET_TL_VARIABLE = 194;
+inline constexpr int CMD_SIMSTEP = 2;
+inline constexpr int ID_COUNT = 1;
+inline constexpr double INVALID_DOUBLE_VALUE = -1073741824.0;
+inline constexpr int INVALID_INT_VALUE = -1073741824;
+inline constexpr int LANE_EDGE_ID = 49;
+inline constexpr int LAST_STEP_LENGTH = 21;
+inline constexpr int LAST_STEP_MEAN_SPEED = 17;
+inline constexpr int LAST_STEP_OCCUPANCY = 19;
+inline constexpr int LAST_STEP_VEHICLE_HALTING_NUMBER = 20;
+inline constexpr int LAST_STEP_VEHICLE_ID_LIST = 18;
+inline constexpr int LAST_STEP_VEHICLE_NUMBER = 16;
+inline constexpr int POSITION_2D = 1;
+inline constexpr int RTYPE_ERR = 255;
+inline constexpr int RTYPE_OK = 0;
+inline constexpr int TL_COMPLETE_DEFINITION_RYG = 43;
+inline constexpr int TL_COMPLETE_PROGRAM_RYG = 44;
+inline constexpr int TL_CONTROLLED_LANES = 38;
+inline constexpr int TL_CONTROLLED_LINKS = 39;
+inline constexpr int TL_CURRENT_PHASE = 40;
+inline constexpr int TL_CURRENT_PROGRAM = 41;
+inline constexpr int TL_NEXT_SWITCH = 45;
+inline constexpr int TL_PHASE_DURATION = 36;
+inline constexpr int TL_PHASE_INDEX = 34;
+inline constexpr int TL_PROGRAM = 35;
+inline constexpr int TL_RED_YELLOW_GREEN_STATE = 32;
+inline constexpr int TRACI_ID_LIST = 0;
+inline constexpr int TRACI_VERSION = 22;
+inline constexpr int TRAFFICLIGHT_TYPE_ACTUATED = 3;
+inline constexpr int TRAFFICLIGHT_TYPE_STATIC = 0;
+inline constexpr int TYPE_COMPOUND = 15;
+inline constexpr int TYPE_DOUBLE = 11;
+inline constexpr int TYPE_INTEGER = 9;
+inline constexpr int TYPE_POLYGON = 6;
+inline constexpr int TYPE_STRING = 12;
+inline constexpr int TYPE_STRINGLIST = 14;
+inline constexpr int VAR_ACCUMULATED_WAITING_TIME = 135;
+inline constexpr int VAR_ALLOWED_SPEED = 183;
+inline constexpr int VAR_ANGLE = 67;
+inline constexpr int VAR_ARRIVED_VEHICLES_IDS = 122;
+inline constexpr int VAR_ARRIVED_VEHICLES_NUMBER = 121;
+inline constexpr int VAR_DELTA_T = 123;
+inline constexpr int VAR_DEPARTED_VEHICLES_IDS = 116;
+inline constexpr int VAR_DEPARTED_VEHICLES_NUMBER = 115;
+inline constexpr int VAR_LANEPOSITION = 86;
+inline constexpr int VAR_LANE_ID = 81;
+inline constexpr int VAR_LANE_INDEX = 82;
+inline constexpr int VAR_LENGTH = 68;
+inline constexpr int VAR_LOADED_VEHICLES_IDS = 114;
+inline constexpr int VAR_LOADED_VEHICLES_NUMBER = 113;
+inline constexpr int VAR_MAXSPEED = 65;
+inline constexpr int VAR_MINGAP = 76;
+inline constexpr int VAR_MIN_EXPECTED_VEHICLES = 125;
+inline constexpr int VAR_PENDING_VEHICLES = 148;
+inline constexpr int VAR_POSITION = 66;
+inline constexpr int VAR_ROAD_ID = 80;
+inline constexpr int VAR_SHAPE = 78;
+inline constexpr int VAR_SPEED = 64;
+inline constexpr int VAR_TELEPORT_ENDING_VEHICLES_NUMBER = 119;
+inline constexpr int VAR_TELEPORT_STARTING_VEHICLES_NUMBER = 117;
+inline constexpr int VAR_TIME = 102;
+inline constexpr int VAR_TIMELOSS = 140;
+inline constexpr int VAR_TIME_STEP = 112;
+inline constexpr int VAR_TYPE = 79;
+inline constexpr int VAR_WAITING_TIME = 122;
+}  // namespace ps::tc
