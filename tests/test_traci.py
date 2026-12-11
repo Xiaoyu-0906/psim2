@@ -1,0 +1,114 @@
+"""Checks requiring local SUMO 1.28, the official client and the built psim2 engine."""
+import copy
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from tracicheck import HOME, session, traci, tc
+
+EXAMPLE = ROOT / "examples/signal"
+LAUNCHER = ROOT / "tools/psim2-sumo"
+
+
+class ControlTest(unittest.TestCase):
+    def trace(self, binary):
+        records = []
+        with session(binary, ["-c", EXAMPLE / "scene.sumocfg", "--end", "3", "--waiting-time-memory", "5",
+                              "--no-warnings", "--no-step-log"]) as c:
+            self.assertEqual(c.getVersion()[0], 22)
+            if binary == LAUNCHER:
+                self.assertTrue(c.getVersion()[1].startswith("psim2"))
+            for domain, getter in [(c.lane,"getLength"), (c.vehicle,"getSpeed"), (c.edge,"getLastStepVehicleNumber"),
+                                   (c.trafficlight,"getPhase")]:
+                with self.assertRaises(traci.TraCIException) as err:
+                    getattr(domain, getter)("missing")
+                records.append(str(err.exception))
+            light = c.trafficlight.getIDList()[0]
+            state = "r" * len(c.trafficlight.getRedYellowGreenState(light))
+            c.trafficlight.setRedYellowGreenState(light, state)
+            self.assertEqual(c.trafficlight.getRedYellowGreenState(light), state)
+            lane = "A1B1_0"
+            c.lane.subscribe(lane, [tc.VAR_MAXSPEED], begin=4, end=8)
+            c.lane.subscribe(lane, [tc.VAR_LENGTH], begin=5, end=9)
+            for t in [1, 4, 5, 6]:
+                c.simulationStep(t)
+                records.append(c.lane.getSubscriptionResults(lane))
+            c.lane.unsubscribe(lane)
+            with self.assertRaisesRegex(traci.TraCIException, "Subscription has ended"):
+                c.lane.subscribe(lane, [tc.VAR_LENGTH], begin=0, end=2)
+            with self.assertRaises(traci.TraCIException) as err:
+                c.lane.unsubscribe(lane)
+            records.append(str(err.exception))
+            for t in [13, 17, 25, 28]:
+                c.simulationStep(t)
+                records.append([c.vehicle.getAccumulatedWaitingTime("east.0"), c.vehicle.getWaitingTime("east.0")])
+            self.assertEqual(records[-1][0], 5)
+            self.assertGreater(records[-1][1], 5)
+            c.simulationStep(27)
+            self.assertEqual(c.simulation.getTime(), 28)
+            self.assertEqual(c.simulation.getDepartedNumber(), 0)
+            c.trafficlight.setProgram(light, "0")
+            c.simulationStep(130)
+            self.assertEqual(c.simulation.getMinExpectedNumber(), 0)
+            c.simulationStep()
+            self.assertEqual(c.simulation.getTime(), 131)
+            if binary == LAUNCHER:
+                with self.assertRaisesRegex(traci.TraCIException, "not implemented"):
+                    c.vehicle.getCO2Emission("east.0") if c.vehicle.getIDCount() else c.route.getIDList()
+                self.assertEqual(c.simulation.getTime(), 131)
+        return records
+
+    def test_reference(self):
+        self.assertEqual(self.trace(HOME / "bin/sumo"), self.trace(LAUNCHER))
+
+    def test_imported_programs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = ET.parse(EXAMPLE / "road.net.xml")
+            base = tree.find("tlLogic")
+            second = copy.deepcopy(base)
+            second.set("programID", "alternate")
+            second.set("offset", "3")
+            second.find("phase").set("name", "Green phase 绿")
+            index = list(tree.getroot()).index(base)
+            tree.getroot().insert(index + 1, second)
+            net = Path(tmp)/"road.net.xml"
+            tree.write(net, encoding="utf-8")
+            results = []
+            for binary in (HOME/"bin/sumo", LAUNCHER):
+                with session(binary, ["-n", net, "--no-warnings", "--no-step-log"]) as c:
+                    light = base.get("id")
+                    names = [(p.programID, p.phases[0].name) for p in c.trafficlight.getAllProgramLogics(light)]
+                    trace = [names, c.trafficlight.getProgram(light)]
+                    for program in ("0", "alternate", "0"):
+                        c.simulationStep(c.simulation.getTime() + 17)
+                        c.trafficlight.setProgram(light, program)
+                        trace.append([c.trafficlight.getPhase(light), c.trafficlight.getNextSwitch(light)])
+                    results.append(trace)
+            self.assertEqual(results[0], results[1])
+
+    def test_port_in_use(self):
+        native = [ROOT / "psim2/psim2", ROOT / "examples/grid3x3/scene.psim2", "--sumo-mode"]
+        launcher = [LAUNCHER, "-n", EXAMPLE / "road.net.xml"]
+        for addr, listening in (("127.0.0.1", True), ("", False)):
+            with socket.socket() as owner:
+                owner.bind((addr, 0))
+                if listening:
+                    owner.listen()
+                port = str(owner.getsockname()[1])
+                for cmd in (launcher, native):
+                    with self.subTest(address=addr, binary=cmd[0]):
+                        r = subprocess.run([*cmd, "--remote-port", port], capture_output=True,
+                                           text=True, timeout=3)
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertIn("Error:", r.stderr)
+                        self.assertIn(port, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
