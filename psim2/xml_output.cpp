@@ -191,7 +191,9 @@ void Sim::writeXmlSummary() {
         halting += kin[v].speed < HALTING_SPEED;
         if (isStopped(v)) { ++stopped; continue; }
         ++moving;
-        const auto& edge = net.edges[net.lanes[kin[v].lane].edge];
+        // MSVehicleControl::getVehicleMeanSpeeds uses MSBaseVehicle::getEdge
+        // (the route edge) even while the vehicle occupies an internal lane.
+        const auto& edge = net.edges[curEdge(v)];
         const double limit = net.lanes[edge.lanes.front()].speed;
         speeds += kin[v].speed;
         if (limit > 0) relativeSpeeds += kin[v].speed / limit;
