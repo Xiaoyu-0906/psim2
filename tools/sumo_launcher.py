@@ -187,24 +187,37 @@ def save_configuration(values, table, sources):
             os.replace(staged, target)
 
 
-def check_additional_outputs(files, allow, quiet):
+# SUMO additional elements that the converter skips. Each output element writes the file named by
+# its "file" attribute ("dest" for timedEvent). Each input element changes traffic or loads input.
+UNWRITTEN_OUTPUTS = {"e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector", "e3Detector",
+                     "entryExitDetector", "instantInductionLoop", "edgeData", "laneData", "routeProbe",
+                     "vTypeProbe", "timedEvent"}
+IGNORED_INPUTS = {"calibrator", "WAUT", "wautJunction", "vaporizer", "include"}
+
+
+def check_additional_files(files, allow, quiet):
     if not files or (allow and quiet):
         return
-    tags = {"e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector", "edgeData", "laneData"}
     for path in files.split(","):
-        counts = Counter()
+        outputs, inputs = Counter(), Counter()
         with psim2scen.open_xml(path) as src:
             events = ET.iterparse(src, events=("start", "end"))
             _, root = next(events)
             for event, element in events:
                 if event == "end":
-                    if element.tag in tags and element.get("file"):
-                        counts[element.tag] += 1
+                    target = element.get("dest" if element.tag == "timedEvent" else "file")
+                    # SUMO discards output written to NUL.
+                    if element.tag in UNWRITTEN_OUTPUTS and target not in (None, "", "NUL", "nul", "/dev/null"):
+                        outputs[element.tag] += 1
+                    elif element.tag in IGNORED_INPUTS:
+                        inputs[element.tag] += 1
                     element.clear()
                     root.clear()
-        if counts:
-            detail = ", ".join(f"{tag} ({n})" for tag, n in sorted(counts.items()))
-            message = f"{path}: requested additional outputs are not implemented: {detail}."
+        problems = [f"{problem}: " + ", ".join(f"{tag} ({n})" for tag, n in sorted(counts.items()))
+                    for counts, problem in ((outputs, "requested additional outputs are not implemented"),
+                                            (inputs, "additional elements are not implemented")) if counts]
+        if problems:
+            message = f"{path}: {'; '.join(problems)}."
             if not allow:
                 raise ValueError(message)
             print(f"Warning: {message}", file=sys.stderr)
@@ -305,8 +318,8 @@ def prepare(argv, resources=None):
                 engine.extend(args)
     if "net-file" not in v:
         raise ValueError("No network file specified with -n or -c.")
-    check_additional_outputs(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
-                             v.get("no-warnings") == "true")
+    check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
+                           v.get("no-warnings") == "true")
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])

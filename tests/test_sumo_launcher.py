@@ -22,7 +22,9 @@ class Launcher(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # The launcher sees the physical working directory, as sumo does. Resolve a symlinked
+        # temporary directory (macOS /var) so expected relative paths do not depend on TMPDIR.
+        self.root = Path(self.tmp.name).resolve()
         self.input = self.root / "config"
         self.input.mkdir()
         self.net = self.input / "road.net.xml"
@@ -119,11 +121,21 @@ class Launcher(unittest.TestCase):
         with gzip.open(add, "wt") as f:
             f.write('<additional><edgeData id="d" file="weights.xml"/><inductionLoop id="a" lane="ab_0" '
                     'pos="10" file="loops.xml"/><inductionLoop id="b" lane="ab_0" pos="20" file="loops.xml"/>'
+                    '<e3Detector id="e" file="e3.xml"><detEntry lane="ab_0" pos="5"/><detExit lane="ab_0" '
+                    'pos="90"/></e3Detector><timedEvent type="SaveTLSStates" source="t" dest="tls.xml"/>'
+                    '<instantInductionLoop id="n" lane="ab_0" pos="30" file="NUL"/><WAUT refTime="0" id="w" '
+                    'startProg="0"><wautSwitch time="10" to="off"/></WAUT><vaporizer id="ab" from="0" end="5"/>'
                     '</additional>')
         args = ["-n", self.net, "-a", add, "-e1"]
         strict = self.launch(*args, "--no-warnings")
         self.assertEqual(strict.returncode, 1)
-        self.assertIn("edgeData (1), inductionLoop (2)", strict.stderr)
+        self.assertIn("requested additional outputs are not implemented: e3Detector (1), edgeData (1), "
+                      "inductionLoop (2), timedEvent (1); additional elements are not implemented: "
+                      "WAUT (1), vaporizer (1).", strict.stderr)
+        discarded = self.input / "discarded.add.xml"
+        discarded.write_text('<additional><inductionLoop id="q" lane="ab_0" pos="40" file="NUL"/></additional>')
+        r = self.launch("-n", self.net, "-a", discarded, "-e1")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
         allow = self.launch(*args, "--psim2.allow-unsupported")
         self.assertEqual(allow.returncode, 0, allow.stderr)
         self.assertEqual(allow.stderr.count("Warning:"), 1)
