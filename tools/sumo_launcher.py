@@ -50,7 +50,7 @@ def put(values, opt, value, base):
             if not math.isfinite(number):
                 raise ValueError("expected a finite number")
             value = str(number)
-        elif opt.kind == "FILE" and value and opt.mode not in ("ignore", "unsupported"):
+        elif opt.kind == "FILE" and value and opt.mode not in ("quiet", "ignore", "unsupported"):
             if opt.name in ("tripinfo-output", "fcd-output", "summary-output") and value in ("stdout", "stderr"):
                 values[opt.name] = value
                 return
@@ -185,6 +185,9 @@ def prepare(argv, resources=None):
     for name, value in sorted(v.items()):
         opt = table[name]
         target = "--" + (opt.target or name)
+        if opt.mode == "quiet":
+            # GUI-only and console-quieting options: sumo accepts them silently and psim2 already complies.
+            continue
         if opt.mode in ("ignore", "unsupported"):
             if opt.mode == "unsupported" and v.get("psim2.allow-unsupported") != "true":
                 raise ValueError(f"SUMO option --{name} is not implemented by psim2.")

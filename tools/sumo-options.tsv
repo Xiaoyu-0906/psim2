@@ -1,5 +1,7 @@
 # SUMO 1.28.0 option registry, derived from sumo --save-template (EPL-2.0).
 # name, type, aliases, handling, optional target (tab separated)
+# handling: launcher, convert, engine, engine-value, both, quiet (accepted silently, as sumo does for
+# GUI-only and console-quieting options), ignore (accepted with a warning), unsupported (error)
 configuration-file	FILE	c configuration	launcher
 save-configuration	FILE	C save-config	unsupported
 save-configuration.relative	BOOL	save-config.relative	unsupported
@@ -271,16 +273,16 @@ xml-validation	STR	X	unsupported
 xml-validation.net	STR		unsupported
 xml-validation.routes	STR		unsupported
 no-warnings	BOOL	W suppress-warnings	launcher
-aggregate-warnings	INT		ignore
+aggregate-warnings	INT		quiet
 log	FILE	l log-file	ignore
 message-log	FILE		ignore
 error-log	FILE		ignore
-log.timestamps	BOOL		ignore
+log.timestamps	BOOL		quiet
 log.processid	BOOL		unsupported
-language	STR		ignore
-duration-log.disable	BOOL	no-duration-log	ignore
+language	STR		quiet
+duration-log.disable	BOOL	no-duration-log	quiet
 duration-log.statistics	BOOL	t	ignore
-no-step-log	BOOL		ignore
+no-step-log	BOOL		quiet
 step-log.period	INT		unsupported
 emissions.volumetric-fuel	BOOL		unsupported
 phemlight-path	FILE		unsupported
@@ -463,22 +465,22 @@ meso-interpolate-pos	BOOL		unsupported
 random	BOOL	abs-rand	launcher
 seed	INT	srand	launcher
 thread-rngs	INT		unsupported
-gui-settings-file	FILE	g	ignore
-quit-on-end	BOOL	Q	ignore
-game	BOOL	G	ignore
-game.mode	STR		ignore
-start	BOOL	S	ignore
-delay	FLOAT	d	ignore
-breakpoints	STR[]	B	ignore
-edgedata-files	FILE	data-files m	ignore
-alternative-net-file	FILE	N	ignore
-selection-file	FILE		ignore
-demo	BOOL	D	ignore
-disable-textures	BOOL	T	ignore
-registry-viewport	BOOL		ignore
-window-size	STR[]		ignore
-window-pos	STR[]		ignore
-tracker-interval	TIME		ignore
-gui-testing	BOOL		ignore
-gui-testing-debug	BOOL		ignore
-gui-testing.setting-output	FILE		ignore
+gui-settings-file	FILE	g	quiet
+quit-on-end	BOOL	Q	quiet
+game	BOOL	G	quiet
+game.mode	STR		quiet
+start	BOOL	S	quiet
+delay	FLOAT	d	quiet
+breakpoints	STR[]	B	quiet
+edgedata-files	FILE	data-files m	quiet
+alternative-net-file	FILE	N	quiet
+selection-file	FILE		quiet
+demo	BOOL	D	quiet
+disable-textures	BOOL	T	quiet
+registry-viewport	BOOL		quiet
+window-size	STR[]		quiet
+window-pos	STR[]		quiet
+tracker-interval	TIME		quiet
+gui-testing	BOOL		quiet
+gui-testing-debug	BOOL		quiet
+gui-testing.setting-output	FILE		quiet

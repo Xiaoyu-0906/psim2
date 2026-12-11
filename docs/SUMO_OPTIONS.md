@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Unsupported options fail unless explicitly allowed with `--psim2.allow-unsupported`. Ignored options warn unless `--no-warnings` is set.
+An unknown name fails. Unsupported options fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
@@ -275,16 +275,16 @@ An unknown name fails. Unsupported options fail unless explicitly allowed with `
 | `--xml-validation.net` |  | STR | Unsupported |
 | `--xml-validation.routes` |  | STR | Unsupported |
 | `--no-warnings` | W suppress-warnings | BOOL | Launcher |
-| `--aggregate-warnings` |  | INT | Accepted with warning |
+| `--aggregate-warnings` |  | INT | Accepted, no effect |
 | `--log` | l log-file | FILE | Accepted with warning |
 | `--message-log` |  | FILE | Accepted with warning |
 | `--error-log` |  | FILE | Accepted with warning |
-| `--log.timestamps` |  | BOOL | Accepted with warning |
+| `--log.timestamps` |  | BOOL | Accepted, no effect |
 | `--log.processid` |  | BOOL | Unsupported |
-| `--language` |  | STR | Accepted with warning |
-| `--duration-log.disable` | no-duration-log | BOOL | Accepted with warning |
+| `--language` |  | STR | Accepted, no effect |
+| `--duration-log.disable` | no-duration-log | BOOL | Accepted, no effect |
 | `--duration-log.statistics` | t | BOOL | Accepted with warning |
-| `--no-step-log` |  | BOOL | Accepted with warning |
+| `--no-step-log` |  | BOOL | Accepted, no effect |
 | `--step-log.period` |  | INT | Unsupported |
 | `--emissions.volumetric-fuel` |  | BOOL | Unsupported |
 | `--phemlight-path` |  | FILE | Unsupported |
@@ -467,24 +467,24 @@ An unknown name fails. Unsupported options fail unless explicitly allowed with `
 | `--random` | abs-rand | BOOL | Launcher |
 | `--seed` | srand | INT | Launcher |
 | `--thread-rngs` |  | INT | Unsupported |
-| `--gui-settings-file` | g | FILE | Accepted with warning |
-| `--quit-on-end` | Q | BOOL | Accepted with warning |
-| `--game` | G | BOOL | Accepted with warning |
-| `--game.mode` |  | STR | Accepted with warning |
-| `--start` | S | BOOL | Accepted with warning |
-| `--delay` | d | FLOAT | Accepted with warning |
-| `--breakpoints` | B | STR[] | Accepted with warning |
-| `--edgedata-files` | data-files m | FILE | Accepted with warning |
-| `--alternative-net-file` | N | FILE | Accepted with warning |
-| `--selection-file` |  | FILE | Accepted with warning |
-| `--demo` | D | BOOL | Accepted with warning |
-| `--disable-textures` | T | BOOL | Accepted with warning |
-| `--registry-viewport` |  | BOOL | Accepted with warning |
-| `--window-size` |  | STR[] | Accepted with warning |
-| `--window-pos` |  | STR[] | Accepted with warning |
-| `--tracker-interval` |  | TIME | Accepted with warning |
-| `--gui-testing` |  | BOOL | Accepted with warning |
-| `--gui-testing-debug` |  | BOOL | Accepted with warning |
-| `--gui-testing.setting-output` |  | FILE | Accepted with warning |
+| `--gui-settings-file` | g | FILE | Accepted, no effect |
+| `--quit-on-end` | Q | BOOL | Accepted, no effect |
+| `--game` | G | BOOL | Accepted, no effect |
+| `--game.mode` |  | STR | Accepted, no effect |
+| `--start` | S | BOOL | Accepted, no effect |
+| `--delay` | d | FLOAT | Accepted, no effect |
+| `--breakpoints` | B | STR[] | Accepted, no effect |
+| `--edgedata-files` | data-files m | FILE | Accepted, no effect |
+| `--alternative-net-file` | N | FILE | Accepted, no effect |
+| `--selection-file` |  | FILE | Accepted, no effect |
+| `--demo` | D | BOOL | Accepted, no effect |
+| `--disable-textures` | T | BOOL | Accepted, no effect |
+| `--registry-viewport` |  | BOOL | Accepted, no effect |
+| `--window-size` |  | STR[] | Accepted, no effect |
+| `--window-pos` |  | STR[] | Accepted, no effect |
+| `--tracker-interval` |  | TIME | Accepted, no effect |
+| `--gui-testing` |  | BOOL | Accepted, no effect |
+| `--gui-testing-debug` |  | BOOL | Accepted, no effect |
+| `--gui-testing.setting-output` |  | FILE | Accepted, no effect |
 | `--psim2.allow-unsupported` |  | BOOL | Launcher |
 | `--psim2.sumo-order` |  | BOOL | Engine |

@@ -66,12 +66,15 @@ class Launcher(unittest.TestCase):
         for args,code,word in [
             (["--made-up"], 1, "No option"), (["--mesosim"], 1, "not implemented"),
             (["--mesosim", "--psim2.allow-unsupported"], 0, "Warning:"),
-            (["--start", "--no-warnings", "off"], 0, "Warning:"),
+            (["--verbose", "--no-warnings", "off"], 0, "Warning:"),
             (["--no-step-log=invalid"], 1, "invalid"), (["-b0", "--begin=2"], 1, "already set"),
         ]:
             r = self.launch("-n", self.net, *args)
             self.assertEqual(r.returncode, code, r.stderr)
             self.assertIn(word, r.stderr)
+        # sumo accepts GUI-only and console-quieting options without a message. psim2 already complies.
+        r = self.launch("-n", self.net, "--start", "--window-size", "800,600", "--no-step-log", "--duration-log.disable")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_shared_cache(self):
         # Stage the real launcher. A test-only engine entry limits simulations to two while

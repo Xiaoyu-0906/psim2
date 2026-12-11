@@ -9,11 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 def options_document():
     rows = ["# SUMO 1.28.0 command-line options", "",
             "An unknown name fails. Unsupported options fail unless explicitly allowed with "
-            "`--psim2.allow-unsupported`. Ignored options warn unless `--no-warnings` is set.", "",
+            "`--psim2.allow-unsupported`. GUI-only options and options that only quiet or format the console "
+            "log are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does "
+            "not write are accepted with a warning unless `--no-warnings` is set.", "",
             "| Option | Aliases | Type | Handling |", "|---|---|---|---|"]
     for o in dict.fromkeys(registry().values()):
         status = {"convert": "Converter", "engine": "Engine", "engine-value": "Engine", "both": "Engine and converter",
-                  "launcher": "Launcher", "unsupported": "Unsupported", "ignore": "Accepted with warning"}[o.mode]
+                  "launcher": "Launcher", "unsupported": "Unsupported", "quiet": "Accepted, no effect",
+                  "ignore": "Accepted with warning"}[o.mode]
         rows.append(f"| `--{o.name}` | {o.aliases} | {o.kind} | {status} |")
     return "\n".join(rows) + "\n"
 
