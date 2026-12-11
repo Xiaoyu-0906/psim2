@@ -176,7 +176,7 @@ railsignal.moving-block.max-dist	FLOAT		engine	200	processing
 railsignal.max-block-length	FLOAT		engine	20000	processing
 railsignal.default-classes	STR[]		engine	rail,rail_fast,rail_electric,rail_urban,subway	processing
 slope-centered	BOOL		unsupported	false	processing
-time-to-impatience	TIME		unsupported	180	processing
+time-to-impatience	TIME		engine	180	processing
 default.departspeed	STR		convert	avg	processing	default-departspeed
 default.departlane	STR		convert	best_prob	processing	default-departlane
 default.action-step-length	FLOAT		engine	0	processing

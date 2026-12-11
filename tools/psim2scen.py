@@ -200,7 +200,8 @@ def type_line(t, sigma_override, speeddev_override):
                       ("jmTimegapMinor", "jmTimegapMinor"), ("jmAllwayStopWait", "jmAllwayStopWait"),
                       ("jmStopSignWait", "jmStopSignWait")):
         if t.get(attr) is not None:
-            params[key] = float(t[attr])
+            # SUMOVehicleParserHelper: impatience "off" is the lowest double, so it never becomes positive
+            params[key] = -sys.float_info.max if attr == "impatience" and t[attr] == "off" else float(t[attr])
     # SUMOVTypeParameter::initRailVisualizationParameters: the locomotive length (minimum length after a split)
     shape = t.get("guiShape") or {"rail": "rail", "rail_electric": "rail", "rail_fast": "rail", "rail_urban": "rail/railcar",
                                   "tram": "rail/railcar", "subway": "rail/railcar", "trailer": "truck/trailer",

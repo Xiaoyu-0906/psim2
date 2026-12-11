@@ -179,7 +179,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--railsignal.max-block-length` |  | FLOAT | Engine |
 | `--railsignal.default-classes` |  | STR[] | Engine |
 | `--slope-centered` |  | BOOL | Unsupported |
-| `--time-to-impatience` |  | TIME | Unsupported |
+| `--time-to-impatience` |  | TIME | Engine |
 | `--default.departspeed` |  | STR | Converter |
 | `--default.departlane` |  | STR | Converter |
 | `--default.action-step-length` |  | FLOAT | Engine |

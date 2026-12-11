@@ -1,6 +1,7 @@
 """Read exported attributes with the official tools, including gzip and early TraCI close."""
 from pathlib import Path
 import gzip
+import shutil
 import sys
 import tempfile
 import unittest
@@ -56,6 +57,31 @@ class XmlTest(unittest.TestCase):
             self.assertEqual(set(trips), {"through", "turn"})
             self.assertGreater(float(trips["turn"].get("waitingTime")), 0)
             self.assertGreater(float(trips["turn"].get("arrival")), float(trips["through"].get("arrival")))
+
+    def test_impatience(self):
+        # A left turn from the minor road needs a gap in two opposing flows. In SUMO its first
+        # vehicle arrives at 159 s by default. The global option and the type attribute change that.
+        cases = [('<time-to-impatience value="30"/>', "", "47.00"), ("", ' impatience="0.5"', "68.00"),
+                 ("", ' impatience="off"', "217.00")]
+        for option, attribute, arrival in cases:
+            with self.subTest(option=option, attribute=attribute), tempfile.TemporaryDirectory() as d:
+                folder = Path(d)
+                shutil.copy(EXAMPLE / "road.net.xml", folder)
+                (folder / "demand.rou.xml").write_text(
+                    f'<routes><vType id="car" sigma="0" speedFactor="1" speedDev="0"{attribute}/>'
+                    '<route id="south" edges="A2A1 A1A0"/><route id="north" edges="A0A1 A1A2"/>'
+                    '<route id="minor" edges="B1A1 A1A0"/>'
+                    '<flow id="s" type="car" route="south" begin="0" end="200" period="3.5" departSpeed="max"/>'
+                    '<flow id="n" type="car" route="north" begin="1" end="200" period="3.5" departSpeed="max"/>'
+                    '<flow id="m" type="car" route="minor" begin="5" end="60" period="10"/></routes>')
+                cfg = folder / "scene.sumocfg"
+                cfg.write_text('<configuration><input><net-file value="road.net.xml"/>'
+                               f'<route-files value="demand.rou.xml"/></input><processing>{option}</processing>'
+                               '</configuration>')
+                self.verify(folder / "results", cfg, 250, compressed=True)
+                with gzip.open(folder / "results/four/tripinfo.xml.gz") as f:
+                    trips = {v.get("id"): v for v in ET.parse(f).getroot()}
+                self.assertEqual(trips["m.0"].get("arrival"), arrival)
 
     def test_mixed_and_elevated(self):
         with tempfile.TemporaryDirectory() as d:

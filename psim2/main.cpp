@@ -30,7 +30,7 @@ static ps::SVCPermissions parseClasses(const std::string& s) {
 int main(int argc, char** argv) {
     auto printUsage = [](FILE* out) {
         std::fprintf(out, "usage: psim2 <scenario> [--seed N] [--threads N] [--begin S] [--end S] [--out PREFIX]\n"
-                          "  [--time-to-teleport S] [--ignore-junction-blocker S] [--fcd] [--stop-output] [--no-lc-output] [--gzip]\n"
+                          "  [--time-to-teleport S] [--ignore-junction-blocker S] [--time-to-impatience S] [--fcd] [--stop-output] [--no-lc-output] [--gzip]\n"
                           "  [--deterministic-speedfactor] [--trace VEH] [--sumo-order (forces one thread)]\n"
                           "  [--edgedata-period S] [--summary-period S (0 = off)] [--edits FILE] [--lc-levels|--lc-single]\n"
                           "  [--pedestrian.<SUMO option> VALUE] [--device.rerouting.<option> VALUE] [--weights.minor-penalty S]\n"
@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
             else if (a == "--out") o.outPrefix = next();
             else if (a == "--time-to-teleport") o.timeToTeleport = std::stod(next());
             else if (a == "--ignore-junction-blocker") o.ignoreJunctionBlocker = std::stod(next());
+            else if (a == "--time-to-impatience") o.timeToImpatience = std::stod(next());
             else if (a == "--fcd") o.fcd = true;
             else if (a == "--tripinfo-unfinished") o.tripinfoUnfinished = true;
             else if (a == "--with-taz") o.withTaz = true;

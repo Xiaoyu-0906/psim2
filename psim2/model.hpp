@@ -1164,8 +1164,10 @@ public:
     bool willStop(int v) const {
         return !isStopped(v) && !veh[v].stops.empty() && net.lanes[veh[v].stops.front().lane].edge == net.lanes[kin[v].lane].edge;
     }
+    // MSVehicle::getImpatience: the type's impatience plus its growth with the waiting time
     double impatience(int v) const {
-        return opt.timeToImpatience > 0 ? std::max(0., std::min(1., STEPS2TIME(veh[v].waitingTime) / opt.timeToImpatience)) : 0.;
+        const double growth = opt.timeToImpatience > 0 ? STEPS2TIME(veh[v].waitingTime) / opt.timeToImpatience : 0.;
+        return std::max(0., std::min(1., vt(v).impatience + growth));
     }
     Time waitingTimeFor(int v, int link) const { return link == veh[v].haveStoppedFor ? TIME_MAX : veh[v].waitingTime; }
     // SUMOVehicleParserHelper::processActionStepLength: a positive multiple of the step length
