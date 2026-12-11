@@ -58,7 +58,17 @@ export SUMO_BINARY="$HOME/.local/bin/psim2-sumo"
 
 The example runs for 120 seconds. With the included fixed demand, psim2 and SUMO 1.28.0 both produce three completed trips and 121 vehicle records across 120 FCD timesteps. Recreate the network with `python3 examples/signal/generate.py` using SUMO 1.28.0 netgenerate. The native grid example above has a separate demand file and regression baseline.
 
-For existing TraCI scripts, point `SUMO_BINARY` to the installed launcher or the absolute path of `tools/psim2-sumo`. Use an environment containing the SUMO 1.28.0 client, or put its `$SUMO_HOME/tools` directory on `PYTHONPATH`. The script can keep its usual SUMO lookup and startup calls.
+For existing TraCI scripts, keep `SUMO_BINARY` pointing to the installed launcher or the absolute path of `tools/psim2-sumo`. The following commands set up the official client in a fresh Python 3.12 environment from the repository root.
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r tools/requirements.txt
+export SUMO_HOME="$(python -c 'from sumo import SUMO_HOME; print(SUMO_HOME)')"
+export PYTHONPATH="$SUMO_HOME/tools${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+The pinned wheels put `traci` and `sumolib` under `$SUMO_HOME/tools`. The following script uses the usual SUMO lookup and startup calls.
 
 ```python
 import sumolib
