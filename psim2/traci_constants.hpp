@@ -7,6 +7,7 @@ namespace ps::tc {
 inline constexpr int CMD_CLOSE = 127;
 inline constexpr int CMD_GETVERSION = 0;
 inline constexpr int CMD_GET_EDGE_VARIABLE = 170;
+inline constexpr int CMD_GET_INDUCTIONLOOP_VARIABLE = 160;
 inline constexpr int CMD_GET_LANE_VARIABLE = 163;
 inline constexpr int CMD_GET_SIM_VARIABLE = 171;
 inline constexpr int CMD_GET_TL_VARIABLE = 162;
@@ -22,6 +23,7 @@ inline constexpr int LANE_EDGE_ID = 49;
 inline constexpr int LAST_STEP_LENGTH = 21;
 inline constexpr int LAST_STEP_MEAN_SPEED = 17;
 inline constexpr int LAST_STEP_OCCUPANCY = 19;
+inline constexpr int LAST_STEP_TIME_SINCE_DETECTION = 22;
 inline constexpr int LAST_STEP_VEHICLE_HALTING_NUMBER = 20;
 inline constexpr int LAST_STEP_VEHICLE_ID_LIST = 18;
 inline constexpr int LAST_STEP_VEHICLE_NUMBER = 16;

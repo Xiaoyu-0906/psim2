@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <array>
+#include <unordered_map>
 
 namespace ps {
 class Sim;
@@ -34,11 +35,37 @@ struct MeanOutput {
     void row(const std::string&, const MeanValues&, double duration, double len,
              double speedLimit, int numLanes, bool sublane) const;
 };
+// Vehicle E1 loops follow MSInductLoop in Eclipse SUMO 1.28.0 (EPL-2.0).
+struct InductionLoop {
+    struct Passage { int veh; double entry, exit, speed; bool early; };
+    struct Reading {
+        std::vector<std::string> ids;
+        double speed = -1, length = -1, occupancy = 0, since = 0;
+    };
+    FILE* out = nullptr;
+    std::string id;
+    int lane = -1;
+    Time start = 0, period = TIME_MAX;
+    double pos = 0, end = 0, lastLeave = -3600;
+    std::set<std::string> types;
+    std::map<int,double> present;
+    std::vector<Passage> recent;
+    int entered = 0, passed = 0;
+    double occupied = 0, speed = 0, inverse = 0, length = 0;
+    void enter(const Sim&, int v, double at);
+    void leave(const Sim&, int v, double at, bool early);
+    void move(const Sim&, const SensorMove&);
+    void flush(const Sim&, Time until, bool closing);
+    Reading read(const Sim&) const;
+};
 struct Measurements {
     std::map<std::string, XmlOutput> files;
     std::vector<MeanOutput> means;
     std::vector<std::vector<SensorMove>> moves;
-    bool active() const { return !means.empty(); }
+    std::vector<InductionLoop> loops;
+    std::unordered_map<std::string,int> loopIdx;
+    std::vector<std::vector<int>> loopsByLane;
+    bool active() const { return !means.empty() || !loops.empty(); }
     void open(const Sim&);
     void crossing(const Sim&, int veh, int lane, Crossing);
     void collect(const Sim&);

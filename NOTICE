@@ -14,6 +14,8 @@ MSVehicleType, MSDevice_Routing, MSEdge and MSBaseVehicle. The class-specific
 speed cap in model.hpp follows MSLane::getVehicleMaxSpeed. Stop handling in
 stops.cpp and routing.cpp follows MSStop and MSBaseVehicle::getStopEdges.
 Lane ordering in lc.cpp follows MSEdgeControl::changeLanes.
+Vehicle induction loops in induction.cpp and measurements.cpp follow
+MSInductLoop, MSDetectorControl and NLDetectorBuilder (SUMO 1.28.0, EPL-2.0).
 Upstream source and notices:
 https://github.com/eclipse-sumo/sumo/tree/v1_28_0
 

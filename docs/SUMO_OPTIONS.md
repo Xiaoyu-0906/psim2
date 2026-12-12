@@ -487,4 +487,5 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--gui-testing-debug` |  | BOOL | Accepted, no effect |
 | `--gui-testing.setting-output` |  | FILE | Accepted, no effect |
 | `--psim2.allow-unsupported` |  | BOOL | Launcher |
+| `--psim2.lc-color` |  | BOOL | Engine |
 | `--psim2.sumo-order` |  | BOOL | Engine |

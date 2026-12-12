@@ -223,7 +223,7 @@ class Launcher(unittest.TestCase):
         strict = self.launch(*args, "--no-warnings")
         self.assertEqual(strict.returncode, 1)
         self.assertIn("requested additional outputs are not implemented: e3Detector (1), "
-                      "inductionLoop (2), timedEvent (1); additional elements are not implemented: "
+                      "timedEvent (1); additional elements are not implemented: "
                       "WAUT (1), vaporizer (1).", strict.stderr)
         discarded = self.input / "discarded.add.xml"
         discarded.write_text('<additional><inductionLoop id="q" lane="ab_0" pos="40" file="NUL"/></additional>')
@@ -231,9 +231,27 @@ class Launcher(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         allow = self.launch(*args, "--psim2.allow-unsupported")
         self.assertEqual(allow.returncode, 0, allow.stderr)
+        self.assertEqual({row.get("id") for row in ET.parse(self.input / "loops.xml").findall("interval")}, {"a", "b"})
         self.assertEqual(allow.stderr.count("Warning:"), 1)
         quiet = self.launch(*args, "--psim2.allow-unsupported", "--no-warnings")
         self.assertEqual((quiet.returncode, quiet.stderr), (0, ""))
+
+    def test_large_loop_list_and_cache_targets(self):
+        add = self.input / "loops.add.xml"
+        count = 800
+        add.write_text("<additional>" + "".join(
+            f'<e1Detector id="loop{i}" lane="ab_0" pos="20" period="1" file="events.xml"/>'
+            for i in range(count)) + "</additional>")
+        for prefix in ("a-", "b-"):
+            p = self.launch("-n", self.net, "-a", add, "-e", "1", "--output-prefix", prefix)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            output = self.input / (prefix + "events.xml")
+            self.assertEqual(len(ET.parse(output).findall("interval")), count)
+
+    def test_schedule_selection(self):
+        common = ["-n", self.net, "-e1", "--psim2.lc-color"]
+        self.assertEqual(self.launch(*common).returncode, 0)
+        self.assertIn("conflicting lane change schedules", self.launch(*common, "--psim2.sumo-order").stderr)
 
     def test_policy(self):
         for args,code,word in [

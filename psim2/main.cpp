@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -57,6 +58,13 @@ int main(int argc, char** argv) {
             if (a == "--sumo-mode") o.sumoMode = true;
             else if (a == "--tripinfo-output") o.xmlTripPath = next();
             else if (a == "--measurement") o.measurements.push_back(next());
+            else if (a == "--measurement-file") {
+                std::ifstream input(next());
+                if (!input) throw std::runtime_error("cannot open measurement definitions");
+                for (std::string line; std::getline(input, line);) o.measurements.push_back(line);
+                if (!input.eof()) throw std::runtime_error("cannot read measurement definitions");
+            }
+            else if (a == "--lc-color") o.lcColor = true;
             else if (a == "--fcd-output") o.xmlFcdPath = next();
             else if (a == "--summary-output") o.xmlSummaryPath = next();
             else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));
@@ -190,6 +198,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Negative value for device.rerouting.adaptation-interval!");
         }
         if (o.sumoOrder) {
+            if (o.lcColor) throw std::runtime_error("conflicting lane change schedules");
             o.threads = 1;  // validation mode: SUMO's sequential processing order
         }
         if (o.sumoMode) {

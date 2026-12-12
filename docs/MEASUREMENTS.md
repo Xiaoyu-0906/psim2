@@ -56,3 +56,22 @@ a congested network.
 
 Run `python3 tests/test_measurements.py` from the project root for interval
 comparisons against SUMO and thread reproducibility checks.
+
+## Vehicle induction loops
+
+Save this additional file and pass its path with `-a` alongside the signal example.
+
+```xml
+<additional>
+    <inductionLoop id="east" lane="A1B1_0" pos="-5" period="30" file="loops.xml.gz"/>
+</additional>
+```
+
+The launcher accepts `e1Detector`, `freq`, vehicle type lists, negative offsets,
+`length` and `friendlyPos`. A missing period writes the full run on close.
+Use `NUL` for a live sensor with no output file. Relative filenames use the
+additional file's directory. Overlapping vehicles remain present across
+intervals. Only completed passes contribute to flow, speed and mean length.
+The live ID count can therefore be positive when last-step speed is −1.
+The [TraCI table](TRACI.md) lists supported queries. Person detection,
+next-edge filters, E2, E3 and instant loop output are outside this implementation.

@@ -431,7 +431,7 @@ void Sim::changeLanes() {
         }
     }
     sched.clear();
-    if (opt.sumoOrder || (opt.sumoMode && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor)) {
+    if (opt.sumoOrder || (opt.sumoMode && !opt.lcColor && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor)) {
         // SUMO 1.28 MSEdgeControl::changeLanes visits newly activated lanes
         // first. Preserve this order among neighbouring edges, even in
         // parallel: a lane changer may move a leader's rear on another edge.

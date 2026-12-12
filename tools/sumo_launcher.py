@@ -39,6 +39,7 @@ def registry():
         if line and not line.startswith("#"):
             options.append(Option(*line.split("\t")))
     options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", "false", "psim2"),
+                Option("psim2.lc-color", "BOOL", "", "engine", "false", "psim2", "lc-color"),
                 Option("psim2.sumo-order", "BOOL", "", "engine", "false", "psim2", "sumo-order")]
     return {alias: opt for opt in options for alias in [opt.name] + opt.aliases.split()}
 
@@ -189,7 +190,8 @@ def save_configuration(values, table, sources):
 
 # SUMO additional elements that the converter skips. Each output element writes the file named by
 # its "file" attribute ("dest" for timedEvent). Each input element changes traffic or loads input.
-UNWRITTEN_OUTPUTS = {"e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector", "e3Detector",
+LOOP_TAGS = {"e1Detector", "inductionLoop"}
+UNWRITTEN_OUTPUTS = {"e2Detector", "laneAreaDetector", "e3Detector",
                      "entryExitDetector", "instantInductionLoop", "routeProbe",
                      "vTypeProbe", "timedEvent"}
 IGNORED_INPUTS = {"calibrator", "WAUT", "wautJunction", "vaporizer", "include"}
@@ -206,17 +208,27 @@ def measurement(tag, attributes, path, prefix):
     fields = dict(attributes)
     if not fields.get("id") or not fields.get("file"):
         raise ValueError(f"{tag} needs id and file")
-    unknown = set(fields) - MEAN_KEYS
+    loop = tag in LOOP_TAGS
+    unknown = set(fields) - (set("id lane pos period freq file vTypes friendlyPos length name".split()) if loop else MEAN_KEYS)
     if unknown or fields.get("type", "") not in ("", "traffic", "performance"):
         raise ValueError(f"unsupported {tag} type or attributes: {fields.get('type', '')} {' '.join(sorted(unknown))}")
     extra = set(fields.get("writeAttributes", "").split()) - MEAN_ATTRIBUTES
     if extra:
         raise ValueError(f"unsupported {tag} writeAttributes: {' '.join(sorted(extra))}")
+    if loop:
+        tag = "inductionLoop"
+        if not fields.get("lane") or not fields.get("pos"):
+            raise ValueError(f"{tag} needs lane and pos")
+        fields["pos"] = scalar("FLOAT", fields["pos"])
+        fields["friendlyPos"] = scalar("BOOL", fields.get("friendlyPos", "false"))
+        fields.pop("name", None)
+        if fields["file"] in ("nul", "/dev/null"):
+            fields["file"] = "NUL"
     if "freq" in fields:
         if "period" in fields:
             raise ValueError(f"{tag} cannot specify both period and freq")
         fields["period"] = fields.pop("freq")
-    for key in fields.keys() & {"period", "begin", "end", "minSamples", "maxTraveltime", "speedThreshold"}:
+    for key in fields.keys() & {"period", "begin", "end", "minSamples", "maxTraveltime", "speedThreshold", "length"}:
         fields[key] = scalar("TIME" if key in ("period", "begin", "end") else "FLOAT", fields[key])
         if (key != "end" and float(fields[key]) < 0) or (key == "period" and float(fields[key]) < .001):
             raise ValueError(f"invalid {tag} {key}")
@@ -245,7 +257,8 @@ def check_additional_files(files, allow, quiet, prefix=""):
             for event, element in events:
                 if event == "end":
                     target = element.get("dest" if element.tag == "timedEvent" else "file")
-                    if element.tag in ("edgeData", "laneData") and target not in ("NUL", "nul", "/dev/null"):
+                    if element.tag in LOOP_TAGS or (element.tag in ("edgeData", "laneData") and
+                                                    target not in ("NUL", "nul", "/dev/null")):
                         try:
                             definitions.append(measurement(element.tag, element.attrib, path, prefix))
                         except ValueError as err:
@@ -283,6 +296,41 @@ def digest(files, flags):
     return h.hexdigest()
 
 
+def cache_directory():
+    cache = Path(os.environ.get("PSIM2_CACHE_DIR") or Path.home() / ".cache" / "psim2")
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def measurement_args(definitions, occupied):
+    # Devices may share an output only when their XML roots agree.
+    roots = {}
+    ids = set()
+    for definition in definitions:
+        fields = dict(item.split("=", 1) for item in definition.split("\t"))
+        dest = fields["file"]
+        loop = fields["kind"] == "inductionLoop"
+        if dest in occupied or roots.setdefault(dest, loop) != loop:
+            raise ValueError(f"Measurement conflicts with another XML output: {dest}")
+        if loop:
+            if fields["id"] in ids:
+                raise ValueError(f"Duplicate induction loop {fields['id']}")
+            ids.add(fields["id"])
+    data = "\n".join(definitions).encode()
+    if len(data) < 65536:
+        return [arg for definition in definitions for arg in ("--measurement", definition)]
+    # Thousands of LuST loops can exceed exec's argument limit. Keep the
+    # destination paths out of the network cache and hash the exact bytes here.
+    cache = cache_directory()
+    path = cache / (hashlib.sha256(data).hexdigest() + ".measurements")
+    if not path.is_file():
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            temp = Path(tmp) / "devices"
+            temp.write_bytes(data)
+            os.replace(temp, path)
+    return ["--measurement-file", str(path.resolve())]
+
+
 def cached_scene(net, routes, additional, flags, weights):
     files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py")]
     for role, group in (("network", net), ("route", routes), ("additional", additional), ("weight", weights)):
@@ -290,8 +338,7 @@ def cached_scene(net, routes, additional, flags, weights):
         files.extend((role, Path(path)) for path in names)
     # Include file roles, list order, compression and conversion flags. Paths alone are not cache identities.
     key = digest(files, flags)
-    cache = Path(os.environ.get("PSIM2_CACHE_DIR") or Path.home() / ".cache" / "psim2")
-    cache.mkdir(parents=True, exist_ok=True)
+    cache = cache_directory()
     scene = cache / (key + ".psim2")
     if scene.is_file():
         return scene.resolve()
@@ -380,11 +427,7 @@ def prepare(argv, resources=None):
             definitions.append(measurement(kind, {"id": "DEFAULT_" + kind.upper(), "file": v[name],
                                                    "excludeEmpty": "true"}, ".", ""))
     occupied = {v[name] for name in XML_OUTPUTS if v.get(name) and name not in ("edgedata-output", "lanedata-output")}
-    for definition in definitions:
-        dest = dict(item.split("=", 1) for item in definition.split("\t"))["file"]
-        if dest in occupied:
-            raise ValueError(f"Measurement conflicts with another XML output: {dest}")
-        engine.extend(["--measurement", definition])
+    engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])

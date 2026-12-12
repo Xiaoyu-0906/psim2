@@ -67,7 +67,8 @@ void status(Writer& out, int cmd, int code = tc::RTYPE_OK, const std::string& ms
 }
 
 bool getDomain(int cmd) {
-    return cmd == tc::CMD_GET_VEHICLE_VARIABLE || cmd == tc::CMD_GET_SIM_VARIABLE ||
+    return cmd == tc::CMD_GET_INDUCTIONLOOP_VARIABLE ||
+           cmd == tc::CMD_GET_VEHICLE_VARIABLE || cmd == tc::CMD_GET_SIM_VARIABLE ||
            cmd == tc::CMD_GET_TL_VARIABLE || cmd == tc::CMD_GET_LANE_VARIABLE || cmd == tc::CMD_GET_EDGE_VARIABLE;
 }
 }  // namespace

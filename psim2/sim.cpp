@@ -608,7 +608,7 @@ void Sim::load(const std::string& file) {
     initParkingAreas();
     // SUMO's active-lane order (MSEdgeControl::myActiveLanes): lane changing with --sumo-order, the parking
     // area states seen by parking searches
-    trackActiveList = opt.sumoOrder || opt.sumoMode || (hasParkingAreas() && hasRerouters());
+    trackActiveList = opt.sumoOrder || (opt.sumoMode && !opt.lcColor) || (hasParkingAreas() && hasRerouters());
     computeEdgeLevels();
     initPersons();
     initPersonPreferences();

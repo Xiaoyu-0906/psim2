@@ -1,4 +1,4 @@
-// Adapted from Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net and MSCFModel
+// Adapted from Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net, NLDetectorBuilder and MSCFModel
 // (DLR and contributors, EPL-2.0). See NOTICE.
 #include "model.hpp"
 #include <sstream>
@@ -91,6 +91,42 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
 void Measurements::open(const Sim& s) {
     for (const auto& definition : s.opt.measurements) {
         auto f = fields(definition);
+        auto types = words(f["vTypes"]);
+        // MSDetectorFileOutput::vehicleApplies also matches distribution membership.
+        for (const auto& dist : s.typeDists) {
+            if (types.count(dist.first)) {
+                for (const auto& member : dist.second) types.insert(s.types.at(member.first).id);
+            }
+        }
+        if (f.at("kind") == "inductionLoop") {
+            auto& o = loops.emplace_back();
+            o.id = f.at("id");
+            auto it = s.net.laneIdx.find(f.at("lane"));
+            if (it == s.net.laneIdx.end()) throw std::runtime_error("unknown induction loop lane " + f.at("lane"));
+            o.lane = it->second;
+            o.types = std::move(types);
+            const double limit = s.net.lanes[o.lane].length;
+            const bool friendly = f["friendlyPos"] == "true";
+            o.pos = std::stod(f.at("pos"));
+            if (o.pos < 0) o.pos += limit;
+            if (friendly) o.pos = std::clamp(o.pos, 0., limit);
+            double len = number(f, "length", 0);
+            if (friendly && len > 0 && o.pos + len > limit) {
+                len = std::min(len, limit);
+                o.pos = limit - len;
+            }
+            o.end = o.pos + len;
+            if (len < 0 || !(o.pos >= 0 && o.end <= limit)) throw std::runtime_error("invalid induction loop position or length " + o.id);
+            o.start = s.now;
+            if (f.count("period")) o.period = TIME2STEPS(number(f, "period", 0));
+            if (o.period <= 0) throw std::runtime_error("invalid induction loop interval " + o.id);
+            if (f.at("file") != "NUL") {
+                auto& file = files[f.at("file")];
+                if (!file.file) file.open(f.at("file"), "detector", "det_e1_file.xsd");
+                o.out = file.file;
+            }
+            continue;
+        }
         auto& file = files[f.at("file")];
         if (!file.file) file.open(f.at("file"), "meandata", "meandata_file.xsd");
         MeanOutput& o = means.emplace_back();
@@ -115,13 +151,7 @@ void Measurements::open(const Sim& s) {
         o.cap = number(f, "maxTraveltime", 100000);
         o.minimum = number(f, "minSamples", 0);
         o.attributes = words(f["writeAttributes"]);
-        o.types = words(f["vTypes"]);
-        // MSDetectorFileOutput::vehicleApplies also matches distribution membership.
-        for (const auto& dist : s.typeDists) {
-            if (o.types.count(dist.first)) {
-                for (const auto& member : dist.second) o.types.insert(s.types.at(member.first).id);
-            }
-        }
+        o.types = std::move(types);
         // NLHandler::addEdgeLaneMeanData keeps the user's order, including repeats.
         std::istringstream requested(f["edges"]);
         for (std::string id; requested >> id;) {
@@ -143,6 +173,14 @@ void Measurements::open(const Sim& s) {
     std::stable_sort(means.begin(), means.end(), [](const MeanOutput& a, const MeanOutput& b) {
         return std::tie(a.period, a.start) < std::tie(b.period, b.start);
     });
+    std::stable_sort(loops.begin(), loops.end(), [](const InductionLoop& a, const InductionLoop& b) {
+        return a.period < b.period;
+    });
+    if (!loops.empty()) loopsByLane.resize(s.net.lanes.size());
+    for (int i = 0; i < static_cast<int>(loops.size()); ++i) {
+        if (!loopIdx.emplace(loops[i].id, i).second) throw std::runtime_error("duplicate induction loop " + loops[i].id);
+        loopsByLane[loops[i].lane].push_back(i);
+    }
 }
 
 bool MeanOutput::accepts(const Sim& s, int v) const {
@@ -164,6 +202,27 @@ void Measurements::crossing(const Sim& s, int v, int lane, Crossing event) {
     // MSMeanData_Net only counts notifyLeave on the vehicle's current lane.
     // A teleport can retain another lane's reminders until the next change.
     if (s.veh[v].aliasLane == lane) return;
+    if (!loops.empty()) {
+        // MSVehicle::leaveLane notifies every retained upstream reminder.
+        // The lane changer has already moved the tail to its new lane by
+        // the time we reduce the event, so use the pre-change footprint.
+        if (event == Crossing::From || event == Crossing::Arrive || event == Crossing::Leave ||
+            event == Crossing::Teleport || event == Crossing::Vaporize) {
+            const Kin& before = event == Crossing::From ? s.kinSnap[v] : s.kin[v];
+            for (int j = 0; j < before.nFurther; ++j) {
+                for (int i : loopsByLane[before.further[j]]) loops[i].leave(s, v, STEPS2TIME(s.now) + TS, true);
+            }
+        }
+        for (int i : loopsByLane[lane]) {
+            auto& loop = loops[i];
+            if (event == Crossing::Depart || event == Crossing::To || event == Crossing::Enter) {
+                const double p = s.kin[v].pos;
+                if (p >= loop.pos && p - s.vt(v).length < loop.pos) loop.enter(s, v, STEPS2TIME(s.now));
+            } else {
+                loop.leave(s, v, STEPS2TIME(s.now) + TS, true);
+            }
+        }
+    }
     for (auto& o : means) {
         if (!o.accepts(s, v)) continue;
         auto& counts = o.sums[lane].count;
@@ -174,6 +233,8 @@ void Measurements::crossing(const Sim& s, int v, int lane, Crossing event) {
 void Measurements::collect(const Sim& s) {
     for (const auto& lane : moves) {
         for (const auto& m : lane) {
+            if (!loops.empty()) for (int i : loopsByLane[m.lane]) loops[i].move(s, m);
+            if (means.empty()) continue;
             MeanValues delta;
             const double mean = integrateMove(s, m, delta);
             delta.count[static_cast<int>(Crossing::Enter)] = m.entered;
@@ -260,6 +321,7 @@ void MeanOutput::write(const Sim& s, Time until) {
     start = until;
 }
 void Measurements::flush(const Sim& s, Time until, bool closing) {
+    for (auto& loop : loops) loop.flush(s, until, closing);
     for (auto& o : means) {
         if (until <= o.start || o.start > o.end - DELTA_T) continue;
         if (closing || until - o.start >= o.period) o.write(s, until);

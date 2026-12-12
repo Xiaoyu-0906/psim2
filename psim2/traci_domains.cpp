@@ -168,9 +168,10 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
     }
 
     const bool vehicle = domain == tc::CMD_GET_VEHICLE_VARIABLE;
-    const auto& index = vehicle ? s.loadedVehicles : domain == tc::CMD_GET_TL_VARIABLE ? s.net.tlsIdx :
+    const auto& index = domain == tc::CMD_GET_INDUCTIONLOOP_VARIABLE ? s.sensors.loopIdx :
+                        vehicle ? s.loadedVehicles : domain == tc::CMD_GET_TL_VARIABLE ? s.net.tlsIdx :
                         domain == tc::CMD_GET_EDGE_VARIABLE ? s.net.edgeIdx : s.net.laneIdx;
-    // @traci vehicle,lane,edge,trafficlight getIDList getIDCount
+    // @traci vehicle,lane,edge,trafficlight,inductionloop getIDList getIDCount
     if (var == tc::TRACI_ID_LIST || var == tc::ID_COUNT) {
         if (!vehicle && var == tc::ID_COUNT) w.typedInt(static_cast<int>(index.size()));
         else {
@@ -180,6 +181,23 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
             }), names.end());
             if (var == tc::ID_COUNT) w.typedInt(static_cast<int>(names.size()));
             else w.strings(names);
+        }
+        return w;
+    }
+    // @traci inductionloop getPosition getLaneID getLastStepVehicleNumber getLastStepMeanSpeed getLastStepOccupancy getLastStepVehicleIDs getLastStepMeanLength getTimeSinceDetection
+    if (domain == tc::CMD_GET_INDUCTIONLOOP_VARIABLE) {
+        const auto& loop = s.sensors.loops[lookup(index, id, "Induction loop")];
+        const auto r = loop.read(s);
+        switch (var) {
+            case tc::VAR_POSITION: w.typedDouble(loop.pos); break;
+            case tc::VAR_LANE_ID: w.typedString(s.net.lanes[loop.lane].id); break;
+            case tc::LAST_STEP_VEHICLE_NUMBER: w.typedInt(static_cast<int>(r.ids.size())); break;
+            case tc::LAST_STEP_VEHICLE_ID_LIST: w.strings(r.ids); break;
+            case tc::LAST_STEP_MEAN_SPEED: w.typedDouble(r.speed); break;
+            case tc::LAST_STEP_LENGTH: w.typedDouble(r.length); break;
+            case tc::LAST_STEP_OCCUPANCY: w.typedDouble(r.occupancy); break;
+            case tc::LAST_STEP_TIME_SINCE_DETECTION: w.typedDouble(r.since); break;
+            default: throw unsupported(domain, var);
         }
         return w;
     }

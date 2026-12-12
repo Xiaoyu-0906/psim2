@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Write vehicle E1 detector intervals, expose last-step readings and subscriptions over TraCI, and store large lists of detector definitions in the conversion cache.
+- Expose static lane-change coloring through `--psim2.lc-color`. Keep the default and single-thread reference schedules available.
+
 - Restore class-specific speed limits when a variable speed sign returns to the original limit.
 
 - Write edgeData and laneData traffic measurements and routing weights for SUMO's duaIterate.py. Keep the native CSV diagnostic unchanged.

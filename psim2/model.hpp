@@ -660,6 +660,7 @@ struct Options {
     bool deadlockOutput = false;         // deadlocks.xml (SUMO deadlock-output)
     bool railsignalVehicleOutput = false;  // railsignal_vehicles.xml (SUMO railsignal-vehicle-output)
     bool sumoOrder = false;
+    bool lcColor = false;  // use the native static coloring in SUMO mode
     bool lcLevels = false;  // lane changing in stages by edge level (downstream first)
     bool lcSingle = false;  // lane changing in one stage (fastest, neighbouring edges may act on stale partial occupants)
     bool lcDynColor = false;  // colors of the lane-changing stages per step, among the edges with vehicles
