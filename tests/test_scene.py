@@ -9,6 +9,47 @@ BINARY = Path(os.environ.get("PSIM2_BINARY", Path(__file__).resolve().parents[1]
 
 
 class SceneDiagnostics(unittest.TestCase):
+    def test_shared_lane_change_footprint(self):
+        # The lead vehicle spans both edges for three steps. Both edge
+        # changers are active, even though the follower uses another lane.
+        network = """STEP 1
+TYPE car passenger length=20 maxSpeed=5 sigma=0
+NETVERSION 1 20
+NOINTERNAL 1
+EDGE a normal A B -1 -
+LANE a_0 a 0 5 100 3.2 8589934591 8589934591 8589934591 0,0;100,0
+LANE a_1 a 1 5 100 3.2 8589934591 8589934591 8589934591 0,3.2;100,3.2
+EDGE b normal B C -1 -
+LANE b_0 b 0 5 100 3.2 8589934591 8589934591 8589934591 100,0;200,0
+LANE b_1 b 1 5 100 3.2 8589934591 8589934591 8589934591 100,3.2;200,3.2
+JUNC A dead_end - -
+JUNC B priority a_0,a_1 -
+REQ B 0 00 00 0
+REQ B 1 00 00 0
+JUNC C dead_end b_0,b_1 -
+CONN a_0 b_0 - s M - -1 - 1 0
+CONN a_1 b_1 - s M - -1 - 1 0
+ROUTE through a b
+VEH lead car through 0 0 5 99 max - current current
+VEH follow car through 0 1 5 40 max - current current
+"""
+        traces = []
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            path = d / "span.psim2"
+            path.write_text(network)
+            for count in ("1", "4"):
+                subprocess.run([BINARY, path, "--out", tmp + "/", "--end", "4", "--fcd",
+                                "--threads", count, "--lc-single", "--parallel-min-vehicles", "0"],
+                               cwd=d, check=True, capture_output=True, timeout=10)
+                traces.append((d / "fcd.csv").read_bytes())
+                stats = (d / "summary.txt").read_text()
+                self.assertIn("lcScheduleConflicts 3\n", stats)
+                self.assertIn("pool.lc calls=0 serial=3 ", stats)
+        self.assertEqual(traces[0], traces[1])
+        self.assertIn(b"lead,b_0,14.00", traces[0])
+
+
     def test_legacy_internal_lane_indices(self):
         fixture = Path(__file__).parent / "rail/waypoint.psim2"
         # Give the two internal paths one edge with two physical lanes,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Share TraCI dispatch with an optional experimental in-process Python adapter. Propagate worker exceptions to the caller and preserve the embedding thread's scheduling policy.
+- Serialize lane-change stages if one vehicle spans two simultaneously scheduled edges or its footprint was truncated.
+- Run small steps serially below 256 running vehicles and 256 running people. Use the native option `--parallel-min-vehicles 0` to profile the original parallel regions.
+
 - Preserve counted vehicle bursts at equal begin and end times, resolve triggered riders on vehicle flows, and reject unsupported explicit taxi devices in strict mode.
 - Add static SUMO XML checks and a directory census. Resolve local includes in additional files and reject cycles.
 - Export vehicle routes, completed stops, discrete lane changes, person summaries and deterministic statistics.

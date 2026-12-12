@@ -683,6 +683,9 @@ struct Options {
     double timeToImpatience = 180;
     std::string outPrefix = "out";
     int remotePort = 0, listenFd = -1;
+    bool embedded = false;
+    bool interactive() const { return embedded || remotePort != 0; }
+    int parallelMinVehicles = 256;
     Time waitingMemory = 100000;
     std::vector<std::string> measurements;
     std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
@@ -942,7 +945,7 @@ struct CriticalFollowerDistanceInfo;
 
 class Sim {
 public:
-    explicit Sim(const Options& o) : opt(o), pool(o.threads) {}
+    explicit Sim(const Options& o) : opt(o), pool(o.threads, !o.embedded) {}
     void load(const std::string& file);
     void loadRecord(const std::vector<std::string>& tok, size_t line);
     void run();

@@ -199,26 +199,30 @@ void TraciSession::command(int cmd, Reader& in, Writer& out) {
     }
 }
 
+Writer TraciSession::dispatch(Reader commands) {
+    if (closed || !commands.left() || commands.left() > maxMessage - 4) throw Error("Invalid TraCI request");
+    Writer reply;
+    while (commands.left() && !closed) {
+        auto body = commands.command();
+        const int cmd = body.byte();
+        try {
+            command(cmd, body, reply);
+        } catch (const Error& e) {
+            status(reply, cmd, tc::RTYPE_ERR, e.what());
+        }
+    }
+    return reply;
+}
+
 void TraciSession::serve(int fd) {
     while (!closed) {
         uint8_t header[4];
         if (!receive(fd, header, 4, true)) break;
         const int size = Reader(header, 4).integer();
-        constexpr int maxMessage = 64 * 1024 * 1024;
         if (size <= 4 || size > maxMessage) throw Error("Invalid TraCI message size");
         wire::Bytes packet(static_cast<size_t>(size - 4));
         receive(fd, packet.data(), packet.size());
-        Reader commands(packet);
-        Writer reply;
-        while (commands.left() && !closed) {
-            auto body = commands.command();
-            const int cmd = body.byte();
-            try {
-                command(cmd, body, reply);
-            } catch (const Error& e) {
-                status(reply, cmd, tc::RTYPE_ERR, e.what());
-            }
-        }
+        Writer reply = dispatch(Reader(packet));
         transmit(fd, reply);
     }
 }

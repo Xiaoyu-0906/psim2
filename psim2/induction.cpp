@@ -24,7 +24,7 @@ void InductionLoop::leave(const Sim& s, int v, double at, bool early) {
         inverse += 1 / rate;
         length += size;
     }
-    if (s.opt.remotePort) recent.push_back({v, entry, at, rate, early});
+    if (s.opt.interactive()) recent.push_back({v, entry, at, rate, early});
 }
 
 void InductionLoop::move(const Sim& s, const SensorMove& m) {
@@ -47,7 +47,7 @@ void InductionLoop::move(const Sim& s, const SensorMove& m) {
 }
 
 void InductionLoop::flush(const Sim& s, Time until, bool closing) {
-    if (s.opt.remotePort) {
+    if (s.opt.interactive()) {
         // The ID query includes departures exactly at the last step boundary.
         recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const Passage& p) {
             return p.exit < STEPS2TIME(until - DELTA_T);

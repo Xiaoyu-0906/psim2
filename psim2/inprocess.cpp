@@ -1,0 +1,94 @@
+// Optional, process-local transport for the TraCI command processor.
+// The caller copies the borrowed response before issuing the next command.
+#include "options.hpp"
+#include "traci.hpp"
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+struct Episode {
+    explicit Episode(const ps::Options& options) : sim(options) {}
+    ps::Sim sim;
+    std::unique_ptr<ps::TraciSession> session;
+    ps::wire::Writer reply;
+    const std::thread::id owner = std::this_thread::get_id();
+    const pid_t pid = getpid();
+    bool failed = false;
+};
+
+std::mutex accessMutex;
+std::unique_ptr<Episode> current;
+thread_local char diagnostic[2048];
+
+// The C boundary must never unwind through Python. Return a thread-local
+// error for exceptional failures. Normal TraCI errors travel in the reply.
+template<class F> const char* guarded(F action) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(accessMutex);
+        action();
+        return nullptr;
+    } catch (const std::exception& e) {
+        std::snprintf(diagnostic, sizeof(diagnostic), "%s", e.what());
+    } catch (...) {
+        std::snprintf(diagnostic, sizeof(diagnostic), "unknown native exception in psim2");
+    }
+    return diagnostic;
+}
+
+Episode& episode() {
+    if (!current) throw std::runtime_error("no active psim2 episode");
+    if (current->owner != std::this_thread::get_id() || current->pid != getpid())
+        throw std::runtime_error("psim2 requires its creating process and thread");
+    return *current;
+}
+}
+
+extern "C" const char* psim2_start(int count, const char* const* args) noexcept {
+    return guarded([&] {
+        if (current) throw std::runtime_error("a psim2 episode is already active");
+        if (count < 1 || !args) throw std::runtime_error("missing psim2 scene");
+        for (int i = 0; i < count; ++i) if (!args[i]) throw std::runtime_error("null psim2 argument");
+        ps::Options options;
+        ps::cfOwner = ps::lcOwnEdge = ps::execTaskOrder = ps::execTaskLane = -1;
+        ps::execTaskSeq = 0;
+        ps::cfComputeLC = false;
+        ps::Sim::rsSpec = nullptr;
+        ps::parseOptions(options, count - 1, args + 1);
+        if (!options.sumoMode || options.remotePort || options.listenFd >= 0)
+            throw std::runtime_error("embedded mode requires a SUMO scene without a remote port");
+        options.embedded = true;
+        auto next = std::make_unique<Episode>(options);
+        next->sim.load(args[0]);
+        next->sim.beginRun();
+        next->session = std::make_unique<ps::TraciSession>(next->sim);
+        current = std::move(next);
+    });
+}
+
+extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const uint8_t** result, size_t* size) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!data || !result || !size || e.failed) throw std::runtime_error("invalid or failed psim2 exchange");
+        e.failed = true;
+        e.reply = e.session->dispatch(ps::wire::Reader(data, length));
+        if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
+            throw std::runtime_error("response too large");
+        *result = e.reply.data.data();
+        *size = e.reply.data.size();
+        e.failed = false;
+    });
+}
+
+extern "C" const char* psim2_finish() noexcept {
+    return guarded([] {
+        if (!current) return;
+        episode();
+        // Drop the instance even when closing a requested output fails.
+        auto done = std::move(current);
+        done->session.reset();
+        if (!done->failed) done->sim.finishRun();
+    });
+}

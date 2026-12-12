@@ -73,3 +73,8 @@ psim2/measurements.cpp adapts the integration and interval statistics of
 Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net and MSCFModel (EPL-2.0).
 Distribution filters follow MSDetectorFileOutput. Speed sign resets in
 rerouter.cpp and edit.cpp follow MSLaneSpeedTrigger and MSLane (EPL-2.0).
+
+experimental/inprocess/libsumo.py adapts connection setup from Eclipse
+SUMO 1.28.0 tools/traci/connection.py (Copyright 2008-2026 German Aerospace
+Center (DLR) and others, EPL-2.0). The Python traci package is supplied
+separately. The adapter does not redistribute libsumo or sumo-rl.

@@ -612,7 +612,7 @@ void Sim::load(const std::string& file) {
     computeEdgeLevels();
     initPersons();
     initPersonPreferences();
-    if (opt.remotePort) {
+    if (opt.interactive()) {
         for (const Veh& x : veh) {
             if (x.fromFlow) ++remainingFlowVehicles[x.id.substr(0, x.id.rfind('.'))];
         }
@@ -1308,6 +1308,9 @@ void Sim::compactRunning() {
 }
 
 void Sim::stepOnce() {
+    // Preserve chunk definitions, ordering and reduction paths. Only the executor changes.
+    pool.setSerial(running.size() < static_cast<size_t>(opt.parallelMinVehicles)
+                   && nPersonsRunning < opt.parallelMinVehicles);
     double t0 = nowSec();
     while (nextScheduledEdit < scheduledEdits.size() && scheduledEdits[nextScheduledEdit].first <= now) {
         pendingEdits.push_back(scheduledEdits[nextScheduledEdit++].second);
@@ -1634,7 +1637,7 @@ void Sim::releaseVehicle(int v) {
         if (veh[v].departTime < 0) ++xmlDiscarded;
         else xmlTravelTime += now - TIME2STEPS(veh[v].departTime);
     }
-    if (opt.remotePort) {
+    if (opt.interactive()) {
         if (veh[v].status == VehStatus::ARRIVED) arrivedEvents.push_back(v);
         loadedVehicles.erase(veh[v].id);
         waitIntervals.erase(v);
@@ -1757,10 +1760,10 @@ bool Sim::advance() {
     const bool noPersons = waiting4Departure.empty() && nWalking == 0 && waitingUntil.empty() && !haveNewWaiting
                            && accessEvents.empty();
     const bool done = noVehicles && (personsDone() || noPersons);
-    if (!opt.remotePort && done && !personsDone()) abortAnyWaitingForVehicle();
+    if (!opt.interactive() && done && !personsDone()) abortAnyWaitingForVehicle();
     now += DELTA_T;
     ++step;
-    if (opt.remotePort) observeWaiting();
+    if (opt.interactive()) observeWaiting();
     return (done && (!opt.sumoMode || opt.end < 0)) || (opt.end >= 0 && now >= TIME2STEPS(opt.end));
 }
 

@@ -401,10 +401,12 @@ def option_errors(v):
             yield "--default.emergencydecel requires a number, default or decel."
 
 
-def prepare(argv, resources=None):
+def prepare(argv, resources=None, *, embedded=False):
     table = registry()
     file_sources = {}
     v = parse(argv, table, file_sources)
+    if embedded and (int(v.get("remote-port", 0)) or v.get("save-configuration")):
+        raise ValueError("Embedded sessions cannot listen on a port or save a configuration.")
     if not argv or v.get("help") == "true":
         print("Usage: psim2-sumo -c FILE | -n NET [-r ROUTES] [-a ADDITIONAL] [SUMO options]\n"
               "Check without running with --psim2.check or --psim2.check-json.\n"
@@ -466,10 +468,10 @@ def prepare(argv, resources=None):
         raise ValueError(error)
     with sumo_check.expanded_additional(v.get("additional-files")) as files:
         v["additional-files"] = files
-        return prepare_scene(v, prefix, engine, flags, resources)
+        return prepare_scene(v, prefix, engine, flags, resources, embedded=embedded)
 
 
-def prepare_scene(v, prefix, engine, flags, resources):
+def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
     definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
                                          v.get("no-warnings") == "true", prefix)
     for kind in ("edgeData", "laneData"):
@@ -482,7 +484,7 @@ def prepare_scene(v, prefix, engine, flags, resources):
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])
-            if float(v[name]) >= 0 and (name != "end" or not int(v.get("remote-port", 0))):
+            if float(v[name]) >= 0 and (name != "end" or not (embedded or int(v.get("remote-port", 0)))):
                 flags.extend(["--" + name, v[name]])
     seed = str(secrets.randbits(31)) if v.get("random") == "true" else v.get("seed", "23423")
     engine.extend(["--seed", seed, "--sumo-seed", seed])

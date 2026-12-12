@@ -1910,10 +1910,12 @@ void Sim::moveInDirection(int dir) {
         pedParallel = true;
         pool.setTag(ThreadPool::T_PED);
         pool.parallel_for((int)active.size(), [&](int i) {
+            struct ClearEvents {
+                ~ClearEvents() { tlPedEvents = nullptr; }
+            } clearEvents;
             tlPedEvents = &pedEventsOfTask[i];
             tlPedEvents->clear();
             moveLaneInDirection(active[i], dir);
-            tlPedEvents = nullptr;
         }, 1);
         pedParallel = false;
         for (size_t i = 0; i < active.size(); ++i) {

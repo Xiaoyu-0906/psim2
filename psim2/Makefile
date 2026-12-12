@@ -10,7 +10,8 @@ CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -Wno-unused-parameter
 SRC := measurements.cpp xml_output.cpp traci.cpp traci_domains.cpp net.cpp lateral.cpp leaderinfo.cpp lanes.cpp link.cpp move.cpp cfmodels.cpp tls.cpp stops.cpp insert.cpp transfer.cpp lc.cpp sublane.cpp edit.cpp demand.cpp pedrouter.cpp peds.cpp routing.cpp rerouter.cpp parking.cpp rail.cpp jcollision.cpp transport.cpp intermodal.cpp trips.cpp sim.cpp main.cpp
 HDR := measurements.hpp xml_output.hpp traci.hpp traci_codec.hpp traci_constants.hpp scene.hpp common.hpp geom.hpp cf.hpp net.hpp ped.hpp pedrouter.hpp model.hpp threadpool.hpp railtypes.hpp intermodal.hpp lc.hpp sublanequery.hpp
 # object files per source (make -j compiles them in parallel; every object depends on all headers)
-SRC += induction.cpp vehicle_output.cpp
+SRC += induction.cpp vehicle_output.cpp options.cpp
+HDR += options.hpp
 OBJ := $(SRC:%.cpp=build/%.o)
 
 all: psim2
@@ -21,6 +22,25 @@ build/%.o: %.cpp $(HDR)
 
 psim2: $(OBJ)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ $(OBJ) -lz
+
+# Optional local TraCI library. Mach-O already uses position-independent code.
+.PHONY: inprocess
+LIBSRC := $(filter-out main.cpp,$(SRC)) inprocess.cpp
+ifeq ($(shell uname -s),Darwin)
+LIB := build/libpsim2.dylib
+LIBOBJ := $(LIBSRC:%.cpp=build/%.o)
+SHARED := -dynamiclib
+else
+LIB := build/libpsim2.so
+LIBOBJ := $(LIBSRC:%.cpp=build/pic/%.o)
+SHARED := -shared
+build/pic/%.o: %.cpp $(HDR)
+	@mkdir -p build/pic
+	$(CXX) $(CXXFLAGS) -pthread -fPIC -c -o $@ $<
+endif
+inprocess: $(LIB)
+$(LIB): $(LIBOBJ)
+	$(CXX) $(CXXFLAGS) -pthread $(SHARED) -o $@ $^ -lz
 
 TSANFLAGS := -O1 -g -std=c++17 -fsanitize=thread -pthread
 build/tsan/%.o: %.cpp $(HDR)

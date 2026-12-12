@@ -17,6 +17,8 @@ struct TraciProgram {
 class TraciSession {
 public:
     explicit TraciSession(Sim& sim);
+    static constexpr int maxMessage = 64 * 1024 * 1024;
+    wire::Writer dispatch(wire::Reader commands);
     void serve(int fd);
 private:
     struct Sub { int domain; std::string id; double begin, end; std::vector<int> vars; };

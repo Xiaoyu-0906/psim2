@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -28,26 +29,24 @@ namespace ps {
 
 class ThreadPool {
 public:
-    explicit ThreadPool(int nThreads) : myN(nThreads < 1 ? 1 : nThreads) {
-        for (int i = 1; i < myN; ++i) {
-            myWorkers.emplace_back([this] { workerLoop(); });
+    explicit ThreadPool(int nThreads, bool configureCaller = true) : myN(nThreads < 1 ? 1 : nThreads) {
+        try {
+            for (int i = 1; i < myN; ++i) {
+                myWorkers.emplace_back([this] { workerLoop(); });
+            }
+        } catch (...) {
+            stopWorkers();
+            throw;
         }
-        setQoS();
+        // An embedding application owns the caller's scheduling policy.
+        if (configureCaller) setQoS();
     }
 
-    ~ThreadPool() {
-        myStop.store(true);
-        {
-            std::lock_guard<std::mutex> lk(myMutex);
-            myGeneration.fetch_add(1);
-        }
-        myCv.notify_all();
-        for (auto& t : myWorkers) {
-            t.join();
-        }
-    }
+    ~ThreadPool() { stopWorkers(); }
 
     int size() const { return myN; }
+    // Only the submitting thread reads this flag, between completed regions.
+    void setSerial(bool enabled) { mySerial = enabled; }
 
     // Statistics per phase tag: number of parallel regions, their wall time and the time the threads
     // spent working in them (wall * threads - busy = waiting: load imbalance and synchronization).
@@ -70,7 +69,7 @@ public:
         }
         Stat& st = myStats[myTag];
         const auto t0 = std::chrono::steady_clock::now();
-        if (myN == 1 || n <= grain) {
+        if (myN == 1 || mySerial || n <= grain) {
             for (int i = 0; i < n; ++i) {
                 f(i);
             }
@@ -115,6 +114,13 @@ public:
             myMainWaiting.store(false);
         }
         myClaim.store((region << 32) | CLOSED, std::memory_order_release);
+        // Every claimed chunk has published its completion. Only now may
+        // the owner unwind and release the job and its captures.
+        if (myFailure) {
+            auto failure = myFailure;
+            myFailure = nullptr;
+            std::rethrow_exception(failure);
+        }
         // (workers still finishing their timing of this region are counted in the next one)
         busy += 1e-9 * (double)(myWorkerBusyNs.load(std::memory_order_relaxed) - busy0);
         st.calls++;
@@ -123,6 +129,16 @@ public:
     }
 
 private:
+    void stopWorkers() {
+        myStop.store(true);
+        {
+            std::lock_guard<std::mutex> lk(myMutex);
+            myGeneration.fetch_add(1);
+        }
+        myCv.notify_all();
+        for (auto& t : myWorkers) t.join();
+    }
+
     static constexpr int SPIN = 4000;   // pause instructions (a few microseconds)
     static constexpr int YIELDS = 32;
     static constexpr uint64_t CLOSED = 0x7fffffffULL;  // claim counter of a finished region
@@ -167,8 +183,13 @@ private:
             }
             // the region cannot end before these items are done: the job is still the claimed one
             const std::function<void(int)>& f = *myJob.load(std::memory_order_relaxed);
-            for (int i = start; i < end; ++i) {
-                f(i);
+            try {
+                for (int i = start; i < end; ++i) f(i);
+            } catch (...) {
+                // Keep the first error. A worker exception must reach the
+                // caller, including when psim2 runs inside another process.
+                std::lock_guard<std::mutex> lk(myMutex);
+                if (!myFailure) myFailure = std::current_exception();
             }
             ran = true;
             // seq_cst pairs with myMainWaiting.store(true) before myDoneCv.wait
@@ -216,8 +237,10 @@ private:
     }
 
     int myN;
+    bool mySerial = false;
     std::vector<std::thread> myWorkers;
     std::mutex myMutex;
+    std::exception_ptr myFailure;
     std::condition_variable myCv;
     std::condition_variable myDoneCv;
     std::atomic<const std::function<void(int)>*> myJob{nullptr};

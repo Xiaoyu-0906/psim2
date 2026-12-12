@@ -1011,7 +1011,7 @@ void Sim::loadRoutesStep() {
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
 void Sim::vehicleBuilt(int v) {
     if (!opt.xmlSummaryPath.empty() || !opt.xmlStatisticsPath.empty()) ++xmlLoaded;
-    if (opt.remotePort) {
+    if (opt.interactive()) {
         const Veh& x = veh[v];
         loadedVehicles[x.id] = v;
         loadedEvents.push_back(v);
@@ -1115,7 +1115,7 @@ void Sim::insertVehicles() {
         }
         if ((opt.maxNumVehicles < 0 || nRunning < opt.maxNumVehicles) && tryInsert(v)) {
             running.push_back(v);
-            if (opt.remotePort) departedEvents.push_back(v);
+            if (opt.interactive()) departedEvents.push_back(v);
             nInserted++;
             nRunning++;
         } else if (!descheduled.empty() && std::find(descheduled.begin(), descheduled.end(), v) != descheduled.end()) {

@@ -554,6 +554,7 @@ void Sim::changeLanes() {
     // copy of the vehicle state for reads across edges, the stage of each vehicle's edge,
     // the check of the stage assumption
     pool.setTag(ThreadPool::T_LC_SNAP);
+    const auto conflictsBefore = nLcScheduleConflicts.load(std::memory_order_relaxed);
     pool.parallel_for((int)running.size(), [&](int i) {
         const int v = running[i];
         kinSnap[v] = kin[v];
@@ -568,6 +569,11 @@ void Sim::changeLanes() {
         lcSnapStage[v] = schedPos[net.lanes[kin[v].lane].edge];
         checkLCSchedule(v);
     }, 256);
+    // A long vehicle can span multiple tasks in one color (or in --lc-single).
+    // Keep this step's snapshots and publish order, but never run its edge
+    // tasks concurrently if the footprint test failed or was truncated.
+    const bool serialEdges = nFurtherOverflow != 0 ||
+                             nLcScheduleConflicts.load(std::memory_order_relaxed) != conflictsBefore;
     snapshotBrutto(lcOccupied);
     lcCurStage = 0;
     kview = kinSnap.data();
@@ -609,7 +615,7 @@ void Sim::changeLanes() {
                     newLanes[i][j].swap(c.ch[j].done);
                 }
             }
-        }, 1);
+        }, serialEdges ? static_cast<int>(todo.size()) : 1);
         const double c1 = lcClock();
         // vehicles of this stage's edges count as published from here on (their copy still holds the
         // state before the phase, used just below)
@@ -766,18 +772,21 @@ void Sim::snapshotBrutto(const std::vector<int>& occupied) {
 // lane-changing edges of the same stage (they would both read and move it). Called in parallel.
 void Sim::checkLCSchedule(int v) {
     const Kin& k = kin[v];
-    if (k.nFurther == 0) {
+    if (k.nFurther == 0 && k.shadowLane < 0) {
         return;
     }
-    int edges[MAX_FURTHER + 1];
+    int edges[2 * (MAX_FURTHER + 1)];
     int n = 0;
-    int prev = -1;
-    for (int i = -1; i < k.nFurther; ++i) {
-        const int e = net.lanes[i < 0 ? k.lane : k.further[i]].edge;
-        if (e != prev) {
-            edges[n++] = e;
-            prev = e;
-        }
+    auto add = [&](int lane) {
+        if (lane < 0) return;
+        const int e = net.lanes[lane].edge;
+        if (std::find(edges, edges + n, e) == edges + n) edges[n++] = e;
+    };
+    add(k.lane);
+    for (int i = 0; i < k.nFurther; ++i) add(k.further[i]);
+    if (k.shadowLane >= 0) {
+        add(k.shadowLane);
+        for (int i = 0; i < k.nShadowFurther; ++i) add(k.shadowFurther[i]);
     }
     int span = lcMaxSpanEdges.load(std::memory_order_relaxed);
     while (n > span && !lcMaxSpanEdges.compare_exchange_weak(span, n, std::memory_order_relaxed)) {

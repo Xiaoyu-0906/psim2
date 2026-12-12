@@ -55,7 +55,7 @@ void Sim::transferAdd(int v, bool parking) {
         x.status = VehStatus::PARKING;
     } else {
         if (!x.jumping) {
-            if (opt.remotePort) ++teleportStarts;
+            if (opt.interactive()) ++teleportStarts;
             nTeleported++;
             x.nTeleports++;
         }
@@ -492,7 +492,7 @@ void Sim::checkTransfers() {
                 x.aliasLane = l;
                 x.aliasLoopLane = x.teleportLoopLane;
             }
-            if (opt.remotePort && !x.jumping) ++teleportEnds;
+            if (opt.interactive() && !x.jumping) ++teleportEnds;
             x.teleportLoopLane = -1;
             continue;
         }

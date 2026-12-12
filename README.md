@@ -28,6 +28,11 @@ make -C psim2 -j4
 This builds `psim2/psim2`. Other Makefile targets are `psim2-tsan`
 (ThreadSanitizer), `psim2-debug` (ASan + UBSan), and `clean`.
 
+For single-process signal-control experiments, the optional
+[`inprocess` target](docs/INPROCESS.md) works with the Python TraCI 1.28.0
+client and sumo-rl 1.4.5. It has a single owner thread and a single active
+session. The default build remains standalone.
+
 ## Quick start
 
 `examples/grid3x3/` contains a preconverted 3×3 urban grid (113 vehicles), so
