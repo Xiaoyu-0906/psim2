@@ -1059,7 +1059,7 @@ void Sim::updateFurtherLanes(int v, const std::vector<int>& passedLanes, const d
     k.backPos = backPosOnPreviousLane;
 }
 
-void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>& stopEv, std::vector<EdSample>* eds,
+void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>& stopEv, std::vector<EdSample>* eds, std::vector<SensorMove>* samples,
                       std::vector<DriveWayEvent>* dwEv) {
     Veh& x = veh[v];
     Kin& k = kin[v];
@@ -1330,6 +1330,20 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     for (int i = 0; i < nEntered; ++i) {
         if (!loopsOf(v, entered[i]).empty()) {
             loopNotifyMove(v, entered[i], x.oldPos + enteredOffset[i], x.oldPos + enteredOffset[i] + SPEED2DIST(vNext), vNext, det);
+        }
+    }
+    if (samples) {
+        // MSVehicle::workOnMoveReminders uses final lane coordinates. Preserve
+        // the order of subtraction and addition at XML rounding boundaries.
+        for (int i = 0; i < nTouched; ++i) {
+            if (holdsReminders(v, touched[i])) {
+                const bool alias = touched[i] == x.aliasLane;
+                samples->push_back({v, alias ? x.aliasLoopLane : touched[i], touchedOffset[i] + enterOffset, false,
+                                    !alias && i + 1 == nTouched && nEntered > 0});
+            }
+        }
+        for (int i = 0; i < nEntered; ++i) {
+            samples->push_back({v, entered[i], enterOffset + enteredOffset[i], true, i + 1 < nEntered});
         }
     }
     if (eds != nullptr) {

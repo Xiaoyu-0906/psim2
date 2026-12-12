@@ -323,6 +323,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
             railRerouted.push_back(v);
         }
     }
+    if (sensors.active() && notifyReminders) sensors.crossing(*this, v, lane, departed ? Crossing::Depart : Crossing::Enter);
     if (railActive && notifyReminders) {
         // enterLaneAtInsertion activates the lane reminders (departed, parking; teleports did at the start)
         trackerEnter(v, lane);

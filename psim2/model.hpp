@@ -25,6 +25,7 @@
 #include "cf.hpp"
 #include "net.hpp"
 #include "xml_output.hpp"
+#include "measurements.hpp"
 #include "ped.hpp"
 #include "pedrouter.hpp"
 #include "intermodal.hpp"
@@ -541,6 +542,7 @@ struct LaneChangeEvent {
     double pos;
     double speed;
     int reason;
+    bool aliased = false;  // reinserted onto a different lane after a teleport
 };
 
 struct BusStop {
@@ -644,6 +646,7 @@ struct Options {
     std::string outPrefix = "out";
     int remotePort = 0, listenFd = -1;
     Time waitingMemory = 100000;
+    std::vector<std::string> measurements;
     std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
     Time xmlSummaryPeriod = 0;
     bool sumoMode = false;  // write only explicitly requested SUMO outputs
@@ -1341,7 +1344,7 @@ public:
     double cooperativeHelpSpeed(int v, int lane, double distToLaneEnd) const;
     Time arrivalTimeAt(int v, double seen, double vv, double arrivalSpeed) const;
     void processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& vSafeMinDist);
-    void executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>& stopEv, std::vector<EdSample>* eds,
+    void executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>& stopEv, std::vector<EdSample>* eds, std::vector<SensorMove>* samples,
                      std::vector<DriveWayEvent>* dwEv);
     void setNoReminderFurther(int v);
     bool holdsReminders(int v, int lane) const;
@@ -1920,6 +1923,7 @@ public:
         enum Kind { LANE_SPEED, LANE_PERMISSIONS, TLS_PROGRAM, EDGE_REFRESH } kind;
         int target;
         double value = 0;
+        bool speedModified = true;  // MSLane::setMaxSpeed defaults to a dynamic override.
         bool transient = false;  // a permission change of a rerouter (MSLane::setPermissions with a transient id)
         std::vector<Phase> phases;
     };
@@ -1949,6 +1953,7 @@ public:
     void integrate();
     void rebuildPartials();
     void writeTripinfo(int v, bool unfinished = false, bool teleported = false);
+    Measurements sensors;
     XmlOutput xmlTrip, xmlFcd, xmlSummary;
     int xmlLoaded = 0, xmlDiscarded = 0;
     Time xmlDepartDelay = 0, xmlTravelTime = 0;

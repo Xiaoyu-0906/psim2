@@ -222,7 +222,7 @@ class Launcher(unittest.TestCase):
         args = ["-n", self.net, "-a", add, "-e1"]
         strict = self.launch(*args, "--no-warnings")
         self.assertEqual(strict.returncode, 1)
-        self.assertIn("requested additional outputs are not implemented: e3Detector (1), edgeData (1), "
+        self.assertIn("requested additional outputs are not implemented: e3Detector (1), "
                       "inductionLoop (2), timedEvent (1); additional elements are not implemented: "
                       "WAUT (1), vaporizer (1).", strict.stderr)
         discarded = self.input / "discarded.add.xml"

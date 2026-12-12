@@ -82,6 +82,7 @@ void Sim::transferAdd(int v, bool parking) {
         if (edFile != nullptr) {
             edEntered[k.lane]++;  // NOTIFICATION_TELEPORT
         }
+        if (sensors.active()) sensors.crossing(*this, v, k.lane, Crossing::Enter);
         x.teleportLoopLane = k.lane;
         loopNotifyEnterNow(v, k.lane);
         if (railActive) {
@@ -502,6 +503,9 @@ void Sim::checkTransfers() {
         if (x.proceedTime < 0) {
             x.proceedTime = now + TIME2STEPS(currentTravelTime(*this, e, TELEPORT_MIN_SPEED));
         } else if (x.proceedTime < now) {
+            if (sensors.active()) {
+                sensors.crossing(*this, v, x.teleportLoopLane, nextEdge < 0 ? Crossing::Teleport : Crossing::Leave);
+            }
             if (!laneLoops[x.teleportLoopLane].empty()) {
                 // leaveLane(NOTIFICATION_TELEPORT_CONTINUATION / NOTIFICATION_TELEPORT_ARRIVED)
                 std::vector<DetEvent> ev;
@@ -529,6 +533,7 @@ void Sim::checkTransfers() {
                 // MSVehicle::enterLaneAtMove(onTeleporting): reminders see NOTIFICATION_TELEPORT
                 edEntered[kin[v].lane]++;
             }
+            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Enter);
             x.teleportLoopLane = kin[v].lane;
             loopNotifyEnterNow(v, kin[v].lane);
             if (railActive) {

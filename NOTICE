@@ -59,3 +59,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+psim2/measurements.cpp adapts the integration and interval statistics of
+Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net and MSCFModel (EPL-2.0).
+Distribution filters follow MSDetectorFileOutput. Speed sign resets in
+rerouter.cpp and edit.cpp follow MSLaneSpeedTrigger and MSLane (EPL-2.0).

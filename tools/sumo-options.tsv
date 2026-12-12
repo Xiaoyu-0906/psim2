@@ -103,8 +103,8 @@ lanechange-output.xy	BOOL		unsupported	false	output
 stop-output	FILE		unsupported		output
 stop-output.write-unfinished	BOOL		unsupported	false	output
 collision-output	FILE		unsupported		output
-edgedata-output	FILE		unsupported		output
-lanedata-output	FILE		unsupported		output
+edgedata-output	FILE		launcher		output
+lanedata-output	FILE		launcher		output
 statistic-output	FILE	statistics-output	unsupported		output
 deadlock-output	FILE		unsupported		output
 save-state.times	STR[]		unsupported		output

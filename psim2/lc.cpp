@@ -667,6 +667,10 @@ void Sim::changeLanes() {
                 }
             }
             for (const LaneChangeEvent& ev : lcEventsPerEdge[e]) {
+                if (sensors.active()) {
+                    if (!ev.aliased) sensors.crossing(*this, ev.veh, ev.from, Crossing::From);
+                    sensors.crossing(*this, ev.veh, ev.to, Crossing::To);
+                }
                 if (opt.lcOutput) {
                     lcEvents.push_back(ev);
                 } else {

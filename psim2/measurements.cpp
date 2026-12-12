@@ -1,0 +1,269 @@
+// Adapted from Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net and MSCFModel
+// (DLR and contributors, EPL-2.0). See NOTICE.
+#include "model.hpp"
+#include <sstream>
+
+namespace ps {
+namespace {
+using Fields = std::map<std::string, std::string>;
+Fields fields(const std::string& definition) {
+    Fields result;
+    std::istringstream input(definition);
+    for (std::string part; std::getline(input, part, '\t'); ) {
+        const auto pos = part.find('=');
+        if (pos == std::string::npos) throw std::runtime_error("invalid measurement definition");
+        result.emplace(part.substr(0, pos), part.substr(pos + 1));
+    }
+    return result;
+}
+std::set<std::string> words(const std::string& value) {
+    std::istringstream input(value);
+    std::set<std::string> result;
+    for (std::string word; input >> word;) result.insert(word);
+    return result;
+}
+double number(const Fields& def, const char* field, double fallback) {
+    auto found = def.find(field);
+    return found == def.end() ? fallback : std::stod(found->second);
+}
+double speedAt(double time, double oldSpeed, double distance) {
+    if (!BALLISTIC) return DIST2SPEED(distance);
+    if (distance <= 0) return 0;
+    const double a = distance < TS * oldSpeed / 2 ? -oldSpeed * oldSpeed / (2 * distance)
+                                                  : 2 * (distance / TS - oldSpeed) / TS;
+    return oldSpeed + a * time;
+}
+// The front and the whole vehicle can leave in different intervals. Integrate
+// the length on the lane at the four crossings, including a lane shorter than the vehicle.
+double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
+    const int v = m.veh;
+    const Veh& x = s.veh[v];
+    const Kin& k = s.kin[v];
+    const double len = s.net.lanes[m.lane].length, body = s.vt(v).length;
+    const double p = k.pos - x.lastStepDist + m.offset, q = k.pos + m.offset, speed = k.speed;
+    double a = 0, b = 0, c = q <= len ? TS : 0, d = TS;
+    double enter = BALLISTIC ? x.prevSpeed : speed, leave = speed;
+    double sample = TS, front = p > len ? 0 : TS;
+    if (p < 0 && q >= 0) {
+        a = cf::passingTime(p, 0, q, x.prevSpeed, speed);
+        front = sample = TS - a;
+        enter = speedAt(a, x.prevSpeed, q - p);
+    }
+    if (p < body && q > body) b = cf::passingTime(p - body, 0, q - body, x.prevSpeed, speed);
+    else if (q <= body) b = TS;
+    if (q - body > len && p - body <= len) {
+        d = cf::passingTime(p - body, len, q - body, x.prevSpeed, speed);
+        sample -= TS - d;
+        if (std::fabs(sample) < NUMERICAL_EPS) sample = 0;
+        leave = speedAt(d, x.prevSpeed, q - p);
+    }
+    if (sample <= 0 || p - body > len) return DMAX;
+    if (q > len && p <= len) {
+        c = cf::passingTime(p, len, q, x.prevSpeed, speed);
+        front -= TS - c;
+        if (std::fabs(front) < NUMERICAL_EPS) front = 0;
+    }
+    const auto covered = [&](double z) { return std::max(0., std::min({len, body, body - (z - len), z})); };
+    const double start = covered(p), end = covered(q);
+    double area;
+    if (b < c) {
+        area = (b - a) * (std::min(body, q) + start) * .5 + (c - b) * body + (d - c) * (body + end) * .5;
+    } else {
+        const double mid = c == a ? start : (c == d ? end : len);
+        area = (c - a) * (mid + start) * .5 + (b - c) * mid + (d - b) * (mid + end) * .5;
+    }
+    const double clipped = std::min(q, len) - std::max(p, 0.);
+    sum.sample = sample;
+    sum.front = front;
+    sum.frontDist = BALLISTIC ? std::max(0., clipped) : front * speed;
+    sum.dist = BALLISTIC ? clipped + std::min(std::max(0., q - len), body) : sample * speed;
+    sum.occupied = area / TS * TS;
+    sum.length = sample * body;
+    sum.shortest = s.vt(v).lengthWithGap();
+    if (s.isStopped(v)) return DMAX;
+    const double mean = (enter + leave) * .5;
+    const double vmax = s.laneVehMaxSpeed(k.lane, v);
+    if (vmax > 0) sum.loss = sample * std::max(0., vmax - mean) / vmax;
+    return mean;
+}
+}  // namespace
+
+void Measurements::open(const Sim& s) {
+    for (const auto& definition : s.opt.measurements) {
+        auto f = fields(definition);
+        auto& file = files[f.at("file")];
+        if (!file.file) file.open(f.at("file"), "meandata", "meandata_file.xsd");
+        MeanOutput& o = means.emplace_back();
+        o.out = file.file;
+        o.id = f.at("id");
+        o.lanes = f.at("kind") == "laneData";
+        o.exclude = f["excludeEmpty"] == "true" || f["excludeEmpty"] == "modified";
+        o.modified = f["excludeEmpty"] == "modified";
+        o.defaults = o.modified || f["excludeEmpty"] == "defaults" || f["excludeEmpty"] == "default";
+        o.start = TIME2STEPS(number(f, "begin", s.opt.begin));
+        const double end = number(f, "end", s.opt.end);
+        if (end >= 0) o.end = TIME2STEPS(end);
+        o.period = f.count("period") ? TIME2STEPS(number(f, "period", 0)) : o.end - o.start;
+        if (o.period <= 0 || o.end <= o.start) throw std::runtime_error("invalid interval for " + o.id);
+        // MSMeanData discards the first partial interval if the simulation starts late.
+        if (o.start < s.now) {
+            const Time elapsed = s.now - o.start;
+            o.start += (elapsed / o.period) * o.period;
+            if (elapsed % o.period) o.start += o.period;
+        }
+        o.threshold = number(f, "speedThreshold", HALTING_SPEED);
+        o.cap = number(f, "maxTraveltime", 100000);
+        o.minimum = number(f, "minSamples", 0);
+        o.attributes = words(f["writeAttributes"]);
+        o.types = words(f["vTypes"]);
+        // MSDetectorFileOutput::vehicleApplies also matches distribution membership.
+        for (const auto& dist : s.typeDists) {
+            if (o.types.count(dist.first)) {
+                for (const auto& member : dist.second) o.types.insert(s.types.at(member.first).id);
+            }
+        }
+        // NLHandler::addEdgeLaneMeanData keeps the user's order, including repeats.
+        std::istringstream requested(f["edges"]);
+        for (std::string id; requested >> id;) {
+            auto it = s.net.edgeIdx.find(id);
+            if (it == s.net.edgeIdx.end()) throw std::runtime_error("unknown measurement edge " + id);
+            o.edges.push_back(it->second);
+        }
+        if (o.edges.empty()) {
+            for (size_t i = 0; i < s.net.edges.size(); ++i) {
+                const Edge& e = s.net.edges[i];
+                if (!e.lanes.empty() && (e.isNormal() || (f["withInternal"] == "true" && e.internal))) {
+                    o.edges.push_back(static_cast<int>(i));
+                }
+            }
+        }
+        o.sums.resize(s.net.lanes.size());
+    }
+    // MSDetectorControl visits (period, begin) keys in order for a shared output file.
+    std::stable_sort(means.begin(), means.end(), [](const MeanOutput& a, const MeanOutput& b) {
+        return std::tie(a.period, a.start) < std::tie(b.period, b.start);
+    });
+}
+
+bool MeanOutput::accepts(const Sim& s, int v) const {
+    return s.now >= start && start < end && (types.empty() || types.count(s.vt(v).id));
+}
+void MeanValues::add(const MeanValues& x) {
+    sample += x.sample;
+    front += x.front;
+    dist += x.dist;
+    frontDist += x.frontDist;
+    length += x.length;
+    wait += x.wait;
+    loss += x.loss;
+    occupied += x.occupied;
+    shortest = std::min(shortest, x.shortest);
+    for (size_t i = 0; i < count.size(); ++i) count[i] += x.count[i];
+}
+void Measurements::crossing(const Sim& s, int v, int lane, Crossing event) {
+    // MSMeanData_Net only counts notifyLeave on the vehicle's current lane.
+    // A teleport can retain another lane's reminders until the next change.
+    if (s.veh[v].aliasLane == lane) return;
+    for (auto& o : means) {
+        if (!o.accepts(s, v)) continue;
+        auto& counts = o.sums[lane].count;
+        ++counts[static_cast<int>(event)];
+        if (event == Crossing::Teleport || event == Crossing::Vaporize) ++counts[static_cast<int>(Crossing::Leave)];
+    }
+}
+void Measurements::collect(const Sim& s) {
+    for (const auto& lane : moves) {
+        for (const auto& m : lane) {
+            MeanValues delta;
+            const double mean = integrateMove(s, m, delta);
+            delta.count[static_cast<int>(Crossing::Enter)] = m.entered;
+            delta.count[static_cast<int>(Crossing::Leave)] = m.left;
+            for (auto& o : means) {
+                if (!o.accepts(s, m.veh)) continue;
+                delta.wait = mean < o.threshold ? delta.sample : 0;
+                o.sums[m.lane].add(delta);
+            }
+        }
+    }
+}
+
+void MeanOutput::row(const std::string& name, const MeanValues& x, double duration, double len,
+                     double limit, int n, bool sublane) const {
+    std::fprintf(out, "%s id=\"%s\"", lanes ? "            <lane" : "        <edge", xmlEscape(name).c_str());
+    const auto wanted = [&](const char* key) { return attributes.empty() || attributes.count(key); };
+    const auto attr = [&](const char* key, double value) {
+        if (wanted(key)) std::fprintf(out, " %s=\"%.2f\"", key, value);
+    };
+    const bool have = x.sample > minimum;
+    const double bound = sublane ? DMAX : 1000. * n / std::max(NUMERICAL_EPS, x.shortest);
+    const double density = std::min(bound, x.front / duration * 1000. / len);
+    const double fallback = defaults ? limit : 0;
+    attr("sampledSeconds", x.sample);
+    if (have && x.frontDist > NUMERICAL_EPS) attr("traveltime", std::min(cap, len * x.front / x.frontDist));
+    else if (defaults && limit > 0) attr("traveltime", len / limit);
+    if (have) {
+        attr("overlapTraveltime", x.dist > 0 ? std::min(cap, (len + x.length / x.sample) * x.sample / x.dist) : cap);
+        attr("density", density);
+    }
+    if (x.sample > 0) attr("overlapDensity", std::min(bound, x.sample / duration * 1000. / len));
+    if (have) {
+        attr("laneDensity", density / n);
+        attr("occupancy", x.occupied / duration / len / n * 100.);
+        attr("waitingTime", x.wait);
+        attr("timeLoss", x.loss);
+    }
+    if (have || defaults) {
+        const double speed = have ? x.dist / x.sample : fallback;
+        attr("speed", speed);
+        attr("speedRelative", limit == 0 ? 0 : speed / limit);
+    }
+    static const char* const names[] = {"departed", "arrived", "entered", "left", "laneChangedFrom", "laneChangedTo",
+                                         "vaporized", "teleported"};
+    for (size_t i = 0; i < x.count.size(); ++i) {
+        if ((i < 6 || x.count[i]) && wanted(names[i])) std::fprintf(out, " %s=\"%d\"", names[i], x.count[i]);
+    }
+    if (have) attr("flow", density * (x.front > minimum ? x.frontDist / x.front : fallback) * 3.6);
+    attr("distance", x.frontDist);
+    std::fputs("/>\n", out);
+}
+void MeanOutput::write(const Sim& s, Time until) {
+    std::fprintf(out, "    <interval begin=\"%s\" end=\"%s\" id=\"%s\">\n",
+                 formatSumoTime(STEPS2TIME(start)).c_str(), formatSumoTime(STEPS2TIME(until)).c_str(), xmlEscape(id).c_str());
+    const double duration = STEPS2TIME(until - start);
+    for (const int ei : edges) {
+        const Edge& e = s.net.edges[ei];
+        MeanValues total;
+        bool include = false;
+        int driving = 0, walking = 0;
+        for (const int li : e.lanes) {
+            const Lane& l = s.net.lanes[li];
+            const auto& x = sums[li];
+            const bool show = !exclude || (modified && l.speedModified) || x.sample > 0 ||
+                              std::any_of(x.count.begin(), x.count.end(), [](int i) { return i != 0; });
+            if (lanes && show) {
+                if (!include) std::fprintf(out, "        <edge id=\"%s\">\n", xmlEscape(e.id).c_str());
+                row(l.id, x, duration, l.length, l.speed, 1, s.opt.lateralResolution > 0);
+            } else if (!lanes) {
+                total.add(x);
+                if (l.permissions & ~(VC_PEDESTRIAN | VC_WHEELCHAIR)) ++driving;
+                else if (l.permissions) ++walking;
+            }
+            include |= show;
+        }
+        if (!include) continue;
+        if (lanes) std::fputs("        </edge>\n", out);
+        else row(e.id, total, duration, e.length, s.net.lanes[e.lanes.front()].speed,
+                 driving ? driving : std::max(1, walking), s.opt.lateralResolution > 0);
+    }
+    std::fill(sums.begin(), sums.end(), MeanValues{});
+    std::fputs("    </interval>\n", out);
+    start = until;
+}
+void Measurements::flush(const Sim& s, Time until, bool closing) {
+    for (auto& o : means) {
+        if (until <= o.start || o.start > o.end - DELTA_T) continue;
+        if (closing || until - o.start >= o.period) o.write(s, until);
+    }
+    if (closing) for (auto& file : files) file.second.close();
+}
+}  // namespace ps

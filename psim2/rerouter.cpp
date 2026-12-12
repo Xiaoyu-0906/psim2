@@ -149,6 +149,9 @@ void Sim::initSpeedSigns() {
                 e.kind = EditRequest::LANE_SPEED;
                 e.target = lane;
                 e.value = sp == "-" ? defaultSpeed : sceneNumber(sp);
+                // MSLaneSpeedTrigger::processCommand releases the class-specific cap on reset.
+                if (e.value < 0) e.value = defaultSpeed;
+                e.speedModified = e.value != defaultSpeed;
                 scheduledEdits.push_back({eventStep(t), e});
             }
         }

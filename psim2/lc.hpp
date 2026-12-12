@@ -513,13 +513,14 @@ struct LaneChanger {
                 s.loopNotifyLeave(v, k.further[i], det);
             }
         }
+        const bool aliased = x.aliasLane == source;
         x.aliasLane = x.aliasLoopLane = -1;  // leaveLane removed all detector reminders
         s.lanes[source].brutto -= T(v).lengthWithGap();
         s.lanes[source].netto -= T(v).length;
         if (s.opt.lcOutput) {
-            events.push_back({STEPS2TIME(s.now), v, source, targetLane, k.pos, k.speed, x.lc.ownState & ~(LCA_RIGHT | LCA_LEFT)});
+            events.push_back({STEPS2TIME(s.now), v, source, targetLane, k.pos, k.speed, x.lc.ownState & ~(LCA_RIGHT | LCA_LEFT), aliased});
         } else {
-            events.push_back({STEPS2TIME(s.now), v, source, targetLane, 0, 0, 0});
+            events.push_back({STEPS2TIME(s.now), v, source, targetLane, 0, 0, 0, aliased});
         }
         // MSVehicle::enterLaneAtLaneChange
         k.lane = targetLane;

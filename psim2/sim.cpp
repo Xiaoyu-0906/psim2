@@ -807,6 +807,7 @@ void Sim::executeMovements() {
     laneDet.resize(n);
     laneStop.resize(n);
     laneEd.resize(n);
+    if (sensors.active()) sensors.moves.resize(n);
     laneAlight.resize(n);
     if (railActive) {
         dwEvents.resize(n);
@@ -837,6 +838,8 @@ void Sim::executeMovements() {
         det.clear();
         stopEv.clear();
         laneEd[i].clear();
+        auto* samples = sensors.active() ? &sensors.moves[i] : nullptr;
+        if (samples) samples->clear();
         L.outbox.clear();
         L.arrived.clear();
         L.arrivedLaneVehicles.clear();
@@ -847,7 +850,7 @@ void Sim::executeMovements() {
         for (int j = (int)L.vehs.size() - 1; j >= 0; --j) {
             const int v = L.vehs[j];
             veh[v].emergencyStop = false;
-            executeMove(v, det, stopEv, edFile != nullptr ? &laneEd[i] : nullptr, railActive ? &dwEvents[i] : nullptr);
+            executeMove(v, det, stopEv, edFile != nullptr ? &laneEd[i] : nullptr, samples, railActive ? &dwEvents[i] : nullptr);
             if (veh[v].extra.p != nullptr && (!veh[v].extra.p->riders.empty() || veh[v].extra.p->ridersStopped
                                               || !veh[v].extra.p->cargo.empty() || veh[v].extra.p->cargoStopped)) {
                 // MSDevice_Transportable::notifyMove (a move reminder); the lane holds the vehicles that did not leave yet
@@ -1015,6 +1018,7 @@ void Sim::integrate() {
         det.insert(det.end(), laneDet[i].begin(), laneDet[i].end());
     }
     applyDetEvents(det);
+    if (sensors.active()) sensors.collect(*this);
     if (edFile != nullptr) {
         for (size_t i = 0; i < activeLanes.size(); ++i) {
             for (const EdSample& e : laneEd[i]) {
@@ -1107,6 +1111,7 @@ void Sim::integrate() {
             x.status = VehStatus::ARRIVED;
             x.arrivalTime = STEPS2TIME(now);
             const int arrivalLane = kin[v].lane;
+            if (sensors.active()) sensors.crossing(*this, v, arrivalLane, Crossing::Arrive);
             removeFromNet(v);
             writeTripinfo(v);
             // (the riders leave while the lane still holds the vehicle: MSVehicle::onRemovalFromNet)
@@ -1118,10 +1123,12 @@ void Sim::integrate() {
             nArrived++;
         }
         for (int v : L.parked) {
+            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Leave);
             transferAdd(v, !veh[v].jumping);
         }
         if (L.teleportVeh >= 0) {
             const int v = L.teleportVeh;
+            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Teleport);
             if (L.teleportReason == 'w') {
                 nTeleWrongLane++;
             } else if (L.teleportReason == 'y') {
@@ -1414,6 +1421,7 @@ void Sim::stepOnce() {
         flushLaneChanges();
     }
     const Time next = now + DELTA_T;
+    if (sensors.active()) sensors.flush(*this, next);
     if (edFile != nullptr && next % TIME2STEPS(opt.edgedataPeriod) == 0) {
         writeEdgeData(STEPS2TIME(next) - opt.edgedataPeriod, STEPS2TIME(next));
         edLastEnd = next;
@@ -1680,6 +1688,7 @@ void Sim::writeUnfinishedTrips() {
 }
 
 void Sim::beginRun() {
+    sensors.open(*this);
     xmlTrip.open(opt.xmlTripPath, "tripinfos", "tripinfo_file.xsd");
     xmlFcd.open(opt.xmlFcdPath, "fcd-export", "fcd_file.xsd");
     xmlSummary.open(opt.xmlSummaryPath, "summary", "summary_file.xsd");
@@ -1736,6 +1745,7 @@ void Sim::run() {
 }
 
 void Sim::finishRun() {
+    if (sensors.active()) sensors.flush(*this, now, true);
     if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
     // Native final reports use the index and timestamp of the last executed step.
     if (step > 0) { --step; now -= DELTA_T; }

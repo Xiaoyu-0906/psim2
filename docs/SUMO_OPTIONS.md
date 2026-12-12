@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request detector, edgeData, laneData, probe or timed-event output, or that contain calibrators, WAUTs, vaporizers or includes, require `--psim2.allow-unsupported` to continue without them.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs, vaporizers or includes, require `--psim2.allow-unsupported` to continue without them.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
@@ -106,8 +106,8 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--stop-output` |  | FILE | Unsupported |
 | `--stop-output.write-unfinished` |  | BOOL | Unsupported |
 | `--collision-output` |  | FILE | Unsupported |
-| `--edgedata-output` |  | FILE | Unsupported |
-| `--lanedata-output` |  | FILE | Unsupported |
+| `--edgedata-output` |  | FILE | Launcher |
+| `--lanedata-output` |  | FILE | Launcher |
 | `--statistic-output` | statistics-output | FILE | Unsupported |
 | `--deadlock-output` |  | FILE | Unsupported |
 | `--save-state.times` |  | STR[] | Unsupported |

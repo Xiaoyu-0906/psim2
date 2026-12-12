@@ -13,7 +13,7 @@ def options_document():
             "`--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console "
             "log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that "
             "request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` "
-            "is set. Additional files that request detector, edgeData, laneData, probe or timed-event output, "
+            "is set. Additional files that request unsupported detector, probe or timed-event output, "
             "or that contain calibrators, WAUTs, vaporizers or includes, require "
             "`--psim2.allow-unsupported` to continue without them.", "",
             "| Option | Aliases | Type | Handling |", "|---|---|---|---|"]

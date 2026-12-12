@@ -73,7 +73,7 @@ void Sim::applyEdits() {
             case EditRequest::LANE_SPEED:
                 // MSLane::setMaxSpeed: no derived data besides the brake distance bound
                 net.lanes[e.target].speed = e.value;
-                net.lanes[e.target].speedModified = true;
+                net.lanes[e.target].speedModified = e.speedModified;
                 break;
             case EditRequest::LANE_PERMISSIONS: {
                 net.lanes[e.target].permissions = (SVCPermissions)e.value;

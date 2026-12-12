@@ -19,7 +19,7 @@ from urllib.parse import unquote
 import psim2scen
 
 HERE = Path(__file__).resolve().parent
-XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output")
+XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output", "edgedata-output", "lanedata-output")
 FILE_LISTS = ("route-files", "additional-files", "weight-files")
 
 
@@ -190,14 +190,53 @@ def save_configuration(values, table, sources):
 # SUMO additional elements that the converter skips. Each output element writes the file named by
 # its "file" attribute ("dest" for timedEvent). Each input element changes traffic or loads input.
 UNWRITTEN_OUTPUTS = {"e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector", "e3Detector",
-                     "entryExitDetector", "instantInductionLoop", "edgeData", "laneData", "routeProbe",
+                     "entryExitDetector", "instantInductionLoop", "routeProbe",
                      "vTypeProbe", "timedEvent"}
 IGNORED_INPUTS = {"calibrator", "WAUT", "wautJunction", "vaporizer", "include"}
 
 
-def check_additional_files(files, allow, quiet):
-    if not files or (allow and quiet):
-        return
+MEAN_KEYS = set("id file period freq begin end excludeEmpty withInternal minSamples maxTraveltime vTypes "
+                "writeAttributes edges speedThreshold type".split())
+MEAN_ATTRIBUTES = set("sampledSeconds traveltime overlapTraveltime density overlapDensity laneDensity occupancy "
+                      "waitingTime timeLoss speed speedRelative departed arrived entered left laneChangedFrom "
+                      "laneChangedTo vaporized teleported flow distance".split())
+
+
+def measurement(tag, attributes, path, prefix):
+    fields = dict(attributes)
+    if not fields.get("id") or not fields.get("file"):
+        raise ValueError(f"{tag} needs id and file")
+    unknown = set(fields) - MEAN_KEYS
+    if unknown or fields.get("type", "") not in ("", "traffic", "performance"):
+        raise ValueError(f"unsupported {tag} type or attributes: {fields.get('type', '')} {' '.join(sorted(unknown))}")
+    extra = set(fields.get("writeAttributes", "").split()) - MEAN_ATTRIBUTES
+    if extra:
+        raise ValueError(f"unsupported {tag} writeAttributes: {' '.join(sorted(extra))}")
+    if "freq" in fields:
+        if "period" in fields:
+            raise ValueError(f"{tag} cannot specify both period and freq")
+        fields["period"] = fields.pop("freq")
+    for key in fields.keys() & {"period", "begin", "end", "minSamples", "maxTraveltime", "speedThreshold"}:
+        fields[key] = scalar("TIME" if key in ("period", "begin", "end") else "FLOAT", fields[key])
+        if (key != "end" and float(fields[key]) < 0) or (key == "period" and float(fields[key]) < .001):
+            raise ValueError(f"invalid {tag} {key}")
+    if "withInternal" in fields:
+        fields["withInternal"] = scalar("BOOL", fields["withInternal"])
+    if fields.get("excludeEmpty", "false") not in ("default", "defaults", "modified"):
+        fields["excludeEmpty"] = scalar("BOOL", fields.get("excludeEmpty", "false"))
+    target = fields["file"]
+    if target not in ("stdout", "stderr", "NUL", "nul", "/dev/null"):
+        p = Path(path).parent / target
+        fields["file"] = os.path.abspath(str(p.parent) + os.sep + prefix + p.name)
+    if any(any(c in x for c in "\t\r\n") for x in fields.values()):
+        raise ValueError("unexpected control character in measurement")
+    return "\t".join([f"kind={tag}", *(f"{k}={v}" for k, v in fields.items())])
+
+
+def check_additional_files(files, allow, quiet, prefix=""):
+    definitions = []
+    if not files:
+        return definitions
     for path in files.split(","):
         outputs, inputs = Counter(), Counter()
         with psim2scen.open_xml(path) as src:
@@ -206,6 +245,14 @@ def check_additional_files(files, allow, quiet):
             for event, element in events:
                 if event == "end":
                     target = element.get("dest" if element.tag == "timedEvent" else "file")
+                    if element.tag in ("edgeData", "laneData") and target not in ("NUL", "nul", "/dev/null"):
+                        try:
+                            definitions.append(measurement(element.tag, element.attrib, path, prefix))
+                        except ValueError as err:
+                            if not allow:
+                                raise ValueError(f"{path}: {err}") from err
+                            if not quiet:
+                                print(f"Warning: {path}: {err}", file=sys.stderr)
                     # SUMO discards output written to NUL.
                     if element.tag in UNWRITTEN_OUTPUTS and target not in (None, "", "NUL", "nul", "/dev/null"):
                         outputs[element.tag] += 1
@@ -220,7 +267,9 @@ def check_additional_files(files, allow, quiet):
             message = f"{path}: {'; '.join(problems)}."
             if not allow:
                 raise ValueError(message)
-            print(f"Warning: {message}", file=sys.stderr)
+            if not quiet:
+                print(f"Warning: {message}", file=sys.stderr)
+    return definitions
 
 
 def digest(files, flags):
@@ -273,6 +322,10 @@ def prepare(argv, resources=None):
     if not argv or v.get("help") == "true":
         print("Usage: psim2-sumo -c FILE | -n NET [-r ROUTES] [-a ADDITIONAL] [SUMO options]\n"
               "Use --psim2.sumo-order for single-thread reference comparisons. See docs/SUMO_OPTIONS.md.")
+        # sumolib.get_long_option_names (e.g. duaIterate) discovers one flag per line.
+        for opt in dict.fromkeys(table.values()):
+            if opt.mode not in ("ignore", "unsupported"):
+                print(f"  --{opt.name} {opt.kind}")
         return None
     if v.get("version") == "true":
         print("psim2 (SUMO 1.28.0 compatibility)")
@@ -319,8 +372,19 @@ def prepare(argv, resources=None):
                 engine.extend(args)
     if "net-file" not in v:
         raise ValueError("No network file specified with -n or -c.")
-    check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
-                           v.get("no-warnings") == "true")
+    definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
+                                         v.get("no-warnings") == "true", prefix)
+    for kind in ("edgeData", "laneData"):
+        name = kind.lower() + "-output"
+        if v.get(name):
+            definitions.append(measurement(kind, {"id": "DEFAULT_" + kind.upper(), "file": v[name],
+                                                   "excludeEmpty": "true"}, ".", ""))
+    occupied = {v[name] for name in XML_OUTPUTS if v.get(name) and name not in ("edgedata-output", "lanedata-output")}
+    for definition in definitions:
+        dest = dict(item.split("=", 1) for item in definition.split("\t"))["file"]
+        if dest in occupied:
+            raise ValueError(f"Measurement conflicts with another XML output: {dest}")
+        engine.extend(["--measurement", definition])
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])

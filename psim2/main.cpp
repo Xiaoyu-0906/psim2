@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
             };
             if (a == "--sumo-mode") o.sumoMode = true;
             else if (a == "--tripinfo-output") o.xmlTripPath = next();
+            else if (a == "--measurement") o.measurements.push_back(next());
             else if (a == "--fcd-output") o.xmlFcdPath = next();
             else if (a == "--summary-output") o.xmlSummaryPath = next();
             else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));

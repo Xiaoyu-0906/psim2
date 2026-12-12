@@ -416,6 +416,7 @@ def main(argv=None, *, quiet=False):
     init_replaced = set()  # trips whose initial routing replaces the loaded route in any case
     rerouters = []       # (attributes, intervals)
     rerouter_ids = set()
+    measurement_types = set()
     speed_signs = []     # (id, lanes, ["time:speed"])
     anon = 0
     order = 0
@@ -574,6 +575,8 @@ def main(argv=None, *, quiet=False):
                 if el.tag == "access" and (parent is None or parent.tag not in (
                         "busStop", "trainStop", "containerStop", "chargingStation", "parkingArea")):
                     raise ValueError("Could not add access outside a stopping place.")
+                if el.tag in ("edgeData", "laneData", "inductionLoop", "e1Detector"):
+                    measurement_types.update(el.get("vTypes", "").split())
                 if el.tag == "preference":
                     # NLHandler: routing preference of a routing type (for classes, types or everybody)
                     preferences.append("PREFERENCE %s %s %s %s\n" % (
@@ -1027,7 +1030,8 @@ def main(argv=None, *, quiet=False):
                         used_types.add("DEFAULT_VEHTYPE")
                     if "bicycle" in modes:
                         used_types.add("DEFAULT_BIKETYPE")
-    used_dists = sorted(t for t in used_types if t in type_dists)
+    # A filter may refer to a distribution even if every vehicle names a concrete type.
+    used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
     used_routes = sorted({v[4] for v in vehicles} | {f[4] for f in flows} | set(full_route_of.values())
                          | {r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "ROUTE"})
