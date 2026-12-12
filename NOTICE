@@ -14,6 +14,17 @@ MSVehicleType, MSDevice_Routing, MSEdge and MSBaseVehicle. The class-specific
 speed cap in model.hpp follows MSLane::getVehicleMaxSpeed. Stop handling in
 stops.cpp and routing.cpp follows MSStop and MSBaseVehicle::getStopEdges.
 Lane ordering in lc.cpp follows MSEdgeControl::changeLanes.
+The simultaneous departure and incremental load schedule in psim2scen.py
+and sim.cpp follows SUMORouteLoaderControl, SUMORouteLoader and
+MSVehicleContainer. The arrival and waiting behavior in sim.cpp and
+transport.cpp follows MSVehicleControl and MSTransportableControl.
+Junction waiting thresholds in cf.hpp, sim.cpp, psim2scen.py and move.cpp
+follow MSVehicle::keepClear and SUMOVehicleParserHelper. Waiting intervals
+in rerouter.cpp follow MSVehicle::WaitingTimeCollector.
+Long-vehicle footprints in move.cpp and lateral.cpp and opposing leaders in
+sublane.cpp follow MSVehicle and MSLeaderInfo. Pedestrian direction and
+sidewalk handling in peds.cpp follows MSPModel_Striping. These are Eclipse
+SUMO 1.28.0 algorithms (DLR and contributors, EPL-2.0).
 Vehicle induction loops in induction.cpp and measurements.cpp follow
 MSInductLoop, MSDetectorControl and NLDetectorBuilder (SUMO 1.28.0, EPL-2.0).
 Vehicle, person and statistics output in vehicle_output.cpp, xml_output.cpp,

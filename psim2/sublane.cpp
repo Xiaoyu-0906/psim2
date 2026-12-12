@@ -431,7 +431,7 @@ struct SublaneChanger : LaneChanger {
         }
         k.posLat += latDist;
         LatState& ls = s.lat[v];
-        for (int i = 0; i < k.nFurther; i++) {
+        for (int i = 0; i < k.nFurther(); i++) {
             ls.furtherPosLat[i] += latDist;
         }
         setSpeedLat(v, DIST2SPEED(latDist));
@@ -455,7 +455,7 @@ struct SublaneChanger : LaneChanger {
         if (completedManeuver) {
             // MSVehicle::setAngle(.., straightenFurther): the further lanes are straightened
             int next = k.lane;
-            for (int i = 0; i < k.nFurther; i++) {
+            for (int i = 0; i < k.nFurther(); i++) {
                 const Link* link = net.linkTo(k.further[i], next);
                 if (link != nullptr) {
                     ls.furtherPosLat[i] = k.posLat - link->lateralShift;

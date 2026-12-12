@@ -405,6 +405,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
     } else if (tok[0] == "PWALK") {
         PStage s;
         s.kind = PStage::WALKING;
+        s.hasArrivalPos = tok[5] != "-";
         for (const std::string& e : splitBy(tok[2], ',')) {
             s.route.push_back(sceneId(net.edgeIdx, e, "edge"));
         }
@@ -822,6 +823,7 @@ void Sim::stageProceed(int pi, int priorIdx) {
             niAdd(pi);
         } else {
             pedAdd(pi);
+            if (p.terminated) return;  // no sidewalk at the origin, --ignore-route-errors
         }
         nWalking++;
         s.walkCounted = true;
@@ -1359,6 +1361,15 @@ int Sim::connectedDirection(int from, int to) const {
     return PED_UNDEFINED;
 }
 
+// MSPModel_Striping::add and getNextLane distinguish missing sidewalks at the
+// origin from missing sidewalks later in a walk.
+static void missingSidewalk(const Sim& s, int pi, int edge) {
+    std::string error = "Person '" + s.persons[pi].id + "' could not find sidewalk on edge '"
+                        + s.net.edges[edge].id + "', time=" + formatSumoTime(STEPS2TIME(s.now)) + ".";
+    if (!s.opt.ignoreRouteErrors) throw std::runtime_error(error);
+    if (!s.opt.noWarnings) std::fprintf(stderr, "Warning: %s\n", error.c_str());
+}
+
 PedNextLane Sim::getNextLane(const PState& p, int currentLane, int prevLane) {
     const int currentEdge = net.lanes[currentLane].edge;
     const Edge& CE = net.edges[currentEdge];
@@ -1371,7 +1382,8 @@ PedNextLane Sim::getNextLane(const PState& p, int currentLane, int prevLane) {
     int link = -1;
     int nextDir = PED_UNDEFINED;
     if (nextRouteLane < 0 && nextRouteE >= 0) {
-        throw std::runtime_error("person " + persons[p.person].id + " could not find sidewalk on edge " + net.edges[nextRouteE].id);
+        missingSidewalk(*this, p.person, nextRouteE);
+        nextRouteLane = net.edges[nextRouteE].lanes.at(0);
     }
     if (nextRouteLane >= 0) {
         const Edge& NRE = net.edges[nextRouteE];
@@ -1570,7 +1582,9 @@ void Sim::pedAdd(int pi) {
         lane = lanes[stage.departLane];
     }
     if (lane < 0) {
-        throw std::runtime_error("person " + person.id + " could not find sidewalk on edge " + net.edges[edge].id);
+        missingSidewalk(*this, pi, edge);
+        personErase(pi);
+        return;
     }
     pstates.emplace_back();
     const int psi = (int)pstates.size() - 1;
@@ -2350,8 +2364,19 @@ void Sim::pedMoveToNextLane(int psi) {
                 stageMoveToNextEdge(q.person, q.dir, net.lanes[q.lane].edge);
                 q.wap = -1;
                 q.nli = getNextLane(q, q.lane, oldLane);
+            } else if (opt.ignoreRouteErrors && q.nli.lane >= 0 && nre >= 0) {
+                // Like MSPModel_Striping::moveToNextLane, skip the disconnected
+                // walking area. If neither endpoint connects, retain direction.
+                const Edge& from = net.edges[stage.route[stage.routeStep]];
+                const Edge& to = net.edges[nre];
+                if (to.toJ == from.fromJ || to.toJ == from.toJ) q.dir = PED_BACKWARD;
+                else if (to.fromJ == from.fromJ || to.fromJ == from.toJ) q.dir = PED_FORWARD;
+                stageMoveToNextEdge(q.person, oldDir, -1);
+                q.lane = q.nli.lane;
+                q.wap = -1;
+                q.nli = getNextLane(q, q.lane, oldLane);
             } else {
-                throw std::runtime_error("disconnected walk for person " + persons[q.person].id);
+                throw std::runtime_error("Disconnected walk for person '" + persons[q.person].id + "'.");
             }
         } else {
             q.wap = -1;
@@ -2566,7 +2591,7 @@ double Sim::vehAngle(int v) const {
     Pos p2 = t.locomotiveLength > 0 ? vehPositionAtOffset(v, -std::min(t.locomotiveLength, t.length)) : vehBackPosition(v);
     if (!p2.valid()) {
         // the back reaches out of the network: the start of the last further lane (or of the lane)
-        const Lane& B = net.lanes[kin[v].nFurther > 0 ? kin[v].further[kin[v].nFurther - 1] : kin[v].lane];
+        const Lane& B = net.lanes[kin[v].nFurther() > 0 ? kin[v].further[kin[v].nFurther() - 1] : kin[v].lane];
         p2 = geom::positionAtOffset(B.shape, 0, 0);
     }
     if (p1 != p2) {
@@ -2585,7 +2610,7 @@ Pos Sim::vehPositionAtOffset(int v, double offset) const {
         return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos + offset), 0);
     }
     double lastLength = k.pos;
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         const Lane& F = net.lanes[k.further[i]];
         offset += lastLength;
         if (F.length + offset >= 0) {
@@ -2611,9 +2636,9 @@ Pos Sim::vehBackPosition(int v) const {
         const Lane& L = net.lanes[k.lane];
         return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos - length), 0);
     }
-    if (k.nFurther > 0) {
+    if (k.nFurther() > 0) {
         // truncate to 0 if the vehicle starts on an edge that is shorter than its length
-        const int back = k.further[k.nFurther - 1];
+        const int back = k.further[k.nFurther() - 1];
         const double backPos = std::max(0.0, backPositionOnLane(v, back));
         const Lane& L = net.lanes[back];
         return geom::positionAtOffset(L.shape, L.horizontalOffset(backPos), 0);
@@ -2720,7 +2745,7 @@ void Sim::writePersonInfo(int pi) {
 void Sim::writePersonFcd(bool xml) {
     std::vector<int> ps;
     for (int pi = 0; pi < (int)persons.size(); ++pi) {
-        if (persons[pi].departed && !persons[pi].arrived && (xml || !persons[pi].container)) {
+        if (persons[pi].departed && !persons[pi].terminated && !persons[pi].arrived && (xml || !persons[pi].container)) {
             ps.push_back(pi);
         }
     }
@@ -2805,13 +2830,14 @@ void Sim::writePersonFcd(bool xml) {
             const Lane& first = net.lanes[net.edges[edge].lanes.front()];
             double elevation = 0, offset = 0, slope = 0;
             first.elevationAtOffset(pos, elevation, offset, &slope);
-            std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.2f\" y=\"%.2f\"", q.container ? "container" : "person",
-                         xmlEscape(q.id).c_str(), xy.x, xy.y);
-            if (net.haveElevation) std::fprintf(xmlFcd.file, " z=\"%.2f\"", elevation);
-            std::fprintf(xmlFcd.file, " angle=\"%.2f\" type=\"%s\" speed=\"%.2f\" pos=\"%.2f\" edge=\"%s\" slope=\"%.2f\"/>\n",
-                         geom::naviDegree(angle), xmlEscape(types[q.type].id).c_str(), speed, pos, xmlEscape(net.edges[edge].id).c_str(), slope);
+            const int digits = sumoPrecision();
+            std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.*f\" y=\"%.*f\"", q.container ? "container" : "person",
+                         xmlEscape(q.id).c_str(), digits, xy.x, digits, xy.y);
+            if (net.haveElevation) std::fprintf(xmlFcd.file, " z=\"%.*f\"", digits, elevation);
+            std::fprintf(xmlFcd.file, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" edge=\"%s\" slope=\"%.*f\"/>\n",
+                         digits, geom::naviDegree(angle), xmlEscape(types[q.type].id).c_str(), digits, speed, digits, pos, xmlEscape(net.edges[edge].id).c_str(), digits, slope);
         } else {
-            std::fprintf(pfcdFile, "%.*f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
+            std::fprintf(pfcdFile, "%.*f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", sumoPrecision(), STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
                          xy.x, xy.y, geom::naviDegree(angle), speed);
         }
     }

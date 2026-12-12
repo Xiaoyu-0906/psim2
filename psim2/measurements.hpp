@@ -26,7 +26,7 @@ struct MeanOutput {
     std::string id;
     bool lanes = false, exclude = false, defaults = false, modified = false;
     Time start = 0, end = TIME_MAX, period = TIME_MAX;
-    double threshold = HALTING_SPEED, cap = 100000, minimum = 0;
+    double threshold = HALTING_SPEED, relative = 0, cap = 100000, minimum = 0;
     std::set<std::string> attributes, types;
     std::vector<int> edges;
     std::vector<MeanValues> sums;

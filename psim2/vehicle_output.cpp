@@ -22,7 +22,7 @@ std::string decode(const std::string& text) {
     return result;
 }
 
-std::string number(double x, int precision = DELTA_T % 10 ? 3 : 2, bool prune = false) {
+std::string number(double x, int precision = sumoPrecision(), bool prune = false) {
     std::ostringstream os;
     os << std::fixed << std::setprecision(precision) << x;
     std::string result = os.str();
@@ -31,6 +31,14 @@ std::string number(double x, int precision = DELTA_T % 10 ? 3 : 2, bool prune = 
         while (result.size() > keep && result.back() == '0') result.pop_back();
     }
     return result;
+}
+
+// Explicit numbers use the output precision, resolved keywords use
+// GIVEN_VEHROUTE precision in SUMOVehicleParameter.
+bool givenNumber(const std::string& value) {
+    char* end;
+    std::strtod(value.c_str(), &end);
+    return end != value.c_str() && !*end;
 }
 
 std::string numericOrLiteral(const std::string& value) {
@@ -45,10 +53,15 @@ void attr(std::ostream& out, const std::string& key, const std::string& value) {
     out << ' ' << key << "=\"" << xmlEscape(value) << '"';
 }
 
-void stopFields(std::ostream& out, const RouteFields& fields, Time started, Time ended, bool exits) {
+void stopFields(std::ostream& out, const RouteFields& fields, Time started, Time ended, Time until, Time arrival, bool exits) {
     out << "        <stop";
     for (const auto& [key, value] : fields) {
-        if (key == "duration" || key == "until" || key == "arrival" || key == "endPos" || key == "startPos"
+        if (key == "until" && until >= 0) {
+            // Flow repetitions have distinct absolute times, even with shared route metadata.
+            attr(out, key, timeText(until));
+        } else if (key == "arrival" && arrival >= 0) {
+            attr(out, key, timeText(arrival));
+        } else if (key == "duration" || key == "until" || key == "arrival" || key == "endPos" || key == "startPos"
             || key == "posLat" || key == "speed" || key == "extension" || key == "jump") {
             attr(out, key, numericOrLiteral(value));
         } else if (key == "parking" || key == "friendlyPos" || key == "onDemand") {
@@ -107,10 +120,14 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
     bool factor = false;
     for (const auto& [key, value] : fields.vehicle) {
         if (key == "departLane") attr(out, key, std::to_string(x.departLaneActual));
-        else if (key == "departPos") attr(out, key, number(x.departPosActual, 4, true));
+        else if (key == "departPos") {
+            const bool given = givenNumber(value) || value == "stop";
+            attr(out, key, given ? number(x.departPosActual) : number(x.departPosActual, 4, true));
+        }
         else if (key == "departPosLat") attr(out, key, number(x.departLatActual));
         else if (key == "departSpeed") {
-            attr(out, key, number(x.departSpeedActual, 4, true));
+            const bool given = givenNumber(value) || value == "limit";
+            attr(out, key, given ? number(x.departSpeedActual) : number(x.departSpeedActual, 4, true));
             factor = true;
         } else if (key == "speedFactor") factor = true;
         else if (key == "arrivalPos" || key == "arrivalSpeed" || key == "arrivalPosLat") attr(out, key, numericOrLiteral(value));
@@ -118,7 +135,8 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
     }
     if (factor) attr(out, "speedFactor", number(x.speedFactor, 4));
     if (!unfinished) attr(out, "arrival", formatSumoTime(x.arrivalTime));
-    const auto& edges = routes.at(x.route);
+    // MSDevice_Vehroutes preserves the untravelled tail after arrivalEdge.
+    const auto& edges = routes.at(extra.fullRoute >= 0 ? extra.fullRoute : x.route);
     if (opt.routeLength) {
         const auto n = std::min(edges.size(), static_cast<size_t>(x.routeIdx + 1));
         const std::vector<int> part(edges.begin(), edges.begin() + n);
@@ -164,13 +182,13 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
     }
     out << "/>\n";
     if (!extra.replacedRoutes.empty()) out << "        </routeDistribution>\n";
-    size_t index = 0;
-    for (const auto& stop : extra.stopLog) {
-        if (index < fields.stops.size()) stopFields(out, fields.stops[index++], stop.started, stop.ended, opt.routeExits);
-    }
-    if (unfinished && isStopped(v) && index < fields.stops.size()) {
-        stopFields(out, fields.stops[index], x.stops.front().started, -1, opt.routeExits);
-    }
+    const auto writeStop = [&](int index, Time started, Time ended, Time until, Time arrival) {
+        if (index >= 0 && static_cast<size_t>(index) < fields.stops.size()) {
+            stopFields(out, fields.stops[index], started, ended, until, arrival, opt.routeExits);
+        }
+    };
+    for (const auto& stop : extra.stopLog) writeStop(stop.sourceIndex, stop.started, stop.ended, stop.until, stop.arrival);
+    if (unfinished && isStopped(v)) writeStop(x.stops.front().sourceIndex, x.stops.front().started, -1, x.stops.front().until, x.stops.front().arrival);
     for (const auto& [name, value] : fields.params) {
         out << "        <param";
         attr(out, "key", name);
@@ -332,7 +350,7 @@ void Sim::writeXmlPersonRoute(int pi) {
 }
 
 // MSNet::writeSummaryOutput. Iterate only departed, unfinished persons.
-void Sim::writeXmlPersonSummary() {
+void Sim::writeXmlPersonSummary(int closedAtEnd) {
     int walking = 0, riding = 0, waiting = 0, stopping = 0;
     for (int i : reportedPersons) {
         const auto& p = persons[i];
@@ -347,18 +365,19 @@ void Sim::writeXmlPersonSummary() {
                  " waitingForRide=\"%d\" riding=\"%d\" stopping=\"%d\" jammed=\"%d\" ended=\"%d\" arrived=\"%d\""
                  " teleports=\"%d\" discarded=\"%d\"/>\n",
                  timeText(now).c_str(), personsLoaded, personsInserted, walking, waiting, riding, stopping,
-                 nPedsJammed, personsTerminated, personsFinished, personTeleports, personsTerminated - personsFinished);
+                 nPedsJammed, personsTerminated + closedAtEnd, personsFinished, personTeleports, personsTerminated - personsFinished);
 }
 
 void Sim::finishVehicleOutputs() {
     if (xmlRoutes.file && opt.routeUnfinished) {
-        for (int pi = 0; pi < static_cast<int>(persons.size()); ++pi) {
-            if (persons[pi].departed && !persons[pi].terminated) writeXmlPersonRoute(pi);
-        }
+        // MSDevice_Vehroutes::writePendingOutput flushes vehicles first.
         for (int v = 0; v < static_cast<int>(veh.size()); ++v) {
             const auto status = veh[v].status;
             if ((status == VehStatus::RUNNING || status == VehStatus::PARKING || status == VehStatus::TELEPORTING)
                 && recordRoute(v)) writeXmlRoute(v, true);
+        }
+        for (int pi = 0; pi < static_cast<int>(persons.size()); ++pi) {
+            if (persons[pi].departed && !persons[pi].terminated) writeXmlPersonRoute(pi);
         }
     }
     for (const auto& item : sortedRoutes) std::fputs(item.second.c_str(), xmlRoutes.file);

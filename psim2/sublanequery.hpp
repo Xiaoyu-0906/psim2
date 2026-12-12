@@ -78,10 +78,10 @@ CriticalFollowerDistanceInfo Sim::followersOnConsecutiveT(int lane, int ego, dou
     double searchDist = net.lanes[lane].maxBrakeDist - backOffset;
     thread_local std::vector<int> egoFurther;
     egoFurther.clear();
-    for (int i = 0; i < ke.nFurther; ++i) {
+    for (int i = 0; i < ke.nFurther(); ++i) {
         egoFurther.push_back(net.lanes[ke.further[i]].edge);
     }
-    if (ke.pos < te.length && ke.nFurther == 0 && net.lanes[ke.lane].logicalPred >= 0) {
+    if (ke.pos < te.length && ke.nFurther() == 0 && net.lanes[ke.lane].logicalPred >= 0) {
         egoFurther.push_back(net.lanes[net.lanes[ke.lane].logicalPred].edge);  // on insertion
     }
     auto egoFurtherHas = [&](int e) { return std::find(egoFurther.begin(), egoFurther.end(), e) != egoFurther.end(); };

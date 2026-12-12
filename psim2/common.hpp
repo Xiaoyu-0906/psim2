@@ -21,6 +21,8 @@ namespace ps {
 // ms and TS the same in seconds (SUMO's TS macro). Both are set at load time.
 using Time = long long;
 extern Time DELTA_T;
+// MSFrame::checkOptions raises the default precision for steps finer than centiseconds.
+inline int sumoPrecision() { return DELTA_T % 10 ? 3 : 2; }
 extern double TS;
 // --step-method.ballistic (MSGlobals::gSemiImplicitEulerUpdate == !BALLISTIC), set at load time
 extern bool BALLISTIC;

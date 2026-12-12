@@ -390,6 +390,7 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
                    !net.lanes[s.lane].internal && other.endPos >= s.endPos);
         });
     }
+    s.sourceIndex = static_cast<int>(x.stops.size());
     x.stops.insert(pos, s);
 }
 

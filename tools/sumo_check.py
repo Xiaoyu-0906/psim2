@@ -25,7 +25,7 @@ TYPE_ATTRIBUTES = set("""
     emergencyDecel apparentDecel laneChangeModel carFollowModel impatience actionStepLength maxSpeedLat
     jmDriveAfterRedTime jmDriveRedSpeed jmDriveAfterYellowTime jmIgnoreFoeProb jmIgnoreFoeSpeed
     jmIgnoreJunctionFoeProb jmCrossingGap jmStoplineGap jmStoplineGapMinor jmStoplineCrossingGap jmTimegapMinor
-    jmAllwayStopWait jmStopSignWait lcMaxSpeedLatStanding lcMaxSpeedLatFactor latAlignment speedFactorPremature
+    jmAllwayStopWait jmStopSignWait jmIgnoreKeepClearTime lcMaxSpeedLatStanding lcMaxSpeedLatFactor latAlignment speedFactorPremature
     personCapacity containerCapacity boardingDuration loadingDuration boardingFactor probability parkingBadges scale
     mass massFactor maxPower maxTraction resCoef_constant resCoef_linear resCoef_quadratic curveResistance
     curveIntegration roeckl_sharp_radius roeckl_numerator roeckl_numerator_sharp roeckl_offset roeckl_offset_sharp
@@ -128,6 +128,11 @@ class Report:
         attrs = el.attrib
         for name in sorted(set(attrs) - TYPE_ATTRIBUTES):
             self.add("vType attribute", name, path, warning=name in ANNOTATIONS)
+        if "jmIgnoreKeepClearTime" in attrs:
+            try:
+                scene.keep_clear_time(attrs["jmIgnoreKeepClearTime"])
+            except ValueError as exc:
+                self.add("vType attribute", "jmIgnoreKeepClearTime", path, str(exc))
         model = attrs.get("carFollowModel", "Krauss")
         if model not in scene.CF_MODELS:
             self.add("car-following model", model, path)

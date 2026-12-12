@@ -443,11 +443,10 @@ void Sim::rerouterEnter(int v, int lane, bool laneChange) {
     }
 }
 
-// MSVehicle::WaitingTimeCollector::passTime (--waiting-time-memory 100)
-static constexpr Time WAITING_TIME_MEMORY = 100000;
-
+// MSVehicle::WaitingTimeCollector::passTime. Ages run from the oldest
+// interval to the newest. The same window applies to junctions and routing.
 void Sim::passWaitingTime(Veh& x, bool waiting) const {
-    if (!waiting && x.exr().waitIntervals.empty()) {
+    if (opt.waitingMemory == 0 || (!waiting && x.exr().waitIntervals.empty())) {
         return;
     }
     std::vector<std::pair<Time, Time>>& w = x.ex().waitIntervals;
@@ -455,7 +454,7 @@ void Sim::passWaitingTime(Veh& x, bool waiting) const {
     int cut = -1;
     for (int i = (int)w.size() - 1; i >= 0; --i) {
         w[i].first += DELTA_T;
-        if (w[i].first >= WAITING_TIME_MEMORY) {
+        if (w[i].first >= opt.waitingMemory) {
             cut = i;
             break;
         }
@@ -467,7 +466,8 @@ void Sim::passWaitingTime(Veh& x, bool waiting) const {
     if (!waiting) {
         return;
     }
-    if (!startNewInterval) {
+    // A window no longer than one step can expire the current interval.
+    if (!startNewInterval && !w.empty()) {
         w.back().first = 0;
     } else {
         w.push_back({0, DELTA_T});
@@ -478,11 +478,11 @@ void Sim::passWaitingTime(Veh& x, bool waiting) const {
 Time Sim::accumulatedWaitingTime(const Veh& x) const {
     Time total = 0;
     for (auto it = x.exr().waitIntervals.rbegin(); it != x.exr().waitIntervals.rend(); ++it) {
-        if (it->second >= WAITING_TIME_MEMORY) {
-            if (it->first >= WAITING_TIME_MEMORY) {
+        if (it->second >= opt.waitingMemory) {
+            if (it->first >= opt.waitingMemory) {
                 break;
             }
-            total += WAITING_TIME_MEMORY - it->first;
+            total += opt.waitingMemory - it->first;
         } else {
             total += it->second - it->first;
         }

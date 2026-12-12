@@ -57,11 +57,13 @@ void InductionLoop::flush(const Sim& s, Time until, bool closing) {
     const double duration = STEPS2TIME(until - start);
     if (out) {
         for (const auto& item : present) occupied += STEPS2TIME(until) - std::max(STEPS2TIME(start), item.second);
-        std::fprintf(out, "    <interval begin=\"%s\" end=\"%s\" id=\"%s\" nVehContrib=\"%d\" flow=\"%.2f\""
-                          " occupancy=\"%.2f\" speed=\"%.2f\" harmonicMeanSpeed=\"%.2f\" length=\"%.2f\" nVehEntered=\"%d\"/>\n",
+        const int precision = sumoPrecision();
+        std::fprintf(out, "    <interval begin=\"%s\" end=\"%s\" id=\"%s\" nVehContrib=\"%d\" flow=\"%.*f\""
+                          " occupancy=\"%.*f\" speed=\"%.*f\" harmonicMeanSpeed=\"%.*f\" length=\"%.*f\" nVehEntered=\"%d\"/>\n",
                      formatSumoTime(STEPS2TIME(start)).c_str(), formatSumoTime(STEPS2TIME(until)).c_str(),
-                     xmlEscape(id).c_str(), passed, passed / duration * 3600., occupied * (100. / duration),
-                     passed ? speed / passed : -1, passed ? passed / inverse : -1, passed ? length / passed : -1, entered);
+                     xmlEscape(id).c_str(), passed, precision, passed / duration * 3600., precision, occupied * (100. / duration),
+                     precision, passed ? speed / passed : -1, precision, passed ? passed / inverse : -1,
+                     precision, passed ? length / passed : -1, entered);
     }
     start = until;
     entered = passed = 0;

@@ -116,6 +116,12 @@ void Sim::applyEdits() {
                              & (k.via < 0 ? VC_ALL : net.lanes[k.via].permissions);
         }
         net.computeAllowedLanes();
+        // A failed insertion (e.g. departLane="best" during a closure) can
+        // cache continuations before the vehicle appears on any lane. Rebuild
+        // them on its next attempt, after this batch of permission changes.
+        for (int v : pending) {
+            veh[v].bestLanes.clear();
+        }
         std::sort(refreshEdges.begin(), refreshEdges.end());
         refreshEdges.erase(std::unique(refreshEdges.begin(), refreshEdges.end()), refreshEdges.end());
         for (int e : refreshEdges) {

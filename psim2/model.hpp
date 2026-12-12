@@ -47,7 +47,8 @@ struct LaneQ {
     std::vector<int> bestContinuations;  // -1 stands for SUMO's nullptr entry
 };
 constexpr int MAX_LANES = 8;
-constexpr int MAX_FURTHER = 12;
+// Preserve the historical footprint counter without truncating at this size.
+constexpr int LEGACY_FURTHER_LIMIT = 12;
 
 // MSVehicle::DriveProcessItem
 struct DriveItem {
@@ -92,21 +93,20 @@ struct Kin {
     double backPos = 0;  // MSVehicle::State::myBackPos (position of the back on the last further lane)
     int lane = -1;
     int type = 0;
-    int nFurther = 0;
-    int further[MAX_FURTHER];  // MSVehicle::myFurtherLanes (nearest first)
+    std::vector<int> further;  // MSVehicle::myFurtherLanes (nearest first)
+    int nFurther() const { return static_cast<int>(further.size()); }
     // lateral state (continuous lane changes and the sublane model): MSVehicle::State::myPosLat (offset of the
     // center from the lane center, left positive), the shadow lane and its further lanes
     double posLat = 0;
     int shadowLane = -1;
-    int nShadowFurther = 0;
-    int shadowFurther[MAX_FURTHER];
+    std::vector<int> shadowFurther;
+    int nShadowFurther() const { return static_cast<int>(shadowFurther.size()); }
 };
 
 // lateral positions only the vehicle itself needs (allocated in sublane mode): MSVehicle::myFurtherLanesPosLat,
 // MSAbstractLaneChangeModel::myShadowFurtherLanesPosLat, myNoPartiallyOccupatedByShadow
 struct LatPos {
-    double furtherPosLat[MAX_FURTHER];
-    double shadowFurtherPosLat[MAX_FURTHER];
+    std::vector<double> furtherPosLat, shadowFurtherPosLat;
 };
 struct LatState : LatPos {
     std::vector<int> noShadow;
@@ -174,6 +174,7 @@ struct StopLoads {
 // MSStop (bus stops only)
 struct Stop {
     StopLoads loads;
+    int sourceIndex = -1;   // input order, before index=fit or removal of skipped stops
     int lane = -1;
     int routeIdx = -1;      // route index of the stop edge
     double startPos = 0, endPos = 0;
@@ -251,6 +252,7 @@ struct StopRecord {
     StopLoads loads;
     int loaded = 0, loadedContainers = 0;
     std::string tripId, split;
+    int sourceIndex = -1;
 };
 
 // Explicit attributes shared by the vehicles generated from a flow.
@@ -392,8 +394,7 @@ struct Veh {
     double actionPosLat = 0, actionShadowLatOffset = 0;
     int8_t actionShadowDir = 0;
     int haveStoppedFor = -1;   // link
-    int nEnteredNormal = 0;  // normal lanes entered in the last move (edge data)
-    int enteredNormal[4];
+    std::vector<int> enteredNormal;  // normal lanes entered in the last move (CSV edge data)
     // best lanes
     std::vector<std::vector<LaneQ>> bestLanes;
     int lastBestLanesEdge = -1;          // edge index
@@ -430,8 +431,7 @@ struct Veh {
     // further lanes whose reminders (detectors, edge data) the vehicle does not hold: after a lane change
     // (enterLaneAtLaneChange) or an insertion (enterLaneAtInsertion) only the reminders of the entered lane
     // are added, not those of the lanes the back occupies
-    int nNoRem = 0;
-    int noRem[MAX_FURTHER];
+    std::vector<int> noRem;
     // vehicle routing (routing.cpp, MSDevice_Routing)
     double deviceProb = -1;      // device.rerouting.probability of the type (-1: not given)
     double periodParam = -1;     // device.rerouting.period of the vehicle or its type (-1: not given)
@@ -1208,7 +1208,7 @@ public:
     bool onLastEdge(int v) const { return veh[v].routeIdx == (int)routes[veh[v].route].size() - 1; }
     int backLane(int v) const {
         const Kin& k = kin[v];
-        return k.nFurther > 0 ? k.further[k.nFurther - 1] : k.lane;
+        return k.nFurther() > 0 ? k.further[k.nFurther() - 1] : k.lane;
     }
     // vehicle state used by neighbour queries: the live state, or during lane changing the copy
     // taken at the start of the phase until the stage of the vehicle's edge is over (lcSnapStage:
@@ -1309,7 +1309,7 @@ public:
             const Kin& k = kin[u];
             const double vlen = vt(u).length;
             double leftLength = vlen - k.pos;
-            for (int i = 0; i < k.nFurther && leftLength > 0; ++i) {
+            for (int i = 0; i < k.nFurther() && leftLength > 0; ++i) {
                 leftLength -= net.lanes[k.further[i]].length;
                 if (k.further[i] == b) {
                     f(u, len + leftLength - vlen);  // (getBackPositionOnLane(lane, true) + length)
@@ -1635,7 +1635,7 @@ public:
     void rerouterEnter(int v, int lane, bool laneChange);
     void rerouterMove(int v);
     bool hasRerouters() const { return !laneRerouters.empty(); }
-    bool trackAccumulatedWaiting = false;  // a rerouter has a time threshold (getWaitingTime(true))
+    bool trackAccumulatedWaiting = false;  // rerouter or junction waiting threshold
     void passWaitingTime(Veh& x, bool waiting) const;
     // rail rerouters (overtakingReroute, stationReroute)
     int edgeRailSignal(int e) const;
@@ -1952,7 +1952,7 @@ public:
     std::vector<std::vector<LCMessage>> lcPending;
     std::atomic<long long> nLcScheduleConflicts{0};  // vehicles reaching onto two edges of one stage
     std::atomic<int> lcMaxSpanEdges{0};              // most edges a vehicle occupies at once
-    long long nFurtherOverflow = 0;              // further lanes beyond MAX_FURTHER (not recorded)
+    long long nFurtherOverflow = 0;              // lanes beyond the old limit (now retained)
     void checkLCSchedule(int v);
     std::vector<int> lcOccupied;                 // lanes with vehicles at the start of the phase
     std::vector<char> lcEdgeMark;
@@ -2022,17 +2022,19 @@ public:
         double distance = 0;
         Time duration = 0, waiting = 0;
     } rideStats[2];
-    int personAbortWait = 0;
     std::atomic<int> emergencyBraking{0};
     bool tripStatsEnabled() const { return xmlStatistics.file && (xmlTrip.file || opt.tripStatistics); }
     void writeXmlStatistics(Time end);
     std::set<int> reportedPersons;
     int personsLoaded = 0, personsInserted = 0, personsFinished = 0, personsTerminated = 0, personTeleports = 0;
-    void writeXmlPersonSummary();
+    void writeXmlPersonSummary(int closedAtEnd = 0);
     void writeXmlStops();
     void writeXmlChange(const LaneChangeEvent& event);
     void finishVehicleOutputs();
     int xmlLoaded = 0, xmlDiscarded = 0;
+    struct LoadBatch { Time at; int vehicles, people; };
+    std::vector<LoadBatch> xmlLoads;
+    size_t xmlLoadCursor = 0;
     Time xmlDepartDelay = 0, xmlTravelTime = 0;
     void writeXmlTrip(int v, bool unfinished, bool teleported, double duration, double length, double stopped);
     void writeXmlPersonTrip(int pi, Time outputTime);

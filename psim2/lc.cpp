@@ -228,7 +228,7 @@ void Sim::endLaneChangeManeuver(int v) {
     lc.speedLat = 0;
     Kin& k = kin[v];
     k.shadowLane = -1;  // cleanupShadowLane (the partial occupations follow in rebuildPartials)
-    k.nShadowFurther = 0;
+    k.shadowFurther.clear();
     if (sublane) {
         lat[v].noShadow.clear();
     }
@@ -571,7 +571,7 @@ void Sim::changeLanes() {
     }, 256);
     // A long vehicle can span multiple tasks in one color (or in --lc-single).
     // Keep this step's snapshots and publish order, but never run its edge
-    // tasks concurrently if the footprint test failed or was truncated.
+    // tasks concurrently if the footprint test failed or exceeded the old limit.
     const bool serialEdges = nFurtherOverflow != 0 ||
                              nLcScheduleConflicts.load(std::memory_order_relaxed) != conflictsBefore;
     snapshotBrutto(lcOccupied);
@@ -637,16 +637,16 @@ void Sim::changeLanes() {
         }
         for (int v : partialChanged) {
             const Kin& before = kinSnap[v];
-            for (int i = 0; i < before.nFurther; ++i) {
+            for (int i = 0; i < before.nFurther(); ++i) {
                 affected.push_back(before.further[i]);
             }
-            for (int i = 0; i < kin[v].nFurther; ++i) {
+            for (int i = 0; i < kin[v].nFurther(); ++i) {
                 affected.push_back(kin[v].further[i]);
             }
             for (const Kin* kk : {&before, static_cast<const Kin*>(&kin[v])}) {
                 if (kk->shadowLane >= 0) {
                     affected.push_back(kk->shadowLane);
-                    affected.insert(affected.end(), kk->shadowFurther, kk->shadowFurther + kk->nShadowFurther);
+                    affected.insert(affected.end(), kk->shadowFurther.begin(), kk->shadowFurther.end());
                 }
             }
         }
@@ -734,13 +734,13 @@ void Sim::updatePartials(const std::vector<int>& changed, std::vector<int>& affe
         }), p.end());
         for (int v : changed) {
             const Kin& k = kin[v];
-            for (int i = 0; i < k.nFurther; ++i) {
+            for (int i = 0; i < k.nFurther(); ++i) {
                 if (k.further[i] == l && std::find(p.begin(), p.end(), v) == p.end()) {
                     p.push_back(v);
                 }
             }
             if (k.shadowLane >= 0 && std::find(p.begin(), p.end(), v) == p.end()
-                    && (k.shadowLane == l || std::find(k.shadowFurther, k.shadowFurther + k.nShadowFurther, l) != k.shadowFurther + k.nShadowFurther)) {
+                    && (k.shadowLane == l || std::find(k.shadowFurther.begin(), k.shadowFurther.end(), l) != k.shadowFurther.end())) {
                 p.push_back(v);
             }
         }
@@ -772,22 +772,23 @@ void Sim::snapshotBrutto(const std::vector<int>& occupied) {
 // lane-changing edges of the same stage (they would both read and move it). Called in parallel.
 void Sim::checkLCSchedule(int v) {
     const Kin& k = kin[v];
-    if (k.nFurther == 0 && k.shadowLane < 0) {
+    if (k.nFurther() == 0 && k.shadowLane < 0) {
         return;
     }
-    int edges[2 * (MAX_FURTHER + 1)];
-    int n = 0;
+    thread_local std::vector<int> edges;
+    edges.clear();
     auto add = [&](int lane) {
         if (lane < 0) return;
         const int e = net.lanes[lane].edge;
-        if (std::find(edges, edges + n, e) == edges + n) edges[n++] = e;
+        if (std::find(edges.begin(), edges.end(), e) == edges.end()) edges.push_back(e);
     };
     add(k.lane);
-    for (int i = 0; i < k.nFurther; ++i) add(k.further[i]);
+    for (int i = 0; i < k.nFurther(); ++i) add(k.further[i]);
     if (k.shadowLane >= 0) {
         add(k.shadowLane);
-        for (int i = 0; i < k.nShadowFurther; ++i) add(k.shadowFurther[i]);
+        for (int i = 0; i < k.nShadowFurther(); ++i) add(k.shadowFurther[i]);
     }
+    const int n = static_cast<int>(edges.size());
     int span = lcMaxSpanEdges.load(std::memory_order_relaxed);
     while (n > span && !lcMaxSpanEdges.compare_exchange_weak(span, n, std::memory_order_relaxed)) {
     }

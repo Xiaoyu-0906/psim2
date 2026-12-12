@@ -7,8 +7,8 @@ psim2 is a multithreaded microscopic traffic simulator for road traffic, public
 transport, pedestrians, and rail. It reimplements selected behavioral models
 from [Eclipse SUMO 1.28.0](https://github.com/eclipse-sumo/sumo/tree/v1_28_0)
 in C++17 on top of contiguous arrays and phase-parallel time steps, with only
-POSIX threads and `zlib` as dependencies. Output does not depend on the thread
-count: 1-thread and 4-thread runs produce byte-identical results.
+POSIX threads and `zlib` as dependencies. Thread-count reproducibility is checked by comparing
+one- and four-thread output files byte for byte.
 
 This is a personal experiment (`v0.1-experimental`) and is not affiliated with
 the Eclipse SUMO project or DLR. The `.psim2` scene format and command-line
@@ -101,7 +101,7 @@ finally:
 - Summary XML omits the optional per-step wall-clock `duration` field so output bytes are reproducible. Use `--duration-log.disable` on the reference SUMO process for an attribute-by-attribute comparison. Stochastic trajectories can differ because the engines use different random generators. The demonstrated signal comparisons use fixed demand and fixed vehicle parameters.
 - `tools/tracicheck.py` compares official client calls, subscriptions, thread counts and signal-control episodes. `tools/xmlcheck.py` checks all default XML attributes against SUMO and checks output bytes across psim2 thread counts. [Native diagnostic environment](docs/ENVIRONMENT.md)
 
-The 2026-12-11 deterministic comparison covered seven networks for 60 steps (51,796 recorded values) and nine 60-step signal-control episodes (8,814 observation components and rewards). The reference-order, one-thread and four-thread runs each matched SUMO, with absolute tolerance 1e-9 for doubles. The 1-thread and 4-thread recordings were byte-identical.
+The 2026-12-12 deterministic recheck on S8 covered seven networks for 60 steps (51,796 recorded values) and nine 60-step signal-control episodes (8,814 observation components and rewards). The reference-order, one-thread and four-thread runs each matched SUMO, with absolute tolerance 1e-9 for doubles. The 1-thread and 4-thread recordings were byte-identical.
 
 The [signal program guide](docs/SUMO_OUTPUTS.md#static-signal-programs) explains TraCI zero-duration phases and how to save the states actually displayed. The unchanged upstream TraCI scripts have additional stdout, stderr and output-file expectations. The selected 24 cases include save/load, mesoscopic traffic, network state dumps and verbose logs outside the supported subset. The runner exits with status 1 for any mismatch or an empty selection. Run it against the `tests/` directory of the SUMO 1.28.0 source distribution.
 
@@ -195,76 +195,114 @@ Use `--psim2.sumo-order` for the serial comparison.
 
 ## Validation
 
-### Berlin Mitte full day (BeST v2)
+Results below are local measurements on 12 December 2026, based on
+`0464345` and the uncommitted compatibility changes. They cover different
+inputs and stages of development. Run a preflight check and compare the
+traffic measures used by your own study.
 
-Compared on 2026-11-24 against official Eclipse SUMO 1.28.0 using the
-[BeST v2](https://www.dcaiti.tu-berlin.de/research/simulation/downloads/get/best-scenario-v2.zip)
-Berlin Mitte scenario (0–86,400 s, 361,122 vehicles including 3,223 buses,
-1,809 junctions, 281 traffic lights). Both engines ran 3 seeds (`1, 2, 3`) with
-all stochasticity enabled (SUMO single-threaded, psim2 commit `61cd8885` on 4
-threads) via `tools/bestrun.py` and `tools/bestcompare.py`.
+### Default behavior with stochastic demand
 
-| Metric | SUMO 1.28.0 (mean ± sd) | psim2 (mean ± sd) | Diff | z |
+RESCO grid4x4 ran for 3,600 simulated seconds per seed with the original
+routes, SUMO 1.28.0 on one thread and psim2 requesting four. Each sample is
+one run. Each batch uses 30 seeds per engine (701–730 and 901–930) and
+independent-group intervals. The table shows psim2 minus SUMO, with 95%
+Welch intervals. Travel time and departure delay refer to completed trips.
+
+| Quantity | Batch 1 | Batch 2 |
+|---|---:|---:|
+| Mean trip duration (s) | −0.029 [−0.248, 0.189] | +0.120 [−0.100, 0.341] |
+| Completed trips | +0.033 [−0.416, 0.482] | 0 [−0.438, 0.438] |
+| 95th percentile duration (s) | 0 [−1.298, 1.298] | +0.900 [−0.245, 2.045] |
+| Vehicles still running | −0.033 [−0.482, 0.416] | 0 [−0.438, 0.438] |
+
+For the [statcheck](tools/statcheck/README.md) equivalence decision, the
+90% interval must fit inside the larger of one SUMO seed standard deviation
+and 1% of the absolute SUMO mean. This is a sample-based tolerance.
+All 16 network measures (including departure delay) and 11 duration
+quantiles were constant and equal or met this criterion in both batches.
+
+We also compared four state variables every 300 s, 80 edges and 80 E1
+loops. The first state-series permutation test gave p = 0.0050 (4,999
+permutations). At 1,800 s, mean speed was lower by 0.201 m/s and three
+more vehicles were halting. Both passed a 5% within-view Benjamini–Hochberg
+test. With fresh seeds those differences were +0.009 m/s and −0.2 vehicles,
+and the series test gave p = 0.9882. The two batches left 164 and 184
+of 2,880 edge measurements and 72 and 71 of 1,920 loop measurements
+inconclusive. A network mean cannot establish local agreement.
+
+A second network, Bologna joined, used seeds 1201–1230 and a 4,200 s
+window. We reused 30 independent SUMO runs and ran S8 on four threads
+for all 30 seeds. The mean duration difference was +0.517 s (95% interval
+−1.348 to +2.382), mean departure delay −0.144 s (−0.913 to +0.624),
+and completed trips −1.400 (−14.182 to +11.382). All 16 network metrics
+and 11 trip time quantiles met the same criterion. The 95th percentile
+difference was +10.5 s with an empirical tolerance of 24.34 s. Among
+11,214 edge and 636 loop measures, 441 and 35 respectively remained
+inconclusive. For seeds 1201, 1215 and 1230, the five output files were
+byte-identical across psim2 runs with one and four threads.
+
+### Which workloads ran
+
+- A 600-second screen of 50 public configurations at the output-support
+  milestone (S4) ran 22 in strict mode. Both simulators completed with
+  arrivals in 21. Six more launched only with omissions enabled. The
+  limited option and additional-element inventory accepted 43. The full
+  check also inspects demand and referenced files. Nineteen cases lacked
+  some inputs. S8 reproduced the full check results for all 50 configurations.
+- Of 24 selected unmodified SUMO client scripts, 13 passed, including all
+  eight previous passes. SUMO passed 24. Saved state, network dumps,
+  mesoscopic traffic, some logs, and individual vehicle behavior still
+  account for differences. See [TraCI support](docs/TRACI.md).
+- In six small control networks, the optional psim2 in-process backend
+  reproduced the socket observations and rewards. libsumo was faster on
+  these networks. In a 180 s LuST window controlling 32 lights, median
+  step-and-action latency was 141.0 ms for libsumo and 70.9 / 67.9 ms
+  for psim2 with one / four threads. Setup was slower for psim2. These
+  S5 timings exclude setup and use three seeds.
+
+### Thread scaling
+
+S7 launcher wall seconds, median over seeds 42–44, on a busy ten-core
+Mac with cached conversion and gzip trip and summary outputs. The simulated
+windows were 57,600–58,800 s and 0–4,200 s respectively.
+
+| Input | SUMO 1 thread | psim2 1 | psim2 2 | psim2 4 |
 |---|---:|---:|---:|---:|
-| Inserted vehicles | 361,122 ± 0 | 361,122 ± 0 | 0.00% | – |
-| Teleports | 92.0 ± 6.1 | 86.0 ± 20.4 | -6.52% | -0.5 |
-| Car trip duration (357.7k cars) | 414.90 ± 0.07 s | 414.97 ± 0.06 s | +0.02% | +1.2 |
-| Car route length | 3,476.62 ± 0.02 m | 3,476.62 ± 0.02 m | +0.00% | +0.4 |
-| Car time loss | 126.65 ± 0.08 s | 126.59 ± 0.08 s | -0.04% | -0.8 |
-| Car waiting time | 56.20 ± 0.03 s | 56.17 ± 0.08 s | -0.06% | -0.6 |
-| Bus trip duration (3,223 buses) | 1,149.09 ± 0.21 s | 1,149.32 ± 0.21 s | +0.02% | +1.4 |
-| Bus time loss | 197.08 ± 0.86 s | 197.74 ± 0.30 s | +0.33% | +1.2 |
-| Bus stop time | 492.57 ± 0.98 s | 492.20 ± 0.15 s | -0.08% | -0.6 |
+| RESCO Ingolstadt21 | 1.195 | 0.599 | 0.478 | 0.527 |
+| Bologna joined | 13.984 | 5.976 | 5.695 | 3.810 |
 
-Across 49,074 hourly edge cells (≥ 20 veh/h), inter-run RMS between psim2 and
-SUMO matches SUMO's own seed-to-seed RMS:
-
-| Edge-hour metric | SUMO–SUMO RMS | psim2–psim2 RMS | psim2–SUMO RMS | Bias |
-|---|---:|---:|---:|---:|
-| Flow, `entered` (mean 178.32) | 2.358 | 2.404 | 2.400 | -0.001 |
-| Mean speed (mean 8.28 m/s) | 0.367 | 0.363 | 0.363 | +0.001 |
-| Waiting time (mean 0.11 s) | 0.050 | 0.052 | 0.050 | -0.000 |
-
-For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
-SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
-
-Runtime and memory on a 10-core Apple Silicon machine:
-
-| Engine | Threads | Wall time (seeds 1 / 2 / 3) | Median wall | User CPU (mean) | Peak RSS |
-|---|---:|---|---:|---:|---:|
-| SUMO 1.28.0 | 1 | 1,490.2 / 1,480.6 / 1,479.9 s | 1,480.6 s | 1,356.7 s | 1.34–1.40 GB |
-| psim2 | 4 | 127.4 / 129.9 / 363.3 s | 129.9 s (~11.4×) | 431.8 s (seeds 1–2) | 0.87–1.91 GB |
-
-Notes on this measurement:
-- The host was running background compilation during the test (1-min load
-  average 9.4 at start, peaking at 33.4 during psim2 seed 3, 9.7 after SUMO),
-  which caused the 363 s outlier on seed 3. Treat these timings as a rough
-  loaded-machine comparison rather than an isolated benchmark.
-- Full-day peak RSS includes `--stop-output` and buffered trip records for all
-  361k vehicles. Right after loading Mitte, psim2 uses about 0.45 GB.
+On Bologna, the psim2 CPU time rose from 5.944 to 11.932 seconds between
+one and four threads. The psim2 trip and summary files were byte-identical
+across these thread counts for each seed. Median arrivals differed between
+engines (10,751 for SUMO, 10,766 for psim2). First-launch conversion costs,
+background load and traffic mix matter. The [Berlin full-day benchmark](docs/HISTORICAL_BERLIN.md)
+used an older revision and three seeds.
 
 ### SUMO 1.28 test suites
 
-Measured 2026-12-11 on the S1 working tree based on `0464345`. The results
-combine the suite run with reruns of affected cases. They count first-error
-matches separately inside the matched total. A successful run with zero
-vehicle states can still check pedestrian or rail output.
+S8 matched 2,050 of 2,507 cases in a fresh run of all twelve suites.
+This includes every match recorded for the earlier S1 sweep. A match
+means that the expected error matched or the normalized trajectory
+comparison passed. Counts of matched errors and cases with no vehicle
+states are subsets of the matches. Zero vehicle states may still include
+pedestrians. The five local synthetic cases are excluded.
 
 | Suite | Matched | Cases | Matched errors | Zero vehicle states | A | B | C | D |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | action_step_length | 91 | 111 | 0 | 0 | 0 | 0 | 1 | 19 |
 | basic | 18 | 18 | 1 | 0 | 0 | 0 | 0 | 0 |
-| cf_model | 240 | 275 | 1 | 1 | 5 | 20 | 3 | 7 |
+| cf_model | 241 | 275 | 1 | 1 | 5 | 20 | 2 | 7 |
 | devices | 224 | 231 | 19 | 40 | 2 | 3 | 0 | 2 |
-| extended | 268 | 306 | 9 | 4 | 6 | 9 | 2 | 21 |
-| junction_model | 75 | 86 | 0 | 1 | 0 | 4 | 0 | 7 |
+| extended | 269 | 306 | 9 | 4 | 6 | 9 | 2 | 20 |
+| junction_model | 78 | 86 | 0 | 1 | 0 | 4 | 0 | 4 |
 | lc_model | 223 | 249 | 2 | 2 | 16 | 0 | 0 | 10 |
 | opposite_direction_driving | 14 | 79 | 0 | 2 | 65 | 0 | 0 | 0 |
-| pedestrian_model | 192 | 212 | 3 | 115 | 0 | 0 | 0 | 20 |
+| pedestrian_model | 201 | 212 | 5 | 120 | 0 | 0 | 0 | 11 |
 | rail | 321 | 323 | 7 | 4 | 0 | 0 | 0 | 2 |
-| sublane_model | 209 | 302 | 1 | 1 | 78 | 0 | 0 | 15 |
+| sublane_model | 210 | 302 | 1 | 1 | 77 | 0 | 0 | 15 |
 | tls | 160 | 315 | 7 | 81 | 152 | 2 | 0 | 1 |
-| Ten suites excluding rail and sublane | 1505 | 1882 | 42 | 246 | 246 | 38 | 6 | 87 |
+| Ten suites excluding rail and sublane | 1519 | 1882 | 44 | 251 | 246 | 38 | 5 | 74 |
+| All twelve suites | 2050 | 2507 | 52 | 256 | 323 | 38 | 5 | 91 |
 
 A = missing feature, B = random draws left after demand normalization,
 C = test setup or comparison problem, D = observed engine, conversion or
@@ -278,7 +316,7 @@ behavior on arbitrary networks.
 
 Separately, `python3 tools/randomdiff.py --count 200 --out work/random`
 generated 200 fixed-demand grids with 7,817 trips. All SUMO trip attributes
-matched in reference, one-thread and four-thread runs. Both parallel settings
+matched in reference, one-thread and four-thread runs. Both thread settings
 produced byte-identical trip XML. This test uses fixed speed factors, zero
 imperfection, static signals or priority junctions, and a 450 s horizon.
 
@@ -343,7 +381,7 @@ bash tools/railbench.sh
 - No live topology editing yet: `--edits` only supports lane speed limits and
   lane permissions (plus internal signal program updates), not adding/removing
   lanes or rebuilding junctions mid-run.
-- Sublane (`SL2015`) support is partial (209/302 official cases).
+- Sublane (`SL2015`) support is partial (210/302 official cases).
 - Not yet implemented: opposite-direction overtaking and two-way left-turn
   lanes (TWLT), taxis (`MSDevice_Taxi`), `delay_based` and `NEMA` traffic light
   types, parking maneuvers (`--parking.maneuver`), A* and CH routers, and PLEXE
@@ -364,9 +402,10 @@ No fixed timeline, roughly in these directions:
 ```text
 psim2/             C++17 simulation engine and Makefile
 examples/grid3x3/  Preconverted 3×3 grid (113 vehicles), runs without SUMO
-tests/             Standalone railway regression scenes and rail_regress.py
+tests/             Railway scenes, movement, XML and control regressions
+experimental/      Optional in-process Python client adapter
 tools/             SUMO XML converters (psim2net.py, psim2scen.py) and comparison scripts
-docs/              Pedestrian and sublane notes (in Chinese)
+docs/              Compatibility, measurements, control and model notes
 ```
 
 ## Issues & feedback

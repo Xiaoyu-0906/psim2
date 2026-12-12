@@ -213,7 +213,7 @@ IGNORED_INPUTS = {"calibrator", "WAUT", "wautJunction", "vaporizer", "include"}
 
 
 MEAN_KEYS = set("id file period freq begin end excludeEmpty withInternal minSamples maxTraveltime vTypes "
-                "writeAttributes edges speedThreshold type".split())
+                "writeAttributes edges speedThreshold speedThresholdRelative type".split())
 MEAN_ATTRIBUTES = set("sampledSeconds traveltime overlapTraveltime density overlapDensity laneDensity occupancy "
                       "waitingTime timeLoss speed speedRelative departed arrived entered left laneChangedFrom "
                       "laneChangedTo vaporized teleported flow distance".split())
@@ -233,6 +233,8 @@ def measurement(tag, attributes, path, prefix):
     if not fields.get("id") or not fields.get("file"):
         raise ValueError(f"{tag} needs id and file")
     loop = tag in LOOP_TAGS
+    if not loop and "trackVehicles" in fields and scalar("BOOL", fields["trackVehicles"]) == "false":
+        fields.pop("trackVehicles")
     unknown = set(fields) - (set("id lane pos period freq file vTypes friendlyPos length name".split()) if loop else MEAN_KEYS)
     if unknown or fields.get("type", "") not in ("", "traffic", "performance"):
         raise ValueError(f"unsupported {tag} type or attributes: {fields.get('type', '')} {' '.join(sorted(unknown))}")
@@ -252,10 +254,15 @@ def measurement(tag, attributes, path, prefix):
         if "period" in fields:
             raise ValueError(f"{tag} cannot specify both period and freq")
         fields["period"] = fields.pop("freq")
-    for key in fields.keys() & {"period", "begin", "end", "minSamples", "maxTraveltime", "speedThreshold", "length"}:
+    for key in fields.keys() & {"period", "begin", "end", "minSamples", "maxTraveltime",
+                                "speedThreshold", "speedThresholdRelative", "length"}:
         fields[key] = scalar("TIME" if key in ("period", "begin", "end") else "FLOAT", fields[key])
-        if (key != "end" and float(fields[key]) < 0) or (key == "period" and float(fields[key]) < .001):
+        if (key != "end" and float(fields[key]) < 0) or (key == "period" and float(fields[key]) < .001 and (loop or float(fields[key]) != 0)):
             raise ValueError(f"invalid {tag} {key}")
+    if not loop and "begin" in fields and "end" in fields:
+        begin, end = float(fields["begin"]), float(fields["end"])
+        if end >= 0 and int(end * 1000 + .5) <= int(begin * 1000 + .5):
+            raise ValueError(f"invalid interval for {fields['id']}")
     if "withInternal" in fields:
         fields["withInternal"] = scalar("BOOL", fields["withInternal"])
     if fields.get("excludeEmpty", "false") not in ("default", "defaults", "modified"):
@@ -487,6 +494,10 @@ def prepare(argv, resources=None, *, embedded=False):
         engine.append("--trip-statistics")
     if v.get("vehroute-output"):
         flags.append("--record-routes")
+    if any(v.get(k) for k in ("summary-output", "person-summary-output", "statistic-output")):
+        flags.append("--report-loads")
+    if "route-steps" in v:
+        flags.extend(["--route-steps", v["route-steps"]])
     for error in option_errors(v):
         raise ValueError(error)
     with sumo_check.expanded_additional(v.get("additional-files")) as files:

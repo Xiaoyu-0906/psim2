@@ -42,42 +42,32 @@ void Sim::updateShadowLane(int v) {
     Kin& k = kin[v];
     LatState& ls = lat[v];
     k.shadowLane = shadowLaneFor(v, k.lane, k.posLat);
-    int passed[MAX_FURTHER + 1];
-    int nPassed = 0;
+    // Keep the old lateral offsets until the replacement footprint is complete.
+    thread_local std::vector<int> lanesBehind;
+    thread_local std::vector<double> positions;
+    lanesBehind.clear();
+    positions.clear();
     if (k.shadowLane >= 0) {
-        passed[nPassed++] = k.shadowLane;
-        for (int i = 0; i < k.nFurther; ++i) {
-            const int shadowFurther = shadowLaneFor(v, k.further[i], ls.furtherPosLat[i]);
-            if (shadowFurther >= 0 && net.linkTo(shadowFurther, passed[nPassed - 1]) != nullptr) {
-                passed[nPassed++] = shadowFurther;
+        int next = k.shadowLane;
+        int fi = 0;
+        double back = k.pos - vt(v).length;
+        for (int i = 0; i < k.nFurther() && back < 0; ++i) {
+            const int lane = shadowLaneFor(v, k.further[i], ls.furtherPosLat[i]);
+            if (lane < 0 || net.linkTo(lane, next) == nullptr) continue;
+            lanesBehind.push_back(lane);
+            back += net.lanes[lane].length;
+            if (fi < k.nShadowFurther() && lane == k.shadowFurther[fi]) {
+                positions.push_back(ls.shadowFurtherPosLat[fi++]);
+            } else {
+                positions.push_back(positions.empty() ? k.posLat : positions.back());
             }
+            next = lane;
         }
-        std::reverse(passed, passed + nPassed);
     } else if (veh[v].lc.isChangingLanes() && lateralOverlap(v, k.posLat, k.lane) > NUMERICAL_EPS) {
-        // "could not finish continuous lane change (lane disappeared)"
         endLaneChangeManeuver(v);
     }
-    // the further lanes of the shadow (passed[nPassed - 1] is the shadow lane)
-    int newFurther[MAX_FURTHER];
-    double newPosLat[MAX_FURTHER];
-    int n = 0;
-    double backPosOnPreviousLane = k.pos - vt(v).length;
-    int fi = 0;
-    for (int pi = nPassed - 2; pi >= 0 && backPosOnPreviousLane < 0 && n < MAX_FURTHER; --pi) {
-        const int further = passed[pi];
-        newFurther[n] = further;
-        backPosOnPreviousLane += net.lanes[further].length;
-        if (fi < k.nShadowFurther && further == k.shadowFurther[fi]) {
-            newPosLat[n] = ls.shadowFurtherPosLat[fi];  // the known lateral position stays
-            ++fi;
-        } else {
-            newPosLat[n] = n == 0 ? k.posLat : newPosLat[n - 1];
-        }
-        ++n;
-    }
-    std::copy(newFurther, newFurther + n, k.shadowFurther);
-    std::copy(newPosLat, newPosLat + n, ls.shadowFurtherPosLat);
-    k.nShadowFurther = n;
+    k.shadowFurther = lanesBehind;
+    ls.shadowFurtherPosLat = positions;
 }
 
 // MSVehicle::brakeForOverlap: an overlapping vehicle must stop where its shadow lane ends
@@ -118,12 +108,12 @@ double Sim::centerOnEdge(int v, int lane) const {
         return L.rightSideOnEdge - M.width + k.posLat + 0.5 * M.width;
     }
     const LatPos& ls = LV(v);
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         if (k.further[i] == lane) {
             return L.rightSideOnEdge + ls.furtherPosLat[i] + 0.5 * L.width;
         }
     }
-    for (int i = 0; i < k.nShadowFurther; ++i) {
+    for (int i = 0; i < k.nShadowFurther(); ++i) {
         if (k.shadowFurther[i] == lane) {
             const Lane& S = net.lanes[k.shadowLane];
             return L.rightSideOnEdge + ls.shadowFurtherPosLat[i] + 0.5 * L.width
@@ -143,12 +133,12 @@ double Sim::latOffset(int v, int lane) const {
         return M.rightSideOnEdge - L.rightSideOnEdge;
     }
     const LatPos& ls = LV(v);
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         if (k.further[i] == lane) {
             return ls.furtherPosLat[i] - k.posLat;
         }
     }
-    for (int i = 0; i < k.nShadowFurther; ++i) {
+    for (int i = 0; i < k.nShadowFurther(); ++i) {
         if (k.shadowFurther[i] == lane) {
             return latOffset(v, k.shadowLane) + ls.shadowFurtherPosLat[i] - k.posLat;
         }

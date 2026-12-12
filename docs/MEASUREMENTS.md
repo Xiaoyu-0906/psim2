@@ -32,6 +32,15 @@ lack `traveltime` when no front has moved. `excludeEmpty="defaults"` supplies
 free-flow values. Emissions, noise, per-vehicle tracking and TAZ aggregates are
 unsupported. Use separate paths for different output formats.
 
+For edge and lane measurements, `period="0"` writes one interval per step.
+An explicit `trackVehicles="false"` selects the usual time-based grouping.
+Tracking vehicles until exit and measuring pedestrians with E1 loops are
+unsupported. Specify measurement boundaries on the simulation time grid.
+A future start that never coincides with a step can produce no intervals.
+An explicit end must follow the start. After a collision or a teleport
+the source lane and any occupied loops release the vehicle. A step can
+include multiple short lanes, each with a separate crossing offset.
+
 ## Dynamic assignment
 
 Use an empty working directory. The official script creates numbered directories

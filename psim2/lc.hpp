@@ -90,13 +90,13 @@ struct LaneChanger {
         if (k.shadowLane == lane) {
             return true;
         }
-        for (int i = 0; i < k.nFurther; ++i) {
+        for (int i = 0; i < k.nFurther(); ++i) {
             if (k.further[i] == lane) {
                 return true;
             }
         }
         if (k.shadowLane >= 0) {
-            for (int i = 0; i < k.nShadowFurther; ++i) {
+            for (int i = 0; i < k.nShadowFurther(); ++i) {
                 if (k.shadowFurther[i] == lane) {
                     return true;
                 }
@@ -509,7 +509,7 @@ struct LaneChanger {
         if (!s.loopsOf(v, source).empty()) {
             s.loopNotifyLeave(v, source, det);
         }
-        for (int i = 0; i < k.nFurther; ++i) {
+        for (int i = 0; i < k.nFurther(); ++i) {
             if (!s.loopsOf(v, k.further[i]).empty()) {
                 s.loopNotifyLeave(v, k.further[i], det);
             }
@@ -529,7 +529,7 @@ struct LaneChanger {
         double leftLength = T(v).length - k.pos;
         int lane = targetLane;
         int deleteFurther = 0;
-        for (int i = 0; i < k.nFurther; i++) {
+        for (int i = 0; i < k.nFurther(); i++) {
             if (lane >= 0) {
                 lane = net.predecessorOnEdge(lane, net.lanes[k.further[i]].edge);
             }
@@ -553,7 +553,10 @@ struct LaneChanger {
                 deleteFurther++;
             }
         }
-        k.nFurther -= deleteFurther;
+        if (deleteFurther) {
+            k.further.resize(k.further.size() - deleteFurther);
+            if (s.sublane) s.lat[v].furtherPosLat.resize(k.further.size());
+        }
         s.setNoReminderFurther(v);
         if (!s.laneLoops[targetLane].empty()) {
             s.loopNotifyEnter(v, targetLane, det);
@@ -858,7 +861,7 @@ struct LaneChanger {
         // edges of the further lanes of ego
         const Kin& ke = K(ego);
         auto egoFurtherHas = [&](int e) {
-            for (int i = 0; i < ke.nFurther; ++i) {
+            for (int i = 0; i < ke.nFurther(); ++i) {
                 if (net.lanes[ke.further[i]].edge == e) {
                     return true;
                 }

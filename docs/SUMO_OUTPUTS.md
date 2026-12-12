@@ -59,6 +59,11 @@ The native executable keeps its original `--stop-output` CSV switch.
   `--vehroute-output`. Exit times follow ordinary edges, and a missing exit
   is marked `-1`. Route length follows the network route distance. Actual
   trip length can differ when vehicles take different internal lanes.
+  After an early arrival, the route may include unvisited edges with
+  missing exit times. Teleportation records the first exit from each edge.
+  In tests with simultaneous departures of a vehicle and its triggered
+  passenger, SUMO 1.28 sometimes omitted one sorted record. psim2 retains
+  both. Use unsorted output to inspect completion order.
 * Stop output records completed stops with their boarding and alighting counts.
   Fixed departures, scheduled stops, a rerouter, truncated trips and simple
   person rides are exercised in `tests/test_vehicle_output.py`. Detailed
@@ -66,9 +71,19 @@ The native executable keeps its original `--stop-output` CSV switch.
   stop durations, extended color names and arbitrary input metadata is incomplete.
 * Lane-change XML covers discrete changes with neighbor and secure gaps.
   Continuous and sublane changes, start/end events and XY output are unsupported.
-* `--person-summary-output` records per-step person counts. Demand is converted
-  before running, which can change loaded counts relative to incremental SUMO
-  loading. `--statistic-output` includes simulated time, vehicle and person
+* `--person-summary-output` records per-step person counts. An explicit
+  simulation end can leave people waiting. At natural exhaustion a ride
+  wait is closed at the final step boundary without a timeout teleport.
+  Writing unfinished routes can close active persons before the last
+  periodic summary. At an early cutoff, psim2 uses elapsed walking time.
+  SUMO 1.28 can report a negative duration in aggregate walk statistics.
+* With unscaled, explicit vehicles and persons, each route file reads
+  through the first departure past the current horizon. This affects
+  both `loaded` counts and same-step insertion order. Use `--route-steps 0`
+  to read all files in sequence. The converter still preloads demand.
+  Flows, trips, scaling and dynamically requested fields can differ from
+  incremental reading. Reconvert after changing route files or the horizon.
+* `--statistic-output` includes simulated time, vehicle and person
   counts, teleports and safety counters. With trip reporting it adds trip
   aggregates. Clock and host throughput fields (`clockBegin`, `clockEnd`,
   `clockDuration`, `traciDuration`, `realTimeFactor`, `vehicleUpdatesPerSecond`
@@ -79,6 +94,17 @@ The native executable keeps its original `--stop-output` CSV switch.
 * Output precision follows the default formats. Custom precision and
   arbitrary additional device output are unsupported. See
   [measurements](MEASUREMENTS.md) for E1, edge and lane statistics.
+
+## Queues at junctions
+
+For a vehicle type, `jmIgnoreKeepClearTime` controls when accumulated
+waiting can relax the downstream space check. The default of `-1` keeps
+the check in force. Zero disables it. A positive value applies after that
+many seconds of waiting within `--waiting-time-memory` (default 100 s).
+Signal permissions and car-following gaps still apply. In a fixed queue
+test with a stopped vehicle just past the signal, entry occurred at 75 s
+by default, 45 s with zero, and 49 s with a three-second threshold.
+Shortening the memory to one second restored the 75 s entry.
 
 ## Static signal programs
 

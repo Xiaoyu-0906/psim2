@@ -492,7 +492,10 @@ def prepare(test, work, keep_sigma=True, derand=False):
         conv += ["--additional", p.files["add"]]
     r = subprocess.run(conv, cwd=work, capture_output=True, text=True)
     if r.returncode != 0:
-        cause = (r.stderr or r.stdout).strip().splitlines()[-1]
+        diagnostic = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        cause = diagnostic[-1] if diagnostic else "converter exited %d without a diagnostic" % r.returncode
+        if r.returncode < 0:
+            return "converter terminated by signal %d: %s" % (-r.returncode, cause[:150])
         # A converter can reject invalid input before an engine exists.
         # Require the same diagnostic from a failing real SUMO invocation.
         if cause.startswith("ValueError: "):
@@ -502,7 +505,7 @@ def prepare(test, work, keep_sigma=True, derand=False):
                 if ref.returncode > 0 and first_error(ref) == cause[12:]:
                     return "expected error matched: %s, differing steps reported: 0" % cause[12:]
             except subprocess.TimeoutExpired:
-                pass
+                return "SUMO timeout (30 s) checking conversion error: " + cause[:150]
         return "conversion: " + cause[:150]
     return p
 

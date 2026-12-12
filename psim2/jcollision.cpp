@@ -151,7 +151,7 @@ Shape Sim::vehBoundingBox(int v, double offset) const {
     centerLine.push_back(pos);
     if (t.shapeKind == 2) {
         // long vehicles (trains, trailers): along the lanes they occupy
-        for (int i = 0; i < k.nFurther; ++i) {
+        for (int i = 0; i < k.nFurther(); ++i) {
             centerLine.push_back(net.lanes[k.further[i]].shape.back());
         }
     }

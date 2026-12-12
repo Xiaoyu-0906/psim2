@@ -147,6 +147,19 @@ class TestMeasurements(unittest.TestCase):
             self.assertGreater(max(speeds), 5)
             self.assertGreater(float(ET.parse(base / 'four/e.xml').find(".//edge[@id='A1B1']").get('distance')), 0)
 
+    def test_empty_measurement_window_fails_preflight(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'empty.xml'
+            for tag in ('edgeData', 'laneData'):
+                path.write_text(f'<additional><{tag} id="bad" begin="12" end="12"'
+                                ' period="10" file="empty-out.xml"/></additional>')
+                for flag in (['--psim2.check'], []):
+                    run = subprocess.run([LAUNCHER, *flag, '-c', EXAMPLE, '-a', path],
+                                         cwd=d, text=True, capture_output=True)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn('invalid interval', run.stderr + run.stdout)
+                    self.assertFalse((Path(d) / 'empty-out.xml').exists())
+
     def test_unsupported(self):
         with tempfile.TemporaryDirectory() as d:
             for kind in ('emissions', 'harmonoise'):

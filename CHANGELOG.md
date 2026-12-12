@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+- Refresh cached lane choices for vehicles waiting to depart when a road reopens.
+- Apply `jmIgnoreKeepClearTime` using the configured waiting-time window. Use the same window for rerouter thresholds and handle one-step expiration.
+- Allow the first stage of a controlled indirect turn to proceed while respecting the next signal. Handle opposing traffic on shared bidirectional sublanes and missing sidewalks with route error handling enabled.
+- Retain long-vehicle footprints and every lane crossing in a step. Release E1 and traffic measurements after a collision or teleport. Account for braking losses during ballistic stops.
+- Correct the order of explicit departures across route files and the count of scaled, late-starting flows. Check empty measurement windows before opening files.
+- Preserve stop metadata, route exit times, walking destinations and the final state of waiting passengers. Support per-step traffic measurements with a zero period.
+
 - Accept zero-duration TraCI phases and reject zero-time cycles before replacing a program. Save displayed signal programs with `timedEvent type="SaveTLSProgram"`.
 - Check output path conflicts and duplicate loops during preflight. Warn on short headways and missing yellow or green signal phases in SUMO mode.
 
 - Share TraCI dispatch with an optional experimental in-process Python adapter. Propagate worker exceptions to the caller and preserve the embedding thread's scheduling policy.
-- Serialize lane-change stages if one vehicle spans two simultaneously scheduled edges or its footprint was truncated.
+- Serialize lane-change stages if one vehicle spans two simultaneously scheduled edges or the number of upstream lanes exceeds the old inline limit.
 - Run small steps serially below 256 running vehicles and 256 running people. Use the native option `--parallel-min-vehicles 0` to profile the original parallel regions.
 
 - Preserve counted vehicle bursts at equal begin and end times, resolve triggered riders on vehicle flows, and reject unsupported explicit taxi devices in strict mode.

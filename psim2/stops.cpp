@@ -158,7 +158,8 @@ void Sim::resumeFromStopping(int v, std::vector<StopEvent>& ev) {
         const int boarded = static_cast<int>(x.exr().riders.size()) - counts.persons + counts.unloaded;
         const int loaded = static_cast<int>(x.exr().cargo.size()) - counts.containers + counts.unloadedContainers;
         x.ex().stopLog.push_back({stop.busStop, stop.lane, kin[v].pos, stop.parking, stop.started, now,
-                                stop.parkingArea, stop.until, stop.arrival, counts, boarded, loaded, stop.tripId, stop.split});
+                                stop.parkingArea, stop.until, stop.arrival, counts, boarded, loaded, stop.tripId, stop.split,
+                                stop.sourceIndex});
     }
     if (stop.jump >= 0) {
         // MSVehicleTransfer::add: the vehicle leaves the network after the move and reappears on the next route edge
@@ -352,8 +353,8 @@ namespace ps {
 // MSVehicle::joinTrainPart: v joins the rear of the stopped train t
 bool Sim::joinTrainPart(int t, int v) {
     const Kin& kt = kin[t];
-    const int backLane = kt.nFurther == 0 ? kt.lane : kt.further[kt.nFurther - 1];
-    const double gap = (kt.nFurther == 0 ? kt.pos - vt(t).length : kt.backPos) - kin[v].pos;
+    const int backLane = kt.nFurther() == 0 ? kt.lane : kt.further[kt.nFurther() - 1];
+    const double gap = (kt.nFurther() == 0 ? kt.pos - vt(t).length : kt.backPos) - kin[v].pos;
     Veh& xt = veh[t];
     if (isStopped(t) && xt.stops.front().duration <= DELTA_T && xt.stops.front().joinTriggered && backLane == kin[v].lane && gap >= 0
             && gap <= vt(t).minGap + 1) {
@@ -371,20 +372,20 @@ bool Sim::joinTrainPart(int t, int v) {
 // MSVehicle::joinTrainPartFront: the stopped train t is joined at its front by v (t moves to the position of v)
 bool Sim::joinTrainPartFront(int t, int v) {
     const Kin& kv = kin[v];
-    const int backLane = kv.nFurther == 0 ? kv.lane : kv.further[kv.nFurther - 1];
-    const double gap = (kv.nFurther == 0 ? kv.pos - vt(v).length : kv.backPos) - kin[t].pos;
+    const int backLane = kv.nFurther() == 0 ? kv.lane : kv.further[kv.nFurther() - 1];
+    const double gap = (kv.nFurther() == 0 ? kv.pos - vt(v).length : kv.backPos) - kin[t].pos;
     Veh& xt = veh[t];
     if (!(isStopped(t) && xt.stops.front().duration <= DELTA_T && xt.stops.front().joinTriggered && backLane == kin[t].lane && gap >= 0
           && gap <= vt(t).minGap + 1)) {
         return false;
     }
     double skippedLaneLengths = 0;
-    if (kv.nFurther > 0) {
+    if (kv.nFurther() > 0) {
         // t is moved to the lane of v: the further lanes of v must be on t's route
         skippedLaneLengths += net.lanes[kin[t].lane].length;
         const std::vector<int>& route = routes[xt.route];
         int routeIndex = xt.routeIdx + (isInternal(kin[t].lane) ? 1 : 0);
-        for (int i = kv.nFurther - 1; i >= 0; i--) {
+        for (int i = kv.nFurther() - 1; i >= 0; i--) {
             const int edge = net.lanes[kv.further[i]].edge;
             if (net.edges[edge].internal) {
                 continue;
@@ -403,7 +404,7 @@ bool Sim::joinTrainPartFront(int t, int v) {
                          veh[v].id.c_str(), xt.id.c_str(), STEPS2TIME(now));
             return false;
         }
-        for (int i = kv.nFurther - 2; i >= 0; i--) {
+        for (int i = kv.nFurther() - 2; i >= 0; i--) {
             skippedLaneLengths += net.lanes[kv.further[i]].length;
         }
     }

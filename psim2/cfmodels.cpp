@@ -378,10 +378,10 @@ double Sim::cfSlope(int v) const {
     Pos p1, p2;
     point(k.lane, k.pos, z1, p1);
     const double backOnLane = k.pos - vt(v).length;
-    if (backOnLane >= 0 || k.nFurther == 0) {
+    if (backOnLane >= 0 || k.nFurther() == 0) {
         point(k.lane, std::max(0., backOnLane), z2, p2);
     } else {
-        point(k.further[k.nFurther - 1], std::max(0., k.backPos), z2, p2);
+        point(k.further[k.nFurther() - 1], std::max(0., k.backPos), z2, p2);
     }
     const double d = p1.distanceTo2D(p2);
     if (d == 0 && z1 == z2) {

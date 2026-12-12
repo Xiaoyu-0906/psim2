@@ -61,8 +61,10 @@ Keep the ordinary Python client for tests of the TCP path. Do not set
   still controls chunk layout. The native option `--parallel-min-vehicles 0`
   disables this shortcut for profiling and sanitizer runs.
 - Independent of this threshold, the engine runs lane-change stages
-  serially when a vehicle occupies two edges of the same stage. A truncated
-  footprint forces this fallback for the rest of the run. This protects
-  ownership, but cannot recover geometry lost to truncation.
+  serially for the step if one vehicle occupies two edges of the same
+  stage. The engine retains every lane under a long vehicle. Spanning
+  more than 12 upstream lanes still selects serial lane-change stages for
+  the rest of the run. The native `furtherOverflow` diagnostic counts
+  those excess lanes, which are now retained.
 - For batches of small independent scenarios, start separate single-thread
   processes and limit concurrency to the available CPU and memory.

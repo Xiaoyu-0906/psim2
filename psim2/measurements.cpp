@@ -33,6 +33,21 @@ double speedAt(double time, double oldSpeed, double distance) {
                                                   : 2 * (distance / TS - oldSpeed) / TS;
     return oldSpeed + a * time;
 }
+// MSEdge::getSpeedLimit(svc) looks at the first lane of the vehicle's
+// current edge, even when a reminder still measures the rear on another lane.
+double currentLimit(const Sim& s, int v) {
+    const Edge& edge = s.net.edges[s.net.lanes[s.kin[v].lane].edge];
+    if (edge.lanes.empty()) return 1;
+    const Lane& lane = s.net.lanes[edge.lanes.front()];
+    if (lane.speedLimits >= 0) {
+        for (const auto& entry : s.net.speedLimits[lane.speedLimits]) {
+            if (entry.first == s.veh[v].vclass)
+                return lane.speedModified ? std::min(lane.speed, entry.second) : entry.second;
+        }
+    }
+    return lane.speed;
+}
+
 // The front and the whole vehicle can leave in different intervals. Integrate
 // the length on the lane at the four crossings, including a lane shorter than the vehicle.
 double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
@@ -159,14 +174,21 @@ void Measurements::open(const Sim& s) {
         const double end = number(f, "end", s.opt.end);
         if (end >= 0) o.end = TIME2STEPS(end);
         o.period = f.count("period") ? TIME2STEPS(number(f, "period", 0)) : o.end - o.start;
+        // MSDetectorControl::writeOutput checks zero-period means each step.
+        if (o.period == 0 && f.count("period")) o.period = DELTA_T;
         if (o.period <= 0 || o.end <= o.start) throw std::runtime_error("invalid interval for " + o.id);
-        // MSMeanData discards the first partial interval if the simulation starts late.
+        // MSDetectorControl drops a partial interval and restarts at the
+        // actual end-of-step timestamp. MSMeanData::detectorUpdate only
+        // activates a future begin if a step lands exactly on it.
         if (o.start < s.now) {
-            const Time elapsed = s.now - o.start;
-            o.start += (elapsed / o.period) * o.period;
-            if (elapsed % o.period) o.start += o.period;
+            const Time partial = (s.now - o.start) % o.period;
+            o.start = s.now;
+            if (partial) o.start += ((o.period - partial - 1) / DELTA_T + 1) * DELTA_T;
+        } else if ((o.start - s.now) % DELTA_T) {
+            o.start = o.end;
         }
         o.threshold = number(f, "speedThreshold", HALTING_SPEED);
+        o.relative = number(f, "speedThresholdRelative", 0);
         o.cap = number(f, "maxTraveltime", 100000);
         o.minimum = number(f, "minSamples", 0);
         o.attributes = words(f["writeAttributes"]);
@@ -228,7 +250,7 @@ void Measurements::crossing(const Sim& s, int v, int lane, Crossing event) {
         if (event == Crossing::From || event == Crossing::Arrive || event == Crossing::Leave ||
             event == Crossing::Teleport || event == Crossing::Vaporize) {
             const Kin& before = event == Crossing::From ? s.kinSnap[v] : s.kin[v];
-            for (int j = 0; j < before.nFurther; ++j) {
+            for (int j = 0; j < before.nFurther(); ++j) {
                 for (int i : loopsByLane[before.further[j]]) loops[i].leave(s, v, STEPS2TIME(s.now) + TS, true);
             }
         }
@@ -260,7 +282,12 @@ void Measurements::collect(const Sim& s) {
             delta.count[static_cast<int>(Crossing::Leave)] = m.left;
             for (auto& o : means) {
                 if (!o.accepts(s, m.veh)) continue;
-                delta.wait = mean < o.threshold ? delta.sample : 0;
+                bool waiting = mean < o.threshold;
+                if (!waiting && o.relative > 0 && mean != DMAX) {
+                    const double limit = currentLimit(s, m.veh);
+                    waiting = limit > 0 && mean / limit < o.relative;
+                }
+                delta.wait = waiting ? delta.sample : 0;
                 o.sums[m.lane].add(delta);
             }
         }
@@ -272,7 +299,7 @@ void MeanOutput::row(const std::string& name, const MeanValues& x, double durati
     std::fprintf(out, "%s id=\"%s\"", lanes ? "            <lane" : "        <edge", xmlEscape(name).c_str());
     const auto wanted = [&](const char* key) { return attributes.empty() || attributes.count(key); };
     const auto attr = [&](const char* key, double value) {
-        if (wanted(key)) std::fprintf(out, " %s=\"%.2f\"", key, value);
+        if (wanted(key)) std::fprintf(out, " %s=\"%.*f\"", key, sumoPrecision(), value);
     };
     const bool have = x.sample > minimum;
     const double bound = sublane ? DMAX : 1000. * n / std::max(NUMERICAL_EPS, x.shortest);
@@ -280,7 +307,7 @@ void MeanOutput::row(const std::string& name, const MeanValues& x, double durati
     const double fallback = defaults ? limit : 0;
     attr("sampledSeconds", x.sample);
     if (have && x.frontDist > NUMERICAL_EPS) attr("traveltime", std::min(cap, len * x.front / x.frontDist));
-    else if (defaults && limit > 0) attr("traveltime", len / limit);
+    else if (defaults) attr("traveltime", limit > 0 ? len / limit : std::numeric_limits<double>::infinity());
     if (have) {
         attr("overlapTraveltime", x.dist > 0 ? std::min(cap, (len + x.length / x.sample) * x.sample / x.dist) : cap);
         attr("density", density);

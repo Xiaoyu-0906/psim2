@@ -84,6 +84,10 @@ static void setTypeParam(VType& t, const std::string& key, double value) {
     else if (key == "loadingDuration") t.loadingDuration = TIME2STEPS(value);
     else if (key == "boardingFactor") t.boardingFactor = value;
     else if (key == "impatience") t.impatience = value;
+    else if (key == "jmIgnoreKeepClearTime") {
+        if (value < 0 && value != -1) throw std::runtime_error("jmIgnoreKeepClearTime must be -1 or nonnegative");
+        t.jmIgnoreKeepClearTime = value;
+    }
     else if (key == "jmDriveAfterRedTime") t.jmDriveAfterRedTime = value;
     else if (key == "jmDriveRedSpeed") t.jmDriveRedSpeed = value;
     else if (key == "jmDriveAfterYellowTime") t.jmDriveAfterYellowTime = value;
@@ -171,7 +175,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         {"BSACCESS",6}, {"VDEFAULTS",3}, {"PTSCHED",8}, {"PARKINGAREA",14}, {"PASPACE",4},
         {"ROUTE",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
         {"RRINTERVAL",4}, {"RRCLOSE",4}, {"RRCLOSELANE",4}, {"RRDEST",4}, {"RRVIA",4},
-        {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"PERSON",6}, {"PFLOW",10},
+        {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"XMLLOAD",4}, {"PERSON",6}, {"PFLOW",10},
         {"CONTAINER",6}, {"CFLOW",10}, {"PWALK",9}, {"PSTOP",5}, {"PTRIP",10},
         {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LIMIT",4}, {"LANE",11}, {"LANEZ",3},
         {"LBIDI",3}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
@@ -207,6 +211,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
         t.initDerived();
         initCarFollowModel(t);
+        trackAccumulatedWaiting |= t.jmIgnoreKeepClearTime > 0;
         typeIdx[t.id] = (int)types.size();
         types.push_back(t);
     } else if (k == "CFTYPE") {
@@ -371,6 +376,12 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         parseRerouterLine(tok);
     } else if (k == "VSS") {
         speedSignLines.push_back(tok);  // after the network
+    } else if (k == "XMLLOAD") {
+        const LoadBatch batch{sceneInteger<Time>(tok[1]), sceneInteger(tok[2]), sceneInteger(tok[3])};
+        if (batch.vehicles < 0 || batch.people < 0 || (!xmlLoads.empty() &&
+                (batch.at < xmlLoads.back().at || batch.vehicles < xmlLoads.back().vehicles ||
+                 batch.people < xmlLoads.back().people))) throw std::runtime_error("invalid XMLLOAD counts");
+        xmlLoads.push_back(batch);
     } else if (k == "PERSON" || k == "PFLOW" || k == "PWALK" || k == "PSTOP" || k == "PTRIP" || k == "PRIDE" || k == "CONTAINER"
                || k == "CFLOW" || k == "PTRANSHIP") {
         personLineNumbers.push_back(line);
@@ -447,18 +458,18 @@ void Sim::load(const std::string& file) {
             continue;
         }
         Veh tv = std::move(veh[i]);
-        const Kin tk = kin[i];
+        Kin tk = std::move(kin[i]);
         size_t j = i;
         while (true) {
             const size_t k = (size_t)order[j];
             order[j] = -1;
             if (k == i) {
                 veh[j] = std::move(tv);
-                kin[j] = tk;
+                kin[j] = std::move(tk);
                 break;
             }
             veh[j] = std::move(veh[k]);
-            kin[j] = kin[k];
+            kin[j] = std::move(kin[k]);
             j = k;
         }
     }
@@ -986,13 +997,13 @@ void Sim::rebuildPartials() {
                 }
                 laneLock[l].clear(std::memory_order_release);
             };
-            for (int j = 0; j < k.nFurther; ++j) {
+            for (int j = 0; j < k.nFurther(); ++j) {
                 add(k.further[j]);
             }
             if (k.shadowLane >= 0) {
                 // MSAbstractLaneChangeModel::updateShadowLane: the shadow and its further lanes are partially occupied
                 add(k.shadowLane);
-                for (int j = 0; j < k.nShadowFurther; ++j) {
+                for (int j = 0; j < k.nShadowFurther(); ++j) {
                     add(k.shadowFurther[j]);
                 }
             }
@@ -1101,9 +1112,7 @@ void Sim::integrate() {
         for (int v : L.outbox) {
             if (edFile != nullptr) {
                 // every normal edge entered in this move, also those crossed within the step
-                for (int i = 0; i < veh[v].nEnteredNormal; ++i) {
-                    edEntered[veh[v].enteredNormal[i]]++;
-                }
+                for (int lane : veh[v].enteredNormal) ++edEntered[lane];
             }
             std::vector<int>& in = lanes[kin[v].lane].incoming;
             if (in.empty()) {
@@ -1116,9 +1125,7 @@ void Sim::integrate() {
             const int v = L.arrived[ai];
             if (edFile != nullptr) {
                 // lanes entered in the arrival step count as entered as well
-                for (int i = 0; i < veh[v].nEnteredNormal; ++i) {
-                    edEntered[veh[v].enteredNormal[i]]++;
-                }
+                for (int lane : veh[v].enteredNormal) ++edEntered[lane];
             }
             Veh& x = veh[v];
             x.status = VehStatus::ARRIVED;
@@ -1126,12 +1133,13 @@ void Sim::integrate() {
             const int arrivalLane = kin[v].lane;
             if (sensors.active()) sensors.crossing(*this, v, arrivalLane, Crossing::Arrive);
             removeFromNet(v);
-            writeTripinfo(v);
             // (the riders leave while the lane still holds the vehicle: MSVehicle::onRemovalFromNet)
             alightLane = arrivalLane;
             alightLaneVehicles = ai < L.arrivedLaneVehicles.size() ? L.arrivedLaneVehicles[ai] : 0;
             ridersVehicleArrived(v);
             alightLane = -1;
+            // MSVehicleControl::removePending emits vehicle reports after alighting.
+            writeTripinfo(v);
             releaseVehicle(v);
             nArrived++;
         }
@@ -1151,6 +1159,11 @@ void Sim::integrate() {
             }
             if (opt.removeGridlocked) {
                 // --time-to-teleport.remove: onRemovalFromNet(NOTIFICATION_TELEPORT_ARRIVED)
+                // MSDevice_Tripinfo::notifyLeave includes the arrival position
+                // even when the vehicle is removed before the last edge.
+                ++nTeleported;
+                ++veh[v].nTeleports;
+                veh[v].routeLength += veh[v].arrivalPos;
                 removeFromNet(v, DWR_TELEPORT_ARRIVED);
                 veh[v].lf.clear();
                 veh[v].status = VehStatus::ARRIVED;
@@ -1429,6 +1442,13 @@ void Sim::stepOnce() {
         writeFcd();
     }
     if (xmlFcd.file) writeXmlFcd();
+    // Project the actual file order on the reporting clock only. The simulation
+    // preloads the demand and need not change its routing or insertion order.
+    if (!xmlLoads.empty()) {
+        while (xmlLoadCursor + 1 < xmlLoads.size() && xmlLoads[xmlLoadCursor + 1].at <= now) ++xmlLoadCursor;
+        xmlLoaded = xmlLoads[xmlLoadCursor].vehicles;
+        personsLoaded = xmlLoads[xmlLoadCursor].people;
+    }
     if (xmlPersonSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0))
         writeXmlPersonSummary();
     if (xmlSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0)) writeXmlSummary();
@@ -1771,11 +1791,14 @@ bool Sim::advance() {
     const bool noPersons = waiting4Departure.empty() && nWalking == 0 && waitingUntil.empty() && !haveNewWaiting
                            && accessEvents.empty();
     const bool done = noVehicles && (personsDone() || noPersons);
-    if (!opt.interactive() && done && !personsDone()) abortAnyWaitingForVehicle();
+    // MSNet::simulationState only aborts remaining waits at NO_FURTHER_VEHICLES.
+    const bool exhausted = done && (!opt.sumoMode || opt.end < 0);
     now += DELTA_T;
     ++step;
+    // The last wait ends at the next step boundary, after the final summaries.
+    if (!opt.interactive() && exhausted && !personsDone()) abortAnyWaitingForVehicle();
     if (opt.interactive()) observeWaiting();
-    return (done && (!opt.sumoMode || opt.end < 0)) || (opt.end >= 0 && now >= TIME2STEPS(opt.end));
+    return exhausted || (opt.end >= 0 && now >= TIME2STEPS(opt.end));
 }
 
 void Sim::run() {
@@ -1787,8 +1810,16 @@ void Sim::run() {
 void Sim::finishRun() {
     if (sensors.hasOutputs()) sensors.flush(*this, now, true);
     if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
+    // MSNet::closeSimulation closes unfinished people before statistics
+    // and any partial final summary. Keep their plans for both XML writers.
+    const bool finishRoutes = xmlRoutes.file && opt.routeUnfinished;
+    int closedAtEnd = 0;
+    if (finishRoutes || opt.tripinfoUnfinished) {
+        closedAtEnd = static_cast<int>(reportedPersons.size());
+        reportedPersons.clear();
+    }
     if (xmlPersonSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0)
-        writeXmlPersonSummary();
+        writeXmlPersonSummary(closedAtEnd);
     const Time simulationEnd = now;
     // Native final reports use the index and timestamp of the last executed step.
     if (step > 0) { --step; now -= DELTA_T; }
@@ -1814,12 +1845,17 @@ void Sim::finishRun() {
         std::fclose(sumFile);
     }
     if ((xmlTrip.file || tripStatsEnabled()) && opt.sumoMode) {
-        writeUnfinishedTrips();
-        if (opt.tripinfoUnfinished) {
+        // MSNet closes unfinished persons with their routes, then writes
+        // unfinished vehicle tripinfo. Without route closure, vehicles go first.
+        if (!finishRoutes) writeUnfinishedTrips();
+        if (opt.tripinfoUnfinished || finishRoutes) {
             for (size_t pi = 0; pi < persons.size(); ++pi) {
-                if (persons[pi].departed && !persons[pi].terminated) writeXmlPersonTrip(static_cast<int>(pi), now + DELTA_T);
+                if (persons[pi].departed && !persons[pi].terminated && (opt.tripinfoUnfinished || !persons[pi].container)) {
+                    writeXmlPersonTrip(static_cast<int>(pi), simulationEnd);
+                }
             }
         }
+        if (finishRoutes) writeUnfinishedTrips();
     }
     if (xmlStatistics.file) {
         writeXmlStatistics(simulationEnd);

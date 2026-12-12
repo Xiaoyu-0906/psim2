@@ -2,8 +2,8 @@
 // decisions and executeMove. Ported from SUMO 1.28 MSVehicle.cpp
 // (planMoveInternal, adaptToLeader, adaptToJunctionLeader, checkLinkLeader,
 // checkRewindLinkLanes, processLinkApproaches, processLaneAdvances,
-// executeMove, updateFurtherLanes, updateDriveItems) without opposite
-// driving, sublanes, rail, pedestrians, TraCI influence and waypoints.
+// executeMove, updateFurtherLanes, updateDriveItems, adaptToOncomingLeader).
+// Shared bidirectional lanes do not imply support for overtaking against traffic.
 //
 // Every function here writes only the state of vehicle `v`; everything else
 // is read from the state frozen at the start of the phase.
@@ -268,7 +268,58 @@ void Sim::planMove(int v, int leader, double lengthsInFront, const LeaderInfo* a
     x.lc.changed = false;
 }
 
-// MSVehicle::adaptToLeaders: the leaders of the sublanes the vehicle occupies (no opposite or bidi leaders)
+// SUMO registers the other direction as partial occupants. Merge into
+// the planner's private copy, without publishing to another worker's lane.
+static void mergeOncoming(const Sim& s, int lane, double seen, LeaderInfo& ahead) {
+    const int other = s.net.lanes[lane].bidi;
+    const auto& cars = s.lanes[other].vehs;
+    if (cars.empty() || !(s.net.lanes[other].permissions & ~VC_RAIL_CLASSES)) return;
+    auto it = std::upper_bound(cars.begin(), cars.end(), seen,
+                               [&](double pos, int u) { return pos < s.kin[u].pos; });
+    const double len = s.net.lanes[lane].length;
+    while (it != cars.begin()) {
+        const int u = *--it;
+        int right, left;
+        ahead.getSubLanes(u, 0, right, left);
+        for (int i = right; i <= left; ++i) {
+            const int prev = ahead[i];
+            if (prev < 0 || (s.kin[prev].lane != other && s.positionOnLane(prev, lane) > len - s.kin[u].pos)) {
+                if (prev < 0) --ahead.freeSublanes;
+                ahead.vehs[i] = u;
+                ahead.hasVehs = true;
+            }
+        }
+    }
+}
+
+static double junctionExit(const Sim& s, int v) {
+    double remaining = s.vt(v).length - s.kin[v].pos;
+    int lane = s.kin[v].lane;
+    if (!s.isInternal(lane)) return std::max(0., remaining);
+    for (size_t i = 0; lane >= 0 && s.isInternal(lane) && i < s.net.lanes.size(); ++i) {
+        remaining += s.net.lanes[lane].length;
+        lane = s.net.lanes[lane].canonicalSucc;
+    }
+    return remaining;
+}
+
+// MSVehicle::adaptToOncomingLeader reserves space to clear junctions,
+// shares braking distance in proportion to need and divides the rest equally.
+static double oncomingSpeed(const Sim& s, int v, int pred, double gap, DriveItem* lastLink) {
+    if (s.cfIgnoresFoe(v, pred)) return DMAX;
+    if (lastLink) lastLink->adaptLeaveSpeed(s.cfStopSpeed(v, lastLink->accelV, gap, -1, cf::CalcReason::FUTURE));
+    double own = junctionExit(s, v);
+    const double exits = own + junctionExit(s, pred);
+    if (gap > exits) gap -= exits;
+    else own = 0;
+    const double brake = s.cfBrakeGap(v, s.kin[v].speed, s.vt(v).decel, 0.);
+    const double both = brake + s.cfBrakeGap(pred, s.kin[pred].speed, s.vt(pred).decel, 0.);
+    const double share = both > 0 ? brake / both : 0.5;
+    const double space = std::min(gap, both) * share + own + 0.5 * std::max(0., gap - both);
+    return s.cfStopSpeed(v, s.kin[v].speed, space);
+}
+
+// MSVehicle::adaptToLeaders: the leaders of the sublanes the vehicle occupies
 void Sim::adaptToLeaders(int v, const LeaderInfo& ahead, double latOffset, double seen, DriveItem* lastLink, int lane, double& vv,
                          double& vLinkPass) const {
     int rightmost, leftmost;
@@ -278,6 +329,17 @@ void Sim::adaptToLeaders(int v, const LeaderInfo& ahead, double latOffset, doubl
     for (int sublane = rightmost; sublane <= leftmost; ++sublane) {
         const int pred = ahead[sublane];
         if (pred >= 0 && pred != v) {
+            if (net.lanes[lane].bidi >= 0 && kin[pred].lane == net.lanes[lane].bidi) {
+                const double gap = seen - kin[pred].pos - t.minGap - vt(pred).minGap;
+                if (gap < 0) {
+                    adaptToLeader(v, pred, gap, seen, lastLink, vv, vLinkPass);
+                } else {
+                    const double safe = oncomingSpeed(*this, v, pred, gap, lastLink);
+                    vv = std::min(vv, safe);
+                    vLinkPass = std::min(vLinkPass, safe);
+                }
+                continue;
+            }
             const double predBack = backPositionOnLane(pred, lane);
             const double gap = lastLink == nullptr ? predBack - k.pos - t.minGap : predBack + seen - net.lanes[lane].length - t.minGap;
             adaptToLeader(v, pred, gap, seen, lastLink, vv, vLinkPass);
@@ -309,7 +371,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
     const bool isRail = railActive && isRailVeh(v);
     if (isRail) {
         // speed limits must hold for the whole length of the train
-        for (int i = 0; i < k.nFurther; ++i) {
+        for (int i = 0; i < k.nFurther(); ++i) {
             laneMaxV = std::min(laneMaxV, laneVehMaxSpeedCapped(k.further[i], v, maxVD));
         }
     }
@@ -373,6 +435,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
                     }
                 }
             }
+            if (!isRail && net.lanes[leaderLane].bidi >= 0) mergeOncoming(*this, leaderLane, seen, aheadSL);
             adaptToLeaders(v, aheadSL, lateralShift, seen, lastLink, leaderLane, vv, vLinkPass);
         } else if (ahead >= 0 && ahead != v) {
             const double predBack = backPositionOnLane(ahead, leaderLane);
@@ -742,6 +805,12 @@ void Sim::checkRewindLinkLanes(int v, double lengthsInFront, std::vector<DriveIt
         return;
     }
     const VType& t = vt(v);
+    // MSVehicle::keepClear applies the same accumulated-wait threshold
+    // to every link. Signals and leader gaps are enforced independently.
+    if (t.jmIgnoreKeepClearTime >= 0 &&
+            (t.jmIgnoreKeepClearTime == 0 || STEPS2TIME(accumulatedWaitingTime(veh[v])) >= t.jmIgnoreKeepClearTime)) {
+        return;
+    }
     double seenSpace = -lengthsInFront;
     bool foundStopped = false;
     for (int i = 0; i < (int)lfLinks.size(); ++i) {
@@ -800,7 +869,11 @@ void Sim::checkRewindLinkLanes(int v, double lengthsInFront, std::vector<DriveIt
         }
         const Link& L = net.links[item.link];
         const bool canLeaveJunction = L.via < 0 || nextItem.link < 0 || nextItem.setRequest;
-        const bool opn = canLeaveJunction
+        // MSVehicle::checkRewindLinkLanes: a second signal may hold an
+        // indirect left turn inside the junction until the crossing phase.
+        const bool waitInside = nextItem.link >= 0 && net.links[nextItem.link].isInternalJunctionLink()
+                                && net.links[nextItem.link].haveRed();
+        const bool opn = (canLeaveJunction || waitInside)
                          && (L.havePriority() || i == 1
                              || opened(item.link, item.arrivalTime, item.arrivalSpeed, item.leaveSpeed(), t.length,
                                        impatience(v), t.decel, veh[v].waitingTime, v));
@@ -853,15 +926,12 @@ void Sim::checkRewindLinkLanes(int v, double lengthsInFront, std::vector<DriveIt
 void Sim::setNoReminderFurther(int v) {
     Veh& x = veh[v];
     const Kin& k = kin[v];
-    x.nNoRem = 0;
-    for (int i = 0; i < k.nFurther; ++i) {
-        x.noRem[x.nNoRem++] = k.further[i];
-    }
+    x.noRem = k.further;
 }
 
 bool Sim::holdsReminders(int v, int lane) const {
     const Veh& x = veh[v];
-    return std::find(x.noRem, x.noRem + x.nNoRem, lane) == x.noRem + x.nNoRem;
+    return std::find(x.noRem.begin(), x.noRem.end(), lane) == x.noRem.end();
 }
 
 // MSMeanData::MeanDataValues::notifyMove and MSMeanData_Net::notifyMoveInternal (Euler update,
@@ -1022,40 +1092,31 @@ bool Sim::hasArrivedInternal(int v) const {
 void Sim::updateFurtherLanes(int v, const std::vector<int>& passedLanes, const double* widthShiftPosLat) {
     Kin& k = kin[v];
     double backPosOnPreviousLane = k.pos - vt(v).length;
-    int oldFurther[MAX_FURTHER];
-    double oldPosLat[MAX_FURTHER];
-    const int nOld = k.nFurther;
-    if (sublane) {
-        std::copy(k.further, k.further + nOld, oldFurther);
-        std::copy(lat[v].furtherPosLat, lat[v].furtherPosLat + nOld, oldPosLat);
-    }
-    int n = 0;
+    // The reverse prefix of passedLanes is the old footprint. A long vehicle
+    // on short links can occupy any number of lanes, even at low speed.
+    thread_local std::vector<double> positions;
+    positions.clear();
     int fi = 0;
-    if (passedLanes.size() > 1) {
-        for (int i = (int)passedLanes.size() - 2; i >= 0 && backPosOnPreviousLane < 0; --i) {
-            const int further = passedLanes[i];
-            if (n < MAX_FURTHER) {
-                if (sublane) {
-                    // a known lateral position stays, a new lane gets the current one (or the previous further's)
-                    double& fpl = lat[v].furtherPosLat[n];
-                    if (fi < nOld && further == oldFurther[fi]) {
-                        fpl = oldPosLat[fi];
-                        ++fi;
-                    } else if (n == 0) {
-                        // (after a lateral shift on entering a lane: the position before the shift)
-                        fpl = widthShiftPosLat != nullptr ? *widthShiftPosLat : k.posLat;
-                    } else {
-                        fpl = lat[v].furtherPosLat[n - 1];
-                    }
-                }
-                k.further[n++] = further;
+    int n = 0;
+    for (int i = static_cast<int>(passedLanes.size()) - 2; i >= 0 && backPosOnPreviousLane < 0; --i) {
+        const int lane = passedLanes[i];
+        if (sublane) {
+            if (fi < k.nFurther() && lane == k.further[fi]) {
+                positions.push_back(lat[v].furtherPosLat[fi++]);
+            } else if (positions.empty()) {
+                positions.push_back(widthShiftPosLat ? *widthShiftPosLat : k.posLat);
             } else {
-                __atomic_add_fetch(&nFurtherOverflow, 1, __ATOMIC_RELAXED);
+                positions.push_back(positions.back());
             }
-            backPosOnPreviousLane += net.lanes[further].length;
         }
+        ++n;
+        backPosOnPreviousLane += net.lanes[lane].length;
     }
-    k.nFurther = n;
+    if (n > LEGACY_FURTHER_LIMIT) {
+        __atomic_add_fetch(&nFurtherOverflow, n - LEGACY_FURTHER_LIMIT, __ATOMIC_RELAXED);
+    }
+    k.further.assign(passedLanes.rbegin() + 1, passedLanes.rbegin() + 1 + n);
+    if (sublane) lat[v].furtherPosLat = positions;
     k.backPos = backPosOnPreviousLane;
 }
 
@@ -1069,19 +1130,21 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     x.jcPassed = -1;
     const size_t dwEvFirst = dwEv != nullptr ? dwEv->size() : 0;
     // lanes touched at the start of the step (for detectors): further lanes and the current lane
-    int touched[MAX_FURTHER + 1];
-    double touchedOffset[MAX_FURTHER + 1];
-    int nTouched = 0;
-    {
+    thread_local std::vector<int> touched;
+    thread_local std::vector<double> touchedOffset;
+    const bool measureMovement = !loops.empty() || samples || eds;
+    if (measureMovement) {
+        touched = k.further;
+        touched.push_back(k.lane);
+        touchedOffset.clear();
         double off = 0;
-        for (int i = 0; i < k.nFurther; ++i) {
-            off += net.lanes[k.further[i]].length;
-            touched[nTouched] = k.further[i];
-            touchedOffset[nTouched++] = off;
+        for (int lane : k.further) {
+            off += net.lanes[lane].length;
+            touchedOffset.push_back(off);
         }
-        touched[nTouched] = k.lane;
-        touchedOffset[nTouched++] = 0;
+        touchedOffset.push_back(0);
     }
+    const int nTouched = measureMovement ? static_cast<int>(touched.size()) : 0;
     double vSafe = DMAX;
     double vSafeMin = -DMAX;
     double vSafeMinDist = 0;
@@ -1117,6 +1180,9 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     } else {
         deltaPos = -SPEED2DIST(0.5 * k.speed * k.speed / (vNext - k.speed));  // the stop within the step
     }
+    // MSVehicle::executeMove passes the unconstrained ballistic stop
+    // prediction to updateTimeLoss. Only the physical speed is clamped.
+    const double lossSpeed = vNext;
     vNext = std::max(vNext, 0.);
     k.accel = SPEED2ACCEL(vNext - k.speed);
     // MSVehicle::updateState counts only the start of a hard braking manoeuvre.
@@ -1163,7 +1229,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     passedLanes.clear();
     bool widthShift = false;  // the lateral position before the last lateral shift (lateral resolution)
     double posLatBeforeShift = 0;
-    for (int i = k.nFurther - 1; i >= 0; --i) {
+    for (int i = k.nFurther() - 1; i >= 0; --i) {
         passedLanes.push_back(k.further[i]);
     }
     passedLanes.push_back(k.lane);
@@ -1181,9 +1247,9 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     const int oldLane = k.lane;
     const int oldBackLane = backLane(v);
     bool emergency = false;
-    int entered[16];
-    double enteredOffset[16];
-    int nEntered = 0;
+    const size_t firstEntry = passedLanes.size();
+    thread_local std::vector<double> enteredOffset;
+    if (measureMovement) enteredOffset.clear();
     double enterOffset = 0;
     if (k.pos > net.lanes[k.lane].length) {
         if (!onLastEdge(v)) {
@@ -1287,10 +1353,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                                             || laneHasTracker(approachedLane))) {
                         dwEv->push_back({v, approachedLane, x.routeIdx, true});  // MSDriveWay::notifyEnter (junction)
                     }
-                    if (nEntered < 16) {
-                        entered[nEntered] = approachedLane;
-                        enteredOffset[nEntered++] = -enterOffset;
-                    }
+                    if (measureMovement) enteredOffset.push_back(-enterOffset);
                     passedLanes.push_back(approachedLane);
                     // MSVehicle::enterLaneAtMove: the lateral position on the entered lane
                     if (latRes > 0) {
@@ -1317,28 +1380,33 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
             k.pos = net.lanes[k.lane].length;
         }
     }
-    x.nEnteredNormal = 0;
-    for (int i = 0; i < nEntered && x.nEnteredNormal < 4; ++i) {
-        if (!isInternal(entered[i])) {
-            x.enteredNormal[x.nEnteredNormal++] = entered[i];
+    // No further pushes into passedLanes before all reminders have run.
+    const int* entered = passedLanes.data() + firstEntry;
+    const int nEntered = static_cast<int>(passedLanes.size() - firstEntry);
+    if (edFile) {
+        x.enteredNormal.clear();
+        for (int i = 0; i < nEntered; ++i) {
+            if (!isInternal(entered[i])) x.enteredNormal.push_back(entered[i]);
         }
     }
     // updateTimeLoss
     if (!isStopped(v)) {
-        const double vmax = std::min(laneVehMaxSpeed(k.lane, v), std::max(x.stopSpeed, vNext));
+        const double vmax = std::min(laneVehMaxSpeed(k.lane, v), std::max(x.stopSpeed, lossSpeed));
         if (vmax > 0) {
-            x.timeLoss += TS * (vmax - vNext) / vmax;
+            x.timeLoss += TS * (vmax - lossSpeed) / vmax;
         }
     }
     // detectors: move reminders of all lanes touched in this step
-    for (int i = 0; i < nTouched; ++i) {
-        if (!loopsOf(v, touched[i]).empty() && holdsReminders(v, touched[i])) {
-            loopNotifyMove(v, touched[i], x.oldPos + touchedOffset[i], x.oldPos + touchedOffset[i] + SPEED2DIST(vNext), vNext, det);
+    if (!loops.empty()) {
+        for (int i = 0; i < nTouched; ++i) {
+            if (!loopsOf(v, touched[i]).empty() && holdsReminders(v, touched[i])) {
+                loopNotifyMove(v, touched[i], x.oldPos + touchedOffset[i], x.oldPos + touchedOffset[i] + SPEED2DIST(vNext), vNext, det);
+            }
         }
-    }
-    for (int i = 0; i < nEntered; ++i) {
-        if (!loopsOf(v, entered[i]).empty()) {
-            loopNotifyMove(v, entered[i], x.oldPos + enteredOffset[i], x.oldPos + enteredOffset[i] + SPEED2DIST(vNext), vNext, det);
+        for (int i = 0; i < nEntered; ++i) {
+            if (!loopsOf(v, entered[i]).empty()) {
+                loopNotifyMove(v, entered[i], x.oldPos + enteredOffset[i], x.oldPos + enteredOffset[i] + SPEED2DIST(vNext), vNext, det);
+            }
         }
     }
     if (samples) {
@@ -1431,23 +1499,18 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
         const int back = backLane(v);
         for (int i = (int)passedLanes.size() - 1; i >= 0; --i) {
             const int pl = passedLanes[i];
-            if (pl != k.lane && std::find(k.further, k.further + k.nFurther, pl) == k.further + k.nFurther) {
+            if (pl != k.lane && std::find(k.further.begin(), k.further.end(), pl) == k.further.end()) {
                 dwEv->push_back({v, pl, back, false});
             }
         }
     }
-    if (x.nNoRem > 0) {
-        // lanes the back has left drop out
-        int n = 0;
-        for (int i = 0; i < x.nNoRem; ++i) {
-            if (std::find(k.further, k.further + k.nFurther, x.noRem[i]) != k.further + k.nFurther) {
-                x.noRem[n++] = x.noRem[i];
-            }
-        }
-        x.nNoRem = n;
+    if (!x.noRem.empty()) {
+        x.noRem.erase(std::remove_if(x.noRem.begin(), x.noRem.end(), [&](int lane) {
+            return std::find(k.further.begin(), k.further.end(), lane) == k.further.end();
+        }), x.noRem.end());
     }
     if (x.aliasLane >= 0 && k.lane != x.aliasLane
-            && std::find(k.further, k.further + k.nFurther, x.aliasLane) == k.further + k.nFurther) {
+            && std::find(k.further.begin(), k.further.end(), x.aliasLane) == k.further.end()) {
         x.aliasLane = x.aliasLoopLane = -1;  // the replaced reminders are all passed
     }
     // on a normal lane LC2013 updates the occupancies before it uses them; on an internal lane it keeps

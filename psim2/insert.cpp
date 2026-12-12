@@ -271,7 +271,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
     k.posLat = insertionPosLat;  // (departPosLat; a vehicle leaving a parking area keeps its lateral position)
     if (sublane) {
         k.shadowLane = -1;
-        k.nShadowFurther = 0;
+        k.shadowFurther.clear();
     }
     if (x.status == VehStatus::PENDING) {
         vehicleDeparted(v);
@@ -344,7 +344,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
     double leftLength = t.length - pos;
     int clane = lane;
     int routeIndex = x.routeIdx;
-    int n = 0;
+    k.further.clear();
     while (leftLength > 0) {
         if (routeIndex > 0 && !isInternal(clane)) {
             routeIndex--;
@@ -366,18 +366,14 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
                 || (isInternal(clane) && net.links[net.lanes[clane].links[0]].isTurnaround())) {
             break;
         }
-        if (n < MAX_FURTHER) {
-            k.further[n++] = clane;
-        } else {
-            nFurtherOverflow++;
-        }
+        k.further.push_back(clane);
         leftLength -= net.lanes[clane].length;
     }
-    k.nFurther = n;
+    nFurtherOverflow += std::max(0, k.nFurther() - LEGACY_FURTHER_LIMIT);
     setNoReminderFurther(v);
     k.backPos = -leftLength;
     if (sublane) {
-        std::fill(lat[v].furtherPosLat, lat[v].furtherPosLat + n, k.posLat);
+        lat[v].furtherPosLat.assign(k.further.size(), k.posLat);
         updateShadowLane(v);
     }
     if (hasRerouters()) {
@@ -444,10 +440,10 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
     if (!resuming && veh[v].status == VehStatus::PENDING) {
         k.speed = 0;  // (a teleporting vehicle keeps its speed: followers' gaps in freeInsertion)
     }
-    k.nFurther = 0;
+    k.further.clear();
     if (sublane) {
         k.shadowLane = -1;
-        k.nShadowFurther = 0;
+        k.shadowFurther.clear();
     }
     // (the occupancies of the continuations are not needed here: lane changing recomputes them
     // before reading them, entering an internal lane too)
@@ -925,7 +921,9 @@ bool Sim::tryInsert(int v) {
             }
             // MSBaseVehicle::basePos
             pos = std::min(t.length + POSITION_EPS, edge.length);
-            if (!x.stops.empty() && x.stops.front().routeIdx == x.routeIdx) {
+            // An internal stop shares its predecessor's route index, not its coordinates.
+            if (!x.stops.empty() && x.stops.front().routeIdx == 0 && x.routeIdx == 0
+                    && net.lanes[x.stops.front().lane].edge == e) {
                 pos = std::min(pos, std::max(0.0, stopEndPos(v, x.stops.front())));
             }
             break;

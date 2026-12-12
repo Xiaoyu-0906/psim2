@@ -2,7 +2,7 @@
 """Build a psim2 scenario file from SUMO inputs (net, routes, additional files).
 
 Flow expansion, stop placement and validation follow Eclipse SUMO 1.28.0
-MSRouteHandler, MSInsertionControl and NLTriggerBuilder (EPL-2.0).
+MSRouteHandler, MSInsertionControl, SUMORouteLoaderControl and NLTriggerBuilder (EPL-2.0).
 
 Usage: psim2scen.py NET ROUTES[,ROUTES2...] OUT [--additional ADD] [--step 1] [--begin B] [--end E]
                     [--full-net] [--sigma S] [--speeddev D]
@@ -174,6 +174,14 @@ def lane_change_model(t):
     return lcm
 
 
+def keep_clear_time(value):
+    """SUMOVehicleParserHelper permits -1 or nonnegative seconds."""
+    seconds = float(value)
+    if not math.isfinite(seconds) or (seconds < 0 and seconds != -1):
+        raise ValueError("jmIgnoreKeepClearTime must be -1 or nonnegative")
+    return seconds
+
+
 def type_line(t, sigma_override, speeddev_override):
     vclass = t.get("vClass", "passenger")
     d = CLASS_DEFAULTS[vclass]
@@ -223,6 +231,8 @@ def type_line(t, sigma_override, speeddev_override):
         if t.get(attr) is not None:
             # SUMOVehicleParserHelper: impatience "off" is the lowest double, so it never becomes positive
             params[key] = -sys.float_info.max if attr == "impatience" and t[attr] == "off" else float(t[attr])
+    if "jmIgnoreKeepClearTime" in t:
+        params["jmIgnoreKeepClearTime"] = keep_clear_time(t["jmIgnoreKeepClearTime"])
     # SUMOVTypeParameter::initRailVisualizationParameters: the locomotive length (minimum length after a split)
     shape = t.get("guiShape") or {"rail": "rail", "rail_electric": "rail", "rail_fast": "rail", "rail_urban": "rail/railcar",
                                   "tram": "rail/railcar", "subway": "rail/railcar", "trailer": "truck/trailer",
@@ -307,6 +317,43 @@ ROUTE_COLORS = {
     "0,0,0": "black", "128,128,128": "grey", "0,0,0,0": "invisible",
 }
 
+def load_schedule(sources, begin, step, ahead):
+    """SUMORouteLoaderControl::loadNext for mixed explicit vehicle and person records.
+
+    Each source retains its own cursor. The first record past the horizon is
+    already loaded and its departure determines the next read. Times are ms.
+    Use read order for departures in the same step and counts for XML reports.
+    """
+    cursors = [0] * len(sources)
+    due = [None] * len(sources)
+    now = limit = time2steps(begin)
+    interval = time2steps(step)
+    advance = time2steps(ahead)
+    vehicles = people = 0
+    batches, ranks = [], {}
+    while True:
+        following = []
+        for i, records in enumerate(sources):
+            if due[i] is not None and due[i] > limit:
+                following.append(due[i])
+                continue
+            while cursors[i] < len(records):
+                depart, kind, original = records[cursors[i]]
+                ranks[original] = vehicles + people
+                cursors[i] += 1
+                vehicles += kind != "person"
+                people += kind == "person"
+                if advance > 0 and depart is not None and depart > limit:
+                    due[i] = depart
+                    following.append(depart)
+                    break
+        batches.append((now, vehicles, people))
+        if not following:
+            return batches, ranks
+        trigger = min(following)
+        now += (trigger - now + interval - 1) // interval * interval
+        limit = max(now, trigger + advance)
+
 
 def route_metadata(el, stops):
     """Preserve explicit values only. Hex encodes UTF-8 strings without introducing scene tokens."""
@@ -329,6 +376,8 @@ def route_metadata(el, stops):
         result.append("vrstop=1")
         for key, value in stop.items():
             if not key.startswith("_") and key not in ("started", "ended", "index"):
+                if key in ("duration", "until", "arrival", "extension", "jump", "jumpUntil"):
+                    value = parse_time(value)
                 emit("field", key, value)
     for p in el.findall("param"):
         emit("param", p.attrib["key"], p.attrib["value"])
@@ -394,6 +443,8 @@ def main(argv=None, *, quiet=False):
     ap.add_argument("--default-departlane", default="best_prob", help="SUMO --default.departlane")
     ap.add_argument("--default-departspeed", default="avg", help="SUMO --default.departspeed")
     ap.add_argument("--default-emergencydecel", default="default")
+    ap.add_argument("--route-steps", type=float, default=200, help="route reading horizon in seconds")
+    ap.add_argument("--report-loads", action="store_true", help="write XML loaded-count schedule")
     ap.add_argument("--record-routes", action="store_true", help="retain explicit vehicle and stop fields for XML route output")
     ap.add_argument("--unsupported-devices", choices=("reject", "warn", "skip"), default="skip",
                     help="how to handle unsupported taxi-dispatch devices")
@@ -575,7 +626,9 @@ def main(argv=None, *, quiet=False):
                         st[key] = repr(float(st[key]) + period * (i + 1))
                 route_stops[rid].append(st)
 
-    sources = (a.additional.split(",") if a.additional else []) + [r for r in a.routes.split(",") if r]
+    additional_files = a.additional.split(",") if a.additional else []
+    route_files = [r for r in a.routes.split(",") if r]
+    sources = additional_files + route_files
     # stopping places first (the implicit routes of trips with stops need their lanes)
     stop_lanes = {}
     # zones: id -> (sources, sinks); junction zones first (NLBuilder, by junction id), then the loaded ones
@@ -611,7 +664,10 @@ def main(argv=None, *, quiet=False):
                             sinks.append(c.get("id"))
                     tazs_def[el.get("id")] = (srcs, sinks)
                     el.clear()
+    load_sources = []
+    track_loads = (len(route_files) > 1 or a.report_loads) and a.scale == 1
     for path in sources:
+        load_sources.append([])
         with open_xml(path) as f:
             stack = []
             warned_taxi = False
@@ -621,6 +677,19 @@ def main(argv=None, *, quiet=False):
                     continue
                 stack.pop()
                 parent = stack[-1] if stack else None
+                if track_loads and len(stack) == 1:
+                    if el.tag in ("flow", "personFlow", "containerFlow", "container", "trip"):
+                        track_loads = False
+                    elif el.tag in ("vehicle", "person"):
+                        raw = el.get("depart", "")
+                        if raw not in ("triggered", "split") and raw:
+                            departure = parse_time(raw)
+                            if a.begin <= departure < a.end:
+                                # Additional files are read in full before the first step.
+                                stamp = None if path in additional_files or el.get("line") else time2steps(departure)
+                                load_sources[-1].append((stamp, el.tag, order))
+                        elif raw:
+                            load_sources[-1].append((None, el.tag, order))
                 if (el.tag == "param" and el.get("key") == "has.taxi.device" and
                         a.unsupported_devices != "skip" and not warned_taxi and sumo_bool(el.get("value", "false"))):
                     message = f"{path}: has.taxi.device requires taxi dispatch, which psim2 does not implement"
@@ -995,6 +1064,8 @@ def main(argv=None, *, quiet=False):
                                 depart_ms = time2steps(depart)
                                 pt_scheds.append((False, order, el.get("id"), el.get("line"), depart_ms, -1, -1, depart_ms,
                                                   sched_stops(route_stops.get(rid, []), stops, depart_ms)))
+                        if frac != 1:
+                            track_loads = False
                         # MSRouteHandler::closeVehicle with MSVehicleControl::getQuota: copies "<id>.<i>"
                         loaded[0] += 1
                         quota = scaling_quota(frac, int(loaded[0] / frac) if frac > 1 else loaded[0] - 1)
@@ -1063,23 +1134,27 @@ def main(argv=None, *, quiet=False):
                                 continue
                             skipped = -(-gap // offset_ms) if gap else 0
                             first_ms = skipped * offset_ms
+                            # MSInsertionControl applies both the repetition count and the
+                            # original end clock, even after scaling changes the offset.
+                            if number is None:
+                                number = max(0, -(-(end_ms - begin_ms) // offset_ms))
                             limit = number
                             if frac != 1:
-                                if number is None:
-                                    number = max(0, -(-(end_ms - begin_ms) // offset_ms))
                                 if skipped >= number or frac <= 0:
                                     el.clear()
                                     continue
                                 limit = int(number * frac + 0.5)
-                                end_ms = None
                                 offset_ms = int(offset_ms / frac)
+                            if end_ms is not None:
+                                step = time2steps(a.step)
+                                end_ms += (time2steps(a.begin) - end_ms) % step
                             k = 0
-                            while limit is None or skipped + k < limit:
+                            while skipped + k < limit:
                                 delta_ms = first_ms + k * offset_ms
                                 depart_ms = begin_ms + delta_ms
                                 # MSInsertionControl::determineCandidates emits every due repetition
                                 # before removing the flow. begin=end with a count is a burst.
-                                if (limit is None and end_ms is not None and depart_ms >= end_ms) or depart_ms >= time2steps(a.end):
+                                if (end_ms is not None and depart_ms > end_ms) or depart_ms >= time2steps(a.end):
                                     break
                                 vehicles.append((depart_ms / 1000.0, order, "%s.%d" % (el.get("id"), k)) + common
                                                 + (allstops, delta_ms / 1000.0) + arrival)
@@ -1088,14 +1163,20 @@ def main(argv=None, *, quiet=False):
                                 k += 1
                     el.clear()
     vehicles = [v for v in vehicles if a.begin <= v[0] < a.end or v[2] in triggered_vehicles]
-    # MSVehicleContainer: the departures of a step (rounded up to the step) in the order they were added: the loaded
-    # vehicles in load order, then the vehicles of the flows (MSInsertionControl::determineCandidates, flow by flow)
-    step_ms = time2steps(a.step)
-    vehicles.sort(key=lambda v: (-(-time2steps(v[0]) // step_ms), v[2] in flow_of, v[1]))
     persons = [q for q in persons if ((a.begin <= q[0] or q[7] is not None) and q[0] < a.end) or q[2] in triggered_persons]
-    # MSTransportableControl::add: departures wait for the next step, in load order (a personFlow adds all its
-    # persons when it is loaded)
-    persons.sort(key=lambda q: (-(-time2steps(q[0]) // step_ms), q[1]))
+    # MSVehicleContainer and MSTransportableControl break ties by load order.
+    # Each route file may already have supplied one future departure when
+    # the others are read. Flows start after the individually loaded vehicles.
+    step_ms = time2steps(a.step)
+    if step_ms <= 0:
+        raise ValueError("step length must round to at least one millisecond")
+    batches, ranks = [], {}
+    mixed_sources = len(route_files) > 1 or bool(persons) or any(load_sources[:len(additional_files)])
+    if track_loads and mixed_sources and sum(map(len, load_sources)) == len(vehicles) + len(persons):
+        batches, ranks = load_schedule(load_sources, a.begin, a.step, a.route_steps)
+    vehicles.sort(key=lambda v: (-(-time2steps(v[0]) // step_ms), v[2] in flow_of, ranks.get(v[1], v[1])))
+    persons.sort(key=lambda q: (-(-time2steps(q[0]) // step_ms), ranks.get(q[1], q[1])))
+    del load_sources, ranks
     flows = [f for f in flows if f[0] < a.end]
     used_types = {v[3] for v in vehicles} | {f[3] for f in flows} | {q[3] for q in persons}
     for q in persons:
@@ -1296,6 +1377,9 @@ def main(argv=None, *, quiet=False):
     info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin)
     with open(a.out, "w") as out:
         out.write("STEP %g\n" % a.step)
+        if a.report_loads:
+            for when, nv, np in batches:
+                out.write("XMLLOAD %d %d %d\n" % (when, nv, np))
         for line in preferences:
             out.write(line)
         # NLBuilder::EdgeFloatTimeLineRetriever_EdgeTravelTime: the traveltime attribute of the edges per interval
@@ -1452,6 +1536,8 @@ def main(argv=None, *, quiet=False):
                                                                              dl, ds, dp, arr, alane, aspeed,
                                                                              veh_speed_factor.get(fid, "-")))
             vopts = routing_opts(fid, vtype)
+            if fid in full_route_of:
+                vopts.append("fullroute=" + full_route_of[fid])
             if fid in trips:
                 vopts.append("reroute=1")
             if fid in init_replaced:

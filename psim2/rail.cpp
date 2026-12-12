@@ -2228,7 +2228,7 @@ double Sim::checkReversal(int v, bool& canReverse, double speedThreshold, double
     // the train must be fully on bidirectional edges that allow the reversal
     // Routes contain normal edges; internal junction lanes do not consume route entries.
     int neededFutureRoute = 1;
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         if (!isInternal(k.further[i])) ++neededFutureRoute;
     }
     const int remainingRoute = (int)route.size() - x.routeIdx - 1;
@@ -2252,7 +2252,7 @@ double Sim::checkReversal(int v, bool& canReverse, double speedThreshold, double
     // bidi edges for all further edges, no stops skipped, no red rail signal on top of the train afterwards
     int bidi = net.lanes[k.lane].bidi;
     int view = 2;
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         const int further = k.further[i];
         if (isInternal(further)) {
             continue;

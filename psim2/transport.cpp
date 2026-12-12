@@ -530,7 +530,7 @@ void Sim::abortAnyWaitingForVehicle() {
             for (const std::string& l : s.lines) {
                 lines += (lines.empty() ? "" : ",") + l;
             }
-            if (!persons[pi].container) { ++personTeleports; ++personAbortWait; }
+            // End-of-simulation cleanup is not a ride-timeout teleport.
             std::fprintf(stderr, "Warning: %s '%s' aborted waiting for %s at edge '%s'.\n", persons[pi].container ? "Container" : "Person",
                          persons[pi].id.c_str(), lines.c_str(), net.edges[w.first].id.c_str());
             edgeRemovePerson(pi);

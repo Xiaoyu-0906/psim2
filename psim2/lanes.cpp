@@ -15,22 +15,22 @@ double Sim::backPosOf(const Kin& k, int lane) const {
     const Lane& L = net.lanes[lane];
     const Lane& M = net.lanes[k.lane];
     if (L.edge != M.edge) {
-        if (k.nFurther > 0 && lane == k.further[k.nFurther - 1]) {
+        if (k.nFurther() > 0 && lane == k.further[k.nFurther() - 1]) {
             return k.backPos;
         }
-        if (k.nShadowFurther > 0 && lane == k.shadowFurther[k.nShadowFurther - 1] && k.nFurther > 0) {
-            const double furtherLength = net.lanes[k.further[k.nFurther - 1]].length;
+        if (k.nShadowFurther() > 0 && lane == k.shadowFurther[k.nShadowFurther() - 1] && k.nFurther() > 0) {
+            const double furtherLength = net.lanes[k.further[k.nFurther() - 1]].length;
             return L.length == furtherLength ? k.backPos : k.backPos / furtherLength * L.length;
         }
         double leftLength = len - k.pos;
-        for (int i = 0; i < k.nFurther && leftLength > 0; ++i) {
+        for (int i = 0; i < k.nFurther() && leftLength > 0; ++i) {
             leftLength -= net.lanes[k.further[i]].length;
             if (k.further[i] == lane) {
                 return -leftLength;
             }
         }
         leftLength = len - k.pos;
-        for (int i = 0; i < k.nShadowFurther && leftLength > 0; ++i) {
+        for (int i = 0; i < k.nShadowFurther() && leftLength > 0; ++i) {
             leftLength -= net.lanes[k.shadowFurther[i]].length;
             if (k.shadowFurther[i] == lane) {
                 return -leftLength;

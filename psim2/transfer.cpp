@@ -1,6 +1,6 @@
 // Teleporting and parking vehicles. Ported from SUMO 1.28 MSVehicleTransfer
 // (add, checkInsertions), MSLane::freeInsertion, MSEdge::getCurrentTravelTime
-// and MSVehicle::enterLaneAtMove (teleport case).
+// MSVehicle::enterLaneAtMove (teleport case) and MSDevice_Vehroutes::notifyLeave.
 #include <cstring>
 
 #include "model.hpp"
@@ -28,14 +28,14 @@ void Sim::removeFromNet(int v, int dwReason) {
     if (!loopsOf(v, k.lane).empty()) {
         loopNotifyLeave(v, k.lane, ev);
     }
-    for (int i = 0; i < k.nFurther; ++i) {
+    for (int i = 0; i < k.nFurther(); ++i) {
         if (!loopsOf(v, k.further[i]).empty()) {
             loopNotifyLeave(v, k.further[i], ev);
         }
     }
     applyDetEvents(ev);
     veh[v].aliasLane = veh[v].aliasLoopLane = -1;
-    veh[v].nNoRem = 0;
+    veh[v].noRem.clear();
     if (!veh[v].exr().dwHeld.empty()) {
         dwLeaveAll(v, dwReason);  // notifyLeave (arrival, parking, teleport)
     }
@@ -71,12 +71,14 @@ void Sim::transferAdd(int v, bool parking) {
             return;
         }
         x.status = VehStatus::TELEPORTING;
+        // The preceding edge has already been recorded on entering an internal lane.
+        if (opt.routeExits && xmlRoutes.file && !isInternal(oldLane)) x.ex().exitTimes.push_back(now);
         x.routeLength += net.lanes[oldLane].length;  // MSDevice_Tripinfo::notifyLeave (NOTIFICATION_TELEPORT)
         // enterLaneAtMove(succEdge(1)->getLanes()[0], true)
         x.routeIdx++;
         k.lane = net.edges[curEdge(v)].lanes[0];
         k.pos = 0;
-        k.nFurther = 0;
+        k.further.clear();
         x.lastBestLanesEdge = -1;
         x.lastBestLanesInternalLane = -1;
         if (edFile != nullptr) {
@@ -222,7 +224,7 @@ void Sim::detectCollisions(const char* stage) {
                     if (kin[other].shadowLane == l) {
                         gapDelta = net.lanes[l].length - net.lanes[kin[other].lane].length;
                     } else {
-                        for (int j = 0; j < kin[other].nFurther; ++j) {
+                        for (int j = 0; j < kin[other].nFurther(); ++j) {
                             if (net.lanes[kin[other].further[j]].edge == net.lanes[l].edge) {
                                 gapDelta = net.lanes[l].length - net.lanes[kin[other].further[j]].length;
                                 break;
@@ -337,6 +339,7 @@ void Sim::detectCollisions(const char* stage) {
             L.brutto -= vt(v).lengthWithGap();
             L.netto -= vt(v).length;
             nCollisions++;
+            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Teleport);
             transferAdd(v, false);
             any = true;
         }
@@ -523,6 +526,7 @@ void Sim::checkTransfers() {
                 continue;
             }
             x.routeLength += net.lanes[kin[v].lane].length;  // (NOTIFICATION_TELEPORT_CONTINUATION)
+            if (opt.routeExits && xmlRoutes.file) x.ex().exitTimes.push_back(now);
             const std::vector<int> allowed = net.allowedLanesOf(nextEdge, x.vclass);
             x.routeIdx++;
             kin[v].lane = allowed.empty() ? net.edges[nextEdge].lanes[0] : allowed[0];
