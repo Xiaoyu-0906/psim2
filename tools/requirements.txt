@@ -1,3 +1,7 @@
-# Python environment of the tools (python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r tools/requirements.txt)
+# Reference simulator and Python client for the integration tests.
 eclipse-sumo==1.28.0
 sumo-data==1.28.0
+sumolib==1.28.0
+traci==1.28.0
+# Optional for the simulator, required by statcheck. Use Python 3.11+.
+numpy==2.3.5

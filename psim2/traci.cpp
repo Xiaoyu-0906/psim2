@@ -94,7 +94,7 @@ TraciSession::TraciSession(Sim& sim) : s(sim) {
     }
 }
 
-// @traci simulation,vehicle,edge,lane,trafficlight subscribe unsubscribe getSubscriptionResults getAllSubscriptionResults
+// @traci simulation,vehicle,edge,lane,trafficlight,inductionloop subscribe unsubscribe getSubscriptionResults getAllSubscriptionResults
 Writer TraciSession::subscription(const Sub& sub) const {
     Writer body, reply;
     body.string(sub.id);

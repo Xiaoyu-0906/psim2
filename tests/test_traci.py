@@ -77,7 +77,7 @@ class ControlTest(unittest.TestCase):
             second = copy.deepcopy(base)
             second.set("programID", "alternate")
             second.set("offset", "3")
-            second.find("phase").set("name", "Green phase 绿")
+            second.find("phase").set("name", "Green phase \u7eff")
             index = list(tree.getroot()).index(base)
             tree.getroot().insert(index + 1, second)
             net = Path(tmp)/"road.net.xml"

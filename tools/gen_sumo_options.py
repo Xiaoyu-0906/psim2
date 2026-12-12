@@ -51,4 +51,3 @@ if __name__ == "__main__":
             raise SystemExit("Regenerate tools/sumo-options.tsv with SUMO 1.28.0.")
     else:
         REGISTRY.write_text(result)
-

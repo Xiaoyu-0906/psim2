@@ -34,7 +34,8 @@ def load(left, right, minimum, options):
     directories = [run.resolve() for group in groups for _, run in group]
     if len(set(directories)) != len(directories):
         raise ValueError("seed directories must refer to distinct runs")
-    mats, names, meta = {}, {}, []
+    mats, names = {}, {}
+    meta: list[dict] = []
     for i, (label, d) in enumerate(groups[0] + groups[1]):
         try:
             views, info = extract(d, **options)

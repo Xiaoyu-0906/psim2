@@ -55,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out=$(mktemp -d)
+          out=$(mktemp -d "$RUNNER_TEMP/grid.XXXXXXXX")
           for n in 1 4; do
             mkdir "$out/$n"
             ./psim2/psim2 examples/grid3x3/scene.psim2 --threads "$n" --fcd --out "$out/$n/"
@@ -87,10 +87,14 @@ jobs:
         env:
           TSAN_OPTIONS: halt_on_error=1:exitcode=66
         run: |
-          make -C psim2 psim2-tsan
-          out=$(mktemp -d)
+          make -C psim2 -j4 psim2-tsan
+          out=$(mktemp -d "$RUNNER_TEMP/grid.XXXXXXXX")
           ./psim2/psim2-tsan examples/grid3x3/scene.psim2 --threads 4 --fcd --out "$out/"
           test "$(wc -l < "$out/tripinfo.csv")" -eq 114
+          mkdir "$out/parallel"
+          ./psim2/psim2-tsan examples/grid3x3/scene.psim2 --threads 4 --parallel-min-vehicles 0 --fcd --out "$out/parallel/"
+          cmp "$out/fcd.csv" "$out/parallel/fcd.csv"
+          cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
 
   traci:
     runs-on: ubuntu-latest
@@ -103,18 +107,28 @@ jobs:
       - name: Install the reference SUMO 1.28.0 distribution
         run: |
           python3 -m venv "$RUNNER_TEMP/sumo-venv"
-          "$RUNNER_TEMP/sumo-venv/bin/python" -m pip install -r tools/requirements.txt
+          "$RUNNER_TEMP/sumo-venv/bin/python" -m pip install --no-cache-dir -r tools/requirements.txt
           "$RUNNER_TEMP/sumo-venv/bin/python" -c 'from sumo import SUMO_HOME; print("SUMO_HOME=" + SUMO_HOME)' >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/sumo-venv/bin" >> "$GITHUB_PATH"
           echo "PSIM2_CACHE_DIR=$RUNNER_TEMP/psim2-cache" >> "$GITHUB_ENV"
       - name: Build and check generated interfaces
         run: |
+          for tool in sumo netconvert netgenerate; do
+            "$SUMO_HOME/bin/$tool" --version | grep -F "1.28.0"
+          done
           make -j4
+          make -C psim2 -j4 inprocess
+          test -s psim2/build/libpsim2.so || test -s psim2/build/libpsim2.dylib
           python3 tools/gen_traci_constants.py --check
           python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check
           python3 tools/gen_support.py --check
-          c++ -std=c++17 -Wall -Wextra tests/traci_codec.cpp -o "$RUNNER_TEMP/codec"
+          "${CXX:-c++}" -std=c++17 -Wall -Wextra tests/traci_codec.cpp -o "$RUNNER_TEMP/codec"
           "$RUNNER_TEMP/codec"
+      - name: Test worker recovery and statistical comparisons
+        run: |
+          "${CXX:-c++}" -std=c++17 -Wall -Wextra -pthread tests/threadpool.cpp -o "$RUNNER_TEMP/threadpool"
+          "$RUNNER_TEMP/threadpool"
+          (cd tools && python3 -m unittest -v statcheck.test_statcheck)
       - name: Compare the official client and XML readers
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py'

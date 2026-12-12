@@ -412,10 +412,22 @@ def option_errors(v):
         yield "--step-length must be at least 0.001 seconds."
     if float(v.get("begin", "0")) < 0:
         yield "--begin must be non-negative."
+    # Eclipse SUMO 1.28.0 MSFrame::checkOptions compares milliseconds.
+    begin = psim2scen.time2steps(float(v.get("begin", 0)))
+    end = psim2scen.time2steps(float(v.get("end", -1)))
+    if end != -1000 and end < begin:
+        yield "--end must be at least --begin or -1 for an open-ended run."
+    if float(v.get("device.rerouting.adaptation-interval", 0)) < 0:
+        yield "Negative value for device.rerouting.adaptation-interval!"
+    if v.get("psim2.lc-color") == v.get("psim2.sumo-order") == "true":
+        yield "conflicting lane change schedules: choose either --psim2.lc-color or --psim2.sumo-order."
     if not 0 <= int(v.get("remote-port", 0)) <= 65535:
         yield "--remote-port outside [0, 65535]"
-    if v.get("lanechange-output") and (float(v.get("lateral-resolution", -1)) > 0 or
-                                       float(v.get("lanechange.duration", 0)) > 0):
+    sublanes = float(v.get("lateral-resolution", -1)) > 0
+    continuous = psim2scen.time2steps(float(v.get("lanechange.duration", 0))) > 0
+    if sublanes and continuous:
+        yield "Only one of --lanechange.duration and --lateral-resolution may be positive."
+    if v.get("lanechange-output") and (sublanes or continuous):
         yield "--lanechange-output currently requires discrete lane changes."
     emergency = v.get("default.emergencydecel", "default")
     if emergency not in ("decel", "default"):

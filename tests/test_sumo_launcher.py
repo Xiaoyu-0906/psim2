@@ -316,6 +316,24 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.launch(*common).returncode, 0)
         self.assertIn("conflicting lane change schedules", self.launch(*common, "--psim2.sumo-order").stderr)
 
+    def test_preflight_rejects_conflicting_options_before_conversion(self):
+        cases = [
+            (["--psim2.lc-color", "--psim2.sumo-order"], "conflicting lane change schedules"),
+            (["-b3", "-e2"], "--end"),
+            (["--lanechange.duration", "2", "--lateral-resolution", "0.5"], "lateral-resolution"),
+            (["--device.rerouting.adaptation-interval", "-1"], "adaptation-interval"),
+        ]
+        for args, message in cases:
+            for mode in (["--psim2.check-json"], []):
+                with self.subTest(args=args, mode=mode):
+                    p = self.launch("-n", self.net, *args, *mode)
+                    self.assertEqual(p.returncode, 1)
+                    self.assertIn(message, p.stdout + p.stderr)
+        self.assertFalse(self.cache.exists())
+        p = self.launch("-n", self.net, "-b3", "-e-1", "--lanechange.duration", "0",
+                        "--lateral-resolution", "0.5", "--psim2.sumo-order", "--psim2.lc-color=false")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_policy(self):
         for args,code,word in [
             (["--made-up"], 1, "No option"), (["--mesosim"], 1, "not implemented"),

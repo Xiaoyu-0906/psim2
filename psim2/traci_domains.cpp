@@ -1,4 +1,4 @@
-// Getters and setters follow SUMO 1.28 libsumo::{Vehicle,Simulation,Lane,Edge,TrafficLight}.
+// Getters and setters follow SUMO 1.28 libsumo::{Vehicle,Simulation,Lane,Edge,InductionLoop,TrafficLight}.
 #include "traci.hpp"
 #include <algorithm>
 #include <numeric>

@@ -12,7 +12,10 @@ SERIES = ("running", "halting", "stopped", "meanSpeed")
 
 
 def read(path):
-    with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as src:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as src:
+            return ET.parse(src).getroot()
+    with open(path, "rb") as src:
         return ET.parse(src).getroot()
 
 
@@ -57,7 +60,7 @@ def trips(root):
     means = {k: math.fsum(col) / len(data) for k, col in zip(TRIP, zip(*data))}
     means.update(arrived=len(data), lastArrival=last)
     times = sorted(x[0] for x in data)
-    # Same order-statistic definition as the reference apply_law.py.
+    # Zero-based order statistic at floor(q * n), with no interpolation.
     quantiles = {
         f"p{q}": times[min(len(data) - 1, q * len(data) // 100)] for q in [*range(10, 100, 10), 95, 99]
     }
@@ -103,8 +106,8 @@ def meters(files, kind, window):
     """Closed set of sensor coordinates. Never impute a missing row or a missing speed."""
     result = {}
     empty = 0
-    spans = {}
-    members = {}
+    spans: dict[str, set[tuple[float, float]]] = {}
+    members: dict[str, set[str]] = {}
     for file in files:
         for block in read(file).findall("interval"):
             t, u = number(block, "begin"), number(block, "end")
