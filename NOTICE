@@ -14,9 +14,10 @@ MSVehicleType, MSDevice_Routing, MSEdge and MSBaseVehicle. The class-specific
 speed cap in model.hpp follows MSLane::getVehicleMaxSpeed. Stop handling in
 stops.cpp and routing.cpp follows MSStop and MSBaseVehicle::getStopEdges.
 Lane ordering in lc.cpp follows MSEdgeControl::changeLanes.
-The simultaneous departure and incremental load schedule in psim2scen.py
-and sim.cpp follows SUMORouteLoaderControl, SUMORouteLoader and
-MSVehicleContainer. The arrival and waiting behavior in sim.cpp and
+Demand handling in psim2scen.py, sim.cpp, insert.cpp, model.hpp and
+demand.cpp follows SUMORouteLoaderControl, SUMORouteLoader, SUMORouteHandler,
+MSRouteHandler, MSInsertionControl, MSVehicleContainer and
+MSVehicleControl::removePending. The arrival and waiting behavior in sim.cpp and
 transport.cpp follows MSVehicleControl and MSTransportableControl.
 Junction waiting thresholds in cf.hpp, sim.cpp, psim2scen.py and move.cpp
 follow MSVehicle::keepClear and SUMOVehicleParserHelper. Waiting intervals
@@ -34,6 +35,9 @@ MSAbstractLaneChangeModel, MSLaneChanger, MSRoute, MSStageDriving and
 MSStageWalking. Flow and output metadata in psim2scen.py follow
 SUMOVehicleParserHelper, SUMOVehicleParameter and SUMOVTypeParameter
 (Eclipse SUMO 1.28.0, DLR and others, EPL-2.0).
+The launcher checks simulation times, lateral motion and rerouting options
+using the rules in MSFrame::checkOptions and MSDevice_Routing::checkOptions
+(Eclipse SUMO 1.28.0, DLR and contributors, EPL-2.0).
 Upstream source and notices:
 https://github.com/eclipse-sumo/sumo/tree/v1_28_0
 
@@ -55,8 +59,11 @@ derive from its configuration template, under the same upstream EPL-2.0 terms.
 The numeric constants in psim2/traci_constants.hpp are generated from SUMO
 1.28.0 tools/traci/constants.py (2009-2026 DLR and others). The TraCI wire
 implementation follows the API 22 protocol and libsumo domain semantics.
-The comparison driver derives the default observation and reward equations
-from sumo-rl. Its license notice follows.
+Lane and edge measurements, signal control and vehicle state queries in
+traci.cpp and traci_domains.cpp use the corresponding libsumo domains,
+including InductionLoop, TrafficLight and Simulation. The signal comparison
+in tools/signal_episode.py and tools/tracicheck.py uses the default
+observation and reward equations from sumo-rl. Its license notice follows.
 
 MIT License
 

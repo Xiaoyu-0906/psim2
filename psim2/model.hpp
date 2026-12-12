@@ -445,10 +445,11 @@ struct Veh {
     int deviceParam = -1;        // has.rerouting.device of the vehicle or its type (-1: not given)
     int nReroutes = 0;           // MSBaseVehicle::myNumberReroutes
     int fromTaz = -1, toTaz = -1;  // trips between zones (fromTaz / toTaz, fromJunction / toJunction)
+    int flowOrder = 0;           // 0 for explicit vehicles, positive in flow registration order
+    bool fromFlow() const { return flowOrder != 0; }
     bool forceReroute = false;   // VEHPARS_FORCE_REROUTE: a trip (from, via, to), routed before the insertion
     bool tripinfoDevice = true;  // has.tripinfo.device (tripinfo-output)
     bool initReplaced = false;   // SUMO's loaded route of the trip differs from any computed one (counts in rerouteNo)
-    bool fromFlow = false;       // generated at its departure (a flow), not loaded in advance
     bool routingDevice = false;
     bool rerouteAfterStop = false;
     bool routeError = false;
@@ -2031,7 +2032,8 @@ public:
     void writeXmlStops();
     void writeXmlChange(const LaneChangeEvent& event);
     void finishVehicleOutputs();
-    int xmlLoaded = 0, xmlDiscarded = 0;
+    int xmlLoaded = 0, xmlFlowLoaded = 0, xmlDiscarded = 0;
+    bool randomPersonFlows = false;
     struct LoadBatch { Time at; int vehicles, people; };
     std::vector<LoadBatch> xmlLoads;
     size_t xmlLoadCursor = 0;

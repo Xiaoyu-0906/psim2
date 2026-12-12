@@ -621,8 +621,8 @@ bool Sim::willTransferAtJoin(int pi, int joinVeh) const {
     if (joinVeh < 0 || (int)p.plan.size() - p.step <= 1) {
         return false;
     }
-    const PStage& s2 = p.plan[p.step + 1];
-    return s2.kind == PStage::DRIVING && rideWaitingFor(s2, joinVeh);
+    const PStage& nextStage = p.plan[p.step + 1];
+    return nextStage.kind == PStage::DRIVING && rideWaitingFor(nextStage, joinVeh);
 }
 
 // MSDevice_Transportable::transferAtSplitOrJoin: the riders whose next ride is in the other train part change
@@ -642,8 +642,8 @@ void Sim::transferAtSplitOrJoin(int v, int other) {
             const int pi = list[i];
             Person& p = persons[pi];
             if ((int)p.plan.size() - p.step > 1 && p.plan[p.step].kind == PStage::DRIVING && rideCanLeave(pi, v, stop)) {
-                const PStage& s2 = p.plan[p.step + 1];
-                if (s2.kind == PStage::DRIVING && rideWaitingFor(s2, other)) {
+                const PStage& nextStage = p.plan[p.step + 1];
+                if (nextStage.kind == PStage::DRIVING && rideWaitingFor(nextStage, other)) {
                     list.erase(list.begin() + (long)i);
                     // proceeding registers the transportable as waiting on the edge
                     personProceed(pi);

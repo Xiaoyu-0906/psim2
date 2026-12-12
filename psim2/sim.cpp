@@ -1,4 +1,5 @@
 // Loading, the per-step phase sequence and outputs.
+// Departure buckets follow Eclipse SUMO 1.28.0 MSVehicleContainer and MSInsertionControl (EPL-2.0).
 //
 // Step order follows MSNet::simulationStep: traffic-light switches, plan
 // movements, register junction approaches, execute movements, lane
@@ -384,6 +385,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         xmlLoads.push_back(batch);
     } else if (k == "PERSON" || k == "PFLOW" || k == "PWALK" || k == "PSTOP" || k == "PTRIP" || k == "PRIDE" || k == "CONTAINER"
                || k == "CFLOW" || k == "PTRANSHIP") {
+        if (k == "PFLOW") randomPersonFlows = true;
         personLineNumbers.push_back(line);
         personLines.push_back(tok);  // resolved after the network (edge lengths)
     } else {
@@ -440,9 +442,8 @@ void Sim::load(const std::string& file) {
         throw std::runtime_error(file + ":" + std::to_string(lineNumber) + ": " + e.what());
     }
     generateFlows();
-    // vehicles are sorted by their departure step (MSVehicleContainer rounds the depart time up to the step; stable:
-    // file order within a step); MSInsertionControl: flow vehicles are built when they are due, after the loaded
-    // vehicles of the step
+    // Append explicit vehicles in read order, then due repetitions in flow
+    // registration order. A flow can expand here or in the scene converter.
     std::vector<int> order(veh.size());
     for (size_t i = 0; i < order.size(); ++i) {
         order[i] = (int)i;
@@ -450,7 +451,7 @@ void Sim::load(const std::string& file) {
     auto departStep = [](Time d) { return d <= 0 ? d / DELTA_T : (d + DELTA_T - 1) / DELTA_T; };
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
         const Time sa = departStep(veh[a].depart), sb = departStep(veh[b].depart);
-        return sa != sb ? sa < sb : (!veh[a].fromFlow && veh[b].fromFlow);
+        return sa != sb ? sa < sb : veh[a].flowOrder < veh[b].flowOrder;
     });
     // the permutation is applied in place, cycle by cycle (no second copy of all vehicles: peak memory)
     for (size_t i = 0; i < order.size(); ++i) {
@@ -636,7 +637,7 @@ void Sim::load(const std::string& file) {
     initPersonPreferences();
     if (opt.interactive()) {
         for (const Veh& x : veh) {
-            if (x.fromFlow) ++remainingFlowVehicles[x.id.substr(0, x.id.rfind('.'))];
+            if (x.fromFlow()) ++remainingFlowVehicles[x.id.substr(0, x.id.rfind('.'))];
         }
     }
     loadRoutesStep();  // NLBuilder::init preloads the routes (MSNet::loadRoutes) before the first step
@@ -1101,6 +1102,7 @@ void Sim::integrate() {
         L.nEmergency = emergency;
     }, 16);
     std::vector<int> incomingLanes;
+    std::vector<int> arrivedForOutput;
     for (int li = 0; li < (int)activeLanes.size(); ++li) {
         const int lane = activeLanes[li];
         LaneRT& L = lanes[lane];
@@ -1121,8 +1123,8 @@ void Sim::integrate() {
             in.push_back(v);
             markEdgeDelayed(kin[v].lane);
         }
-        for (size_t ai = 0; ai < L.arrived.size(); ++ai) {
-            const int v = L.arrived[ai];
+        for (size_t arrivalIndex = 0; arrivalIndex < L.arrived.size(); ++arrivalIndex) {
+            const int v = L.arrived[arrivalIndex];
             if (edFile != nullptr) {
                 // lanes entered in the arrival step count as entered as well
                 for (int lane : veh[v].enteredNormal) ++edEntered[lane];
@@ -1135,12 +1137,15 @@ void Sim::integrate() {
             removeFromNet(v);
             // (the riders leave while the lane still holds the vehicle: MSVehicle::onRemovalFromNet)
             alightLane = arrivalLane;
-            alightLaneVehicles = ai < L.arrivedLaneVehicles.size() ? L.arrivedLaneVehicles[ai] : 0;
+            alightLaneVehicles = arrivalIndex < L.arrivedLaneVehicles.size() ? L.arrivedLaneVehicles[arrivalIndex] : 0;
             ridersVehicleArrived(v);
             alightLane = -1;
-            // MSVehicleControl::removePending emits vehicle reports after alighting.
-            writeTripinfo(v);
-            releaseVehicle(v);
+            if (opt.sumoMode) {
+                arrivedForOutput.push_back(v);
+            } else {
+                writeTripinfo(v);
+                releaseVehicle(v);
+            }
             nArrived++;
         }
         for (int v : L.parked) {
@@ -1176,6 +1181,13 @@ void Sim::integrate() {
                 transferAdd(v, false);
             }
         }
+    }
+    // MSVehicleControl::removePending reports ordinary arrivals by numerical
+    // vehicle ID, after alighting. Keep the native CSV traversal unchanged.
+    std::sort(arrivedForOutput.begin(), arrivedForOutput.end());
+    for (int v : arrivedForOutput) {
+        writeTripinfo(v);
+        releaseVehicle(v);
     }
     // MSLane::integrateNewVehicles, lanes in id order (only SUMO's active-lane list depends on it)
     if (trackActiveList) {
@@ -1446,8 +1458,9 @@ void Sim::stepOnce() {
     // preloads the demand and need not change its routing or insertion order.
     if (!xmlLoads.empty()) {
         while (xmlLoadCursor + 1 < xmlLoads.size() && xmlLoads[xmlLoadCursor + 1].at <= now) ++xmlLoadCursor;
-        xmlLoaded = xmlLoads[xmlLoadCursor].vehicles;
-        personsLoaded = xmlLoads[xmlLoadCursor].people;
+        xmlLoaded = xmlLoads[xmlLoadCursor].vehicles + xmlFlowLoaded;
+        // Random person counts are only known after the engine samples PFLOW.
+        if (!randomPersonFlows) personsLoaded = xmlLoads[xmlLoadCursor].people;
     }
     if (xmlPersonSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0))
         writeXmlPersonSummary();

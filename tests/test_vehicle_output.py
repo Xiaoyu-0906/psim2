@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from test_measurements import SUMO, EXAMPLE, LAUNCHER, compare, rows
+from test_measurements import HOST_FIELDS, SUMO, EXAMPLE, LAUNCHER, compare, rows
 
 
 FULL = ["--vehroute-output", "vr.xml.gz", "--vehroute-output.exit-times", "--vehroute-output.route-length",
@@ -89,9 +89,6 @@ class TestVehicleOutput(unittest.TestCase):
                          [("service.0", "2.00")] * 2)
 
     def test_statistics(self):
-        # A different process has a different wall clock even when its simulation is identical.
-        wall = {"clockBegin", "clockEnd", "clockDuration", "traciDuration", "realTimeFactor",
-                "vehicleUpdatesPerSecond", "personUpdatesPerSecond"}
         demand = self.root / "road.xml"
         demand.write_text(TRIPS)
         for i, flags in enumerate(([], ["--tripinfo-output", "trips.xml"], ["-e", "7", "--duration-log.statistics",
@@ -108,7 +105,7 @@ class TestVehicleOutput(unittest.TestCase):
                     if mode == "sumo":
                         expected = actual
                         self.assertEqual(expected[0][0], "performance")
-                        for name in wall:
+                        for name in HOST_FIELDS:
                             expected[0][1].pop(name)
                     else:
                         self.assertEqual(actual, expected)

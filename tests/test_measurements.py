@@ -8,6 +8,9 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+# SUMO includes host measurements that vary even for identical simulations.
+HOST_FIELDS = {"clockBegin", "clockEnd", "clockDuration", "traciDuration", "realTimeFactor",
+               "vehicleUpdatesPerSecond", "personUpdatesPerSecond"}
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'tools/psim2-sumo'
 SUMO = Path(os.environ.get('SUMO_HOME', '')) / 'bin/sumo'
@@ -51,6 +54,9 @@ def compare(folder, args, content, cli=()):
             name = path.name
             sizes[name] = (len(data), sum(len(a) for _, a in data))
             if mode == 'sumo':
+                if data and data[0][0] == "performance":
+                    for key in HOST_FIELDS:
+                        data[0][1].pop(key)
                 reference[name] = data
             else:
                 expected = reference[name]

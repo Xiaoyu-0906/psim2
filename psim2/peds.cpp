@@ -4,7 +4,7 @@
 // The model moves pedestrians at the start of a step (after the traffic lights, before the
 // vehicles). It processes the lanes with pedestrians in lane order, first for pedestrians
 // walking forward, then backward; on each lane the pedestrians are handled from the front.
-// This version follows SUMO's sequential order (see PEDESTRIANS.md for the parallel plan).
+// See docs/PEDESTRIANS.md for the serial and parallel movement orders.
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -210,7 +210,7 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
                     start = &x;
                     break;
                 }
-                if (x.fromFlow && x.id.rfind('.') == name.size() && x.id.compare(0, name.size(), name) == 0
+                if (x.fromFlow() && x.id.rfind('.') == name.size() && x.id.compare(0, name.size(), name) == 0
                     && (!start || (x.depart + DELTA_T - 1) / DELTA_T == (start->depart + DELTA_T - 1) / DELTA_T)) {
                     start = &x;  // MSInsertionControl::getLastFlowVehicle
                 }

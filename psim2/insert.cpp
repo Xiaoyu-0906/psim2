@@ -993,7 +993,7 @@ void Sim::loadRoutesStep() {
                          : std::max(nextBuildTime == -TIME_MAX ? -TIME_MAX : nextBuildTime + TIME2STEPS(opt.routeSteps), now);
     while (buildCursor < veh.size() && routeLastDepart <= loadMax) {
         const int v = (int)buildCursor++;
-        if (veh[v].fromFlow) {
+        if (veh[v].fromFlow()) {
             continue;
         }
         // SUMORouteHandler::registerLastDepart: public transport (a line) is read in advance, its departure does
@@ -1008,12 +1008,15 @@ void Sim::loadRoutesStep() {
 
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
 void Sim::vehicleBuilt(int v) {
-    if (!opt.xmlSummaryPath.empty() || !opt.xmlStatisticsPath.empty()) ++xmlLoaded;
+    if (!opt.xmlSummaryPath.empty() || !opt.xmlStatisticsPath.empty()) {
+        if (xmlLoads.empty()) ++xmlLoaded;
+        else if (veh[v].fromFlow()) ++xmlFlowLoaded;
+    }
     if (opt.interactive()) {
         const Veh& x = veh[v];
         loadedVehicles[x.id] = v;
         loadedEvents.push_back(v);
-        if (x.fromFlow) {
+        if (x.fromFlow()) {
             auto it = remainingFlowVehicles.find(x.id.substr(0, x.id.rfind('.')));
             if (it != remainingFlowVehicles.end() && --it->second == 0) remainingFlowVehicles.erase(it);
         }
@@ -1055,7 +1058,7 @@ void Sim::insertVehicles() {
     }
     while (nextToLoad < veh.size() - (size_t)nTriggeredDepart && veh[nextToLoad].depart <= now) {
         pending.push_back((int)nextToLoad);
-        if (veh[nextToLoad].fromFlow) {
+        if (veh[nextToLoad].fromFlow()) {
             vehicleBuilt((int)nextToLoad);  // flow vehicles are built when they depart
         }
         ++nextToLoad;

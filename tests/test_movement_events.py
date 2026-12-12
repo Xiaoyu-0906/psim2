@@ -279,20 +279,23 @@ class TestEvents(unittest.TestCase):
         self.check(demand, [*TRIPS, "--vehroute-output", "routes.xml"])
         self.assertEqual([r.tag for r in ET.parse(self.out / "routes.xml").getroot()], ["person", "vehicle"])
 
-    def check_route_reading(self, horizon, leader, summary):
+    def check_route_reading(self, horizon, leader, summary, tail="", count=3):
         first, second = self.d / "first.xml", self.d / "second.xml"
         first.write_text("<routes>" + CAR + f'''
             <vehicle id="other" type="c" depart="3"><route edges="C1B1 B1A1"/></vehicle>
-            <vehicle id="local" type="c" depart="3" departPos="0">{AB}</vehicle></routes>''')
+            <vehicle id="local" type="c" depart="3" departPos="0">{AB}</vehicle>{tail}</routes>''')
         second.write_text(f'''<routes><vehicle id="through" type="c" depart="3"
                             departSpeed="10">{AB}</vehicle></routes>''')
         flags = ["--duration-log.disable", "--route-steps", horizon, *TRIPS, "--fcd-output", "f.xml"]
         if summary:
-            flags.extend(["--summary-output", "s.xml"])
+            flags.extend(["--summary-output", "s.xml", "--statistic-output", "stat.xml"])
         compare(self.d, ["-n", NET, "-r", f"{first},{second}", "-e", "90"], "<additional/>", flags)
         if summary:
             steps = ET.parse(self.out / "s.xml").findall("step")
-            self.assertEqual(steps[0].get("loaded"), "3" if horizon == "0" else "2")
+            self.assertEqual(steps[0].get("loaded"), str(count) if horizon == "0" else "2")
+            self.assertEqual(steps[3].get("loaded"), str(count))
+            self.assertEqual(ET.parse(self.out / "stat.xml").find("vehicles").get("loaded"),
+                             steps[-1].get("loaded"))
         in_lane = [v.get("id") for v in ET.parse(self.out / "f.xml").findall("./timestep[@time='3.00']/vehicle")
                    if v.get("lane") == "A1B1_0"]
         self.assertEqual(in_lane, [leader])
@@ -305,6 +308,52 @@ class TestEvents(unittest.TestCase):
 
     def test_load_all_preserves_file_order(self):
         self.check_route_reading("0", "local", True)
+
+    def test_flow_beyond_cutoff_keeps_early_departure_order(self):
+        self.check_route_reading("200", "through", True, f'<flow id="later" type="c" begin="96" end="106" period="5">{AB}</flow>')
+
+    def test_flow_and_explicit_order_without_summary(self):
+        self.check_route_reading("1", "through", False, f'<flow id="later" type="c" begin="70" number="1">{AB}</flow>')
+
+    def test_read_ahead_counts_only_first_past_horizon(self):
+        tail = "".join(f'<vehicle id="v{t}" type="c" depart="{t}">{AB}</vehicle>' for t in (93, 94))
+        self.check_route_reading("1", "through", True, tail, 4)
+
+    def test_read_all_counts_beyond_cutoff_without_departing(self):
+        self.check_route_reading("0", "local", True, f'<vehicle id="late" type="c" depart="93">{AB}</vehicle>', 4)
+
+    def test_simultaneous_arrivals_use_vehicle_order(self):
+        a, b = self.d / "a.xml", self.d / "b.xml"
+        a.write_text(f'<routes>{CAR}<vehicle id="x" type="c" depart="5">{AB}</vehicle></routes>')
+        b.write_text('<routes><vehicle id="p" type="c" depart="5">'
+                     '<route edges="C1B1 B1A1"/></vehicle></routes>')
+        compare(self.d, ["-n", NET, "-r", f"{a},{b}", "-e", "90"], "<additional/>", TRIPS)
+        trips = ET.parse(self.out / "trips.xml").findall("tripinfo")
+        self.assertEqual([v.get("id") for v in trips], ["x", "p"])
+        self.assertEqual(trips[0].get("arrival"), trips[1].get("arrival"))
+
+    def test_probability_flow_precedes_fixed_flow_and_counts_only_when_due(self):
+        # Probability one gives a deterministic runtime-generated vehicle.
+        demand = CAR + f'''<flow id="a" type="c" begin="3" end="4" probability="1"
+                       departSpeed="10">{AB}</flow>
+            <flow id="b" type="c" begin="3" number="1" departPos="0">{AB}</flow>'''
+        self.check(demand, [*TRIPS, "--summary-output", "s.xml", "--duration-log.disable"])
+        steps = ET.parse(self.out / "s.xml").findall("step")
+        self.assertEqual([steps[t].get("loaded") for t in (0, 2, 3)], ["0", "0", "2"])
+        self.assertEqual(ET.parse(self.out / "trips.xml").find("tripinfo[@id='a.0']").get("depart"), "3.00")
+
+    def test_flow_definition_order_and_due_repetitions(self):
+        first, second = self.d / "a.xml", self.d / "b.xml"
+        first.write_text("<routes>" + CAR + f'''
+            <vehicle id="other" type="c" depart="3"><route edges="C1B1 B1A1"/></vehicle>
+            <flow id="local" type="c" begin="3" period="20" number="2" departPos="0">{AB}</flow></routes>''')
+        second.write_text(f'''<routes><flow id="through" type="c" begin="3" number="1"
+                           departSpeed="10">{AB}</flow></routes>''')
+        compare(self.d, ["-n", NET, "-r", f"{first},{second}", "-e", "90"], "<additional/>",
+                ["--duration-log.disable", *TRIPS, "--summary-output", "s.xml", "--statistic-output", "stat.xml"])
+        steps = ET.parse(self.out / "s.xml").findall("step")
+        self.assertEqual([steps[t].get("loaded") for t in (0, 3, 22, 23)], ["1", "3", "3", "4"])
+        self.assertEqual(ET.parse(self.out / "trips.xml").find("tripinfo[@id='through.0']").get("depart"), "3.00")
 
     def check_blocked_exit(self, threshold, memory, expected):
         demand = CAR.replace('id="c"', f'id="c" jmIgnoreKeepClearTime="{threshold}"') + f'''

@@ -1,8 +1,8 @@
 // Demand: departure / arrival definitions of vehicles and flows, random flows
 // generated with psim2's own counter-based random numbers.
 // Semantics follow SUMO 1.28 (SUMOVehicleParameter, MSInsertionControl,
-// MSBaseVehicle::calculateArrivalParams, MSLane::insertVehicle); the random
-// draws are statistically equivalent, not identical to SUMO's.
+// MSBaseVehicle::calculateArrivalParams, MSLane::insertVehicle). The engines
+// use different random streams, including for the same numeric seed.
 //
 // Scenario lines:
 //   VEH id type route depart departLane departSpeed departPos arrivalPos [speedFactor|- [arrivalLane arrivalSpeed]]
@@ -477,7 +477,7 @@ int Sim::stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const
     return -1;
 }
 
-// VOPT veh key=value...: reroute=1 (a trip: routed before the insertion), via=e1,e2, flow=1 (generated
+// VOPT veh key=value...: reroute=1 (a trip: routed before the insertion), via=e1,e2, flow=N (registration rank, generated
 // at its departure)
 void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
     Veh& x = lastFlow >= 0 ? flows[lastFlow].proto : veh.back();
@@ -514,7 +514,8 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
                 }
             }
         } else if (key == "flow") {
-            x.fromFlow = value == "1";
+            x.flowOrder = sceneInteger(value, "flow order");
+            if (x.flowOrder < 0) throw std::runtime_error("negative flow order");
         } else if (key == "device") {
             x.deviceParam = value == "1" ? 1 : 0;
         } else if (key == "line") {
@@ -651,7 +652,7 @@ void Sim::generateFlows() {
         for (size_t k = 0; k < departs.size(); ++k) {
             Veh x = f.proto;
             x.id = f.id + "." + std::to_string(k);
-            x.fromFlow = true;
+            if (!x.fromFlow()) x.flowOrder = 1;  // native FLOW without an explicit rank
             x.depart = departs[k];
             const int type = resolveType(f.typeName, (uint64_t)fi + (1ULL << 40), (uint64_t)k + 1);
             x.vclass = types[type].vclass;

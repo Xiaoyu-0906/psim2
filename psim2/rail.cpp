@@ -6,9 +6,6 @@
 // remember which trains are on them; a signal is green for the closest approaching train when no foe
 // driveway is occupied and no train with higher priority approaches a conflicting signal.
 //
-// Not supported: signal constraints, moving block, deadlock definitions, joining/splitting trains,
-// rail rerouting at signals.
-//
 // Execution: driveways are built and signals switched single-threaded (begin of step, vehicle
 // loading, rerouting); the trains that enter or leave driveways during the parallel move phase are
 // recorded per lane and applied in lane order afterwards (nothing reads the train sets in between).
@@ -2625,7 +2622,7 @@ bool Sim::rcCleared(int ci) const {
 int Sim::rcFoe(int ci) const {
     const std::string& trip = railConstraints[ci].foeTrip;
     auto alive = [&](int u) {
-        return veh[u].status != VehStatus::ARRIVED && veh[u].status != VehStatus::REMOVED && (!veh[u].fromFlow || veh[u].depart <= now);
+        return veh[u].status != VehStatus::ARRIVED && veh[u].status != VehStatus::REMOVED && (!veh[u].fromFlow() || veh[u].depart <= now);
     };
     auto it = railTripIdLookup.find(trip);
     if (it != railTripIdLookup.end()) {
@@ -2791,8 +2788,8 @@ void Sim::writeDriveWayBlocks(FILE* f, int d, int indent) const {
         }
     }
     std::fprintf(f, "%s</%s>\n", in.c_str(), sub ? "subDriveWay" : "driveWay");
-    for (int s2 : dw.subs) {
-        writeDriveWayBlocks(f, s2, indent);
+    for (int subDriveway : dw.subs) {
+        writeDriveWayBlocks(f, subDriveway, indent);
     }
 }
 
@@ -2811,8 +2808,8 @@ void Sim::writeDriveWayVehicles(FILE* f, int d, int indent) const {
         }
         std::fprintf(f, "%s</%s>\n", in.c_str(), tag);
     }
-    for (int s2 : dw.subs) {
-        writeDriveWayVehicles(f, s2, indent);
+    for (int subDriveway : dw.subs) {
+        writeDriveWayVehicles(f, subDriveway, indent);
     }
 }
 

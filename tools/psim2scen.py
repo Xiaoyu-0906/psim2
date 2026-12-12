@@ -2,7 +2,8 @@
 """Build a psim2 scenario file from SUMO inputs (net, routes, additional files).
 
 Flow expansion, stop placement and validation follow Eclipse SUMO 1.28.0
-MSRouteHandler, MSInsertionControl, SUMORouteLoaderControl and NLTriggerBuilder (EPL-2.0).
+MSRouteHandler, MSInsertionControl, SUMORouteLoaderControl, SUMORouteLoader,
+MSVehicleContainer and NLTriggerBuilder (EPL-2.0).
 
 Usage: psim2scen.py NET ROUTES[,ROUTES2...] OUT [--additional ADD] [--step 1] [--begin B] [--end E]
                     [--full-net] [--sigma S] [--speeddev D]
@@ -318,18 +319,19 @@ ROUTE_COLORS = {
 }
 
 def load_schedule(sources, begin, step, ahead):
-    """SUMORouteLoaderControl::loadNext for mixed explicit vehicle and person records.
+    """SUMORouteLoaderControl::loadNext for independent demand files.
 
     Each source retains its own cursor. The first record past the horizon is
     already loaded and its departure determines the next read. Times are ms.
-    Use read order for departures in the same step and counts for XML reports.
+    A vehicle flow registers one definition here. Its vehicles count only
+    when due. A person flow builds all its people at registration instead.
     """
     cursors = [0] * len(sources)
     due = [None] * len(sources)
     now = limit = time2steps(begin)
     interval = time2steps(step)
     advance = time2steps(ahead)
-    vehicles = people = 0
+    vehicles = people = rank = 0
     batches, ranks = [], {}
     while True:
         following = []
@@ -338,11 +340,13 @@ def load_schedule(sources, begin, step, ahead):
                 following.append(due[i])
                 continue
             while cursors[i] < len(records):
-                depart, kind, original = records[cursors[i]]
-                ranks[original] = vehicles + people
+                depart, original, copies, nv, np = records[cursors[i]]
                 cursors[i] += 1
-                vehicles += kind != "person"
-                people += kind == "person"
+                for j in range(copies):
+                    ranks[original + j] = rank + j
+                rank += copies
+                vehicles += nv
+                people += np
                 if advance > 0 and depart is not None and depart > limit:
                     due[i] = depart
                     following.append(depart)
@@ -665,8 +669,18 @@ def main(argv=None, *, quiet=False):
                     tazs_def[el.get("id")] = (srcs, sinks)
                     el.clear()
     load_sources = []
-    track_loads = (len(route_files) > 1 or a.report_loads) and a.scale == 1
-    for path in sources:
+    track_loads = len(route_files) > 1 or a.report_loads
+    flow_orders = {}
+
+    def register(depart, first, copies, nv=0, np=0):
+        # Additional files are read in full. Lines and triggered departures
+        # do not move the file's read horizon (registerLastDepart).
+        if track_loads and (depart is None or depart >= a.begin):
+            stamp = None if direct or el.get("line") or depart is None else time2steps(depart)
+            load_sources[-1].append((stamp, first, copies, nv, np))
+
+    for file_index, path in enumerate(sources):
+        direct = file_index < len(additional_files)
         load_sources.append([])
         with open_xml(path) as f:
             stack = []
@@ -677,19 +691,6 @@ def main(argv=None, *, quiet=False):
                     continue
                 stack.pop()
                 parent = stack[-1] if stack else None
-                if track_loads and len(stack) == 1:
-                    if el.tag in ("flow", "personFlow", "containerFlow", "container", "trip"):
-                        track_loads = False
-                    elif el.tag in ("vehicle", "person"):
-                        raw = el.get("depart", "")
-                        if raw not in ("triggered", "split") and raw:
-                            departure = parse_time(raw)
-                            if a.begin <= departure < a.end:
-                                # Additional files are read in full before the first step.
-                                stamp = None if path in additional_files or el.get("line") else time2steps(departure)
-                                load_sources[-1].append((stamp, el.tag, order))
-                        elif raw:
-                            load_sources[-1].append((None, el.tag, order))
                 if (el.tag == "param" and el.get("key") == "has.taxi.device" and
                         a.unsupported_devices != "skip" and not warned_taxi and sumo_bool(el.get("value", "false"))):
                     message = f"{path}: has.taxi.device requires taxi dispatch, which psim2 does not implement"
@@ -845,6 +846,11 @@ def main(argv=None, *, quiet=False):
                             persons.append(((begin_ms + k * offset_ms) / 1000.0, order, "%s.%d" % (el.get("id"), k)) + common_p + (None,))
                             order += 1
                             k += 1
+                    if track_loads:
+                        raw = el.get("depart", el.get("begin", "0"))
+                        count = len(persons) - first_new
+                        register(None if raw == "triggered" else parse_time(raw), order - count, count,
+                                 np=0 if is_container else count)
                     if is_container:
                         container_ids.update(q[2] for q in persons[first_new:])
                     el.clear()
@@ -1064,11 +1070,13 @@ def main(argv=None, *, quiet=False):
                                 depart_ms = time2steps(depart)
                                 pt_scheds.append((False, order, el.get("id"), el.get("line"), depart_ms, -1, -1, depart_ms,
                                                   sched_stops(route_stops.get(rid, []), stops, depart_ms)))
-                        if frac != 1:
-                            track_loads = False
                         # MSRouteHandler::closeVehicle with MSVehicleControl::getQuota: copies "<id>.<i>"
                         loaded[0] += 1
                         quota = scaling_quota(frac, int(loaded[0] / frac) if frac > 1 else loaded[0] - 1)
+                        # Keep pre-read vehicles even beyond --end in the count only.
+                        if track_loads:
+                            register(None if not quota or el.get("id") in triggered_vehicles else depart,
+                                     order, quota, nv=max(1, quota))
                         for i in range(quota):
                             vid = el.get("id") if i == 0 else "%s.%d" % (el.get("id"), i)
                             if i > 0:
@@ -1089,6 +1097,11 @@ def main(argv=None, *, quiet=False):
                         if number == 0:
                             el.clear()
                             continue
+                        # A definition advances this source even when its first
+                        # vehicle falls beyond the simulation cutoff.
+                        flow_orders[el.get("id")] = order
+                        register(max(begin, a.begin), order, 1)
+                        order += 1
                         end = parse_time(el.get("end")) if el.get("end") is not None else (86400.0 if number is None else None)
                         period = el.get("period")
                         for key in ("vehsPerHour", "perHour"):
@@ -1171,12 +1184,21 @@ def main(argv=None, *, quiet=False):
     if step_ms <= 0:
         raise ValueError("step length must round to at least one millisecond")
     batches, ranks = [], {}
-    mixed_sources = len(route_files) > 1 or bool(persons) or any(load_sources[:len(additional_files)])
-    if track_loads and mixed_sources and sum(map(len, load_sources)) == len(vehicles) + len(persons):
+    if track_loads:
         batches, ranks = load_schedule(load_sources, a.begin, a.step, a.route_steps)
-    vehicles.sort(key=lambda v: (-(-time2steps(v[0]) // step_ms), v[2] in flow_of, ranks.get(v[1], v[1])))
+    # Keep ranks positive. The engine reserves zero for explicit vehicles
+    # and merges runtime-generated and pre-expanded flows in this order.
+    flow_ranks = {fid: ranks.get(pos, pos) + 1 for fid, pos in flow_orders.items()}
+
+    def departure_key(v):
+        fid = flow_of.get(v[2])
+        return (-(-time2steps(v[0]) // step_ms), fid is not None,
+                flow_ranks[fid] if fid is not None else ranks.get(v[1], v[1]))
+
+    vehicles.sort(key=departure_key)
     persons.sort(key=lambda q: (-(-time2steps(q[0]) // step_ms), ranks.get(q[1], q[1])))
-    del load_sources, ranks
+    load_sources.clear()
+    ranks.clear()
     flows = [f for f in flows if f[0] < a.end]
     used_types = {v[3] for v in vehicles} | {f[3] for f in flows} | {q[3] for q in persons}
     for q in persons:
@@ -1536,6 +1558,7 @@ def main(argv=None, *, quiet=False):
                                                                              dl, ds, dp, arr, alane, aspeed,
                                                                              veh_speed_factor.get(fid, "-")))
             vopts = routing_opts(fid, vtype)
+            vopts.append("flow=%d" % flow_ranks[fid])
             if fid in full_route_of:
                 vopts.append("fullroute=" + full_route_of[fid])
             if fid in trips:
@@ -1572,7 +1595,7 @@ def main(argv=None, *, quiet=False):
             if src in vias:
                 vopts.append("via=" + ",".join(vias[src]))
             if vid in flow_of:
-                vopts.append("flow=1")
+                vopts.append("flow=%d" % flow_ranks[src])
             if vid in full_route_of:
                 vopts.append("fullroute=" + full_route_of[vid])
             if vopts:
