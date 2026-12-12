@@ -385,3 +385,12 @@ Aerospace Center (DLR) and contributors); see [NOTICE](NOTICE) for detailed
 upstream attributions. The BeST v2 Berlin scenario (DCAITI / TU Berlin,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) was used for
 validation only and is not included in this repository.
+
+## Statistical comparisons
+
+For stochastic inputs, compare independent seed groups before interpreting
+individual trajectory differences. Check arrivals and unfinished trips as
+well as travel time and departure delay. The optional [statcheck tool](tools/statcheck/README.md)
+compares traffic summaries, link measurements and detector outputs. It
+reports detectable differences and practical equivalence separately. Run
+`cd tools && python -m statcheck --help` with Python 3.10+ and NumPy.
