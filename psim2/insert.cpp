@@ -1010,7 +1010,7 @@ void Sim::loadRoutesStep() {
 
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
 void Sim::vehicleBuilt(int v) {
-    if (!opt.xmlSummaryPath.empty()) ++xmlLoaded;
+    if (!opt.xmlSummaryPath.empty() || !opt.xmlStatisticsPath.empty()) ++xmlLoaded;
     if (opt.remotePort) {
         const Veh& x = veh[v];
         loadedVehicles[x.id] = v;

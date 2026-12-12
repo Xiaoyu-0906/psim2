@@ -100,6 +100,7 @@ struct PStage {
     std::string actType;
     // runtime
     Time departed = -1, arrived = -1;
+    std::vector<Time> exitTimes;      // only populated for route output with timings
     int routeStep = 0;                // index into route (MSStageMoving::myRouteStep)
     int currentInternalEdge = -1;     // walking area / crossing / internal edge being walked on
     double internalDistance = 0;
@@ -116,6 +117,8 @@ struct PStage {
     int origin = -1;             // the 'from' edge (myOrigin)
     int destinationParking = -1;  // a parking area as the destination stop of a ride
     int vehicle = -1;            // while riding
+    long long rideClass = 0;
+    bool rideLine = false;
     int waitingEdge = -1;
     double waitingPos = -1;
     Time waitingSince = -1;
@@ -146,6 +149,7 @@ struct Person {
     std::vector<PStage> plan;
     int step = 0;            // current stage (myStep)
     bool departed = false;
+    bool terminated = false;
     bool arrived = false;
     double arrivalTime = -1;
     int atStop = -1;         // bus stop the person is registered at as waiting

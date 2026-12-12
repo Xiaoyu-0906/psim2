@@ -38,6 +38,36 @@ class Launcher(unittest.TestCase):
         return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, text=True, timeout=15)
 
+    def test_calibration_targets_are_not_traffic(self):
+        extra = self.input / "control.xml"
+        extra.write_text('<additional><calibrator id="count" edge="ab" pos="12">'
+                         '<flow begin="0" end="10" vehsPerHour="3500"/></calibrator></additional>')
+        args = ["-n", self.net, "-a", extra, "-e", "5", "--summary-output", "total.xml"]
+        self.assertNotEqual(self.launch(*args).returncode, 0)
+        result = self.launch(*args, "--psim2.allow-unsupported")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(ET.parse(self.cwd / "total.xml").getroot()[-1].get("loaded"), "0")
+
+    def test_taxi_dispatch_is_not_silently_dropped(self):
+        demand = self.input / "taxi.xml"
+        demand.write_text('<routes><vehicle id="t" depart="0"><route edges="ab"/>'
+                          '<param key="has.taxi.device" value="true"/></vehicle></routes>')
+        args = ["-n", self.net, "-r", demand, "-e", "1"]
+        result = self.launch(*args, "--psim2.allow-unsupported")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("has.taxi.device", result.stderr)
+        for extra in ([], ["--psim2.check-json"]):
+            strict = self.launch(*args, *extra)
+            self.assertEqual(strict.returncode, 1)
+            self.assertIn("has.taxi.device", strict.stdout + strict.stderr)
+
+    def test_emergency_defaults(self):
+        for value in ("decel", "7.2", "default", "bad"):
+            with self.subTest(value=value):
+                result = self.launch("-n", self.net, "-e", "1", "--default.emergencydecel", value,
+                                     "--emergencydecel.warning-threshold", "2", "--time-to-teleport.bidi", "12")
+                self.assertEqual(result.returncode == 0, value != "bad", result.stderr)
+
     def test_invalid_route_sources_and_models(self):
         demand = self.input / "invalid.rou.xml"
         for record, message in (
@@ -269,12 +299,65 @@ class Launcher(unittest.TestCase):
                         "--device.rerouting.threads", "4")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
+    def test_static_check_is_exhaustive_and_does_not_run(self):
+        import json
+
+        extra = self.input / "extra.xml"
+        extra.write_text('<additional><WAUT/><vaporizer/><laneAreaDetector file="out.xml"/>'
+                         '<tlLogic id="t" type="NEMA"/><unknown/></additional>')
+        self.net.write_text(NETWORK.replace('type="dead_end"', 'type="unhandled"'))
+        demand = self.input / "demand.xml"
+        demand.write_text('<routes><vType id="bad" carFollowModel="unknownCF" lcOpposite="1" bad="2"/>'
+                          '<vType id="other"><carFollowing-otherCF/></vType><alien/>'
+                          '<route id="broken" edges="ab missing_edge"/><personFlow begin="triggered"/></routes>')
+        cfg = self.input / "all.sumocfg"
+        cfg.write_text('<configuration><input><net-file value="road.net.xml"/>'
+                       '<additional-files value="extra.xml,missing.xml"/><route-files value="demand.xml"/></input>'
+                       '<output><save-configuration value="never.xml"/><unknown1 value="true"/>'
+                       '<unknown2 value="2"/><mesosim value="true"/></output></configuration>')
+        r = self.launch("-c", cfg, "--psim2.check-json", "--psim2.allow-unsupported")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertFalse(report["ok"])
+        issues = {issue["name"] for issue in report["issues"]}
+        for key in ("unhandled", "unknownCF", "otherCF", "unknown1", "unknown2", "mesosim", "alien",
+                    "lcOpposite", "bad", "laneAreaDetector", "WAUT", "unknown", "NEMA", "vaporizer",
+                    "additional-files", "missing_edge", "personFlow"):
+            self.assertIn(key, issues)
+        self.assertFalse(self.cache.exists())
+        self.assertFalse((self.input / "never.xml").exists())
+        self.net.write_text(NETWORK)
+        r = self.launch("-n", self.net, "--psim2.check", "--remote-port", "12345", "--fcd-output", "never.xml")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("passed", r.stdout)
+        self.assertFalse(self.cache.exists())
+        self.assertFalse((self.cwd / "never.xml").exists())
+
+    def test_include_relative_outputs_cycle_and_cache(self):
+        sub = self.input / "sub"
+        sub.mkdir()
+        add = self.input / "additional.xml"
+        add.write_text('<additional><include href="sub/device.xml"/></additional>')
+        included = sub / "device.xml"
+        for name in ("first", "second"):
+            included.write_text(f'<additional><inductionLoop id="{name}" lane="ab_0" pos="10" '
+                                'file="measure.xml"/></additional>')
+            r = self.launch("-n", self.net, "-a", add, "-e1")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(ET.parse(sub / "measure.xml").find("interval").get("id"), name)
+        self.assertEqual(len(list(self.cache.glob("*.psim2"))), 2)
+        included.write_text('<additional><include href="../additional.xml"/></additional>')
+        for mode in ([], ["--psim2.check"]):
+            r = self.launch("-n", self.net, "-a", add, "-e1", *mode)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("cyclic", r.stdout + r.stderr)
+
     def test_shared_cache(self):
         # Stage the real launcher. A test-only engine entry serializes simulations while
         # all eight independent launcher processes prepare the same cold conversion concurrently.
         tools = self.root / "tools"
         tools.mkdir()
-        for filename in ("psim2-sumo", "sumo_launcher.py", "sumo-options.tsv", "psim2scen.py", "psim2net.py", "mapmatch.py"):
+        for filename in ("psim2-sumo", "sumo_launcher.py", "sumo_check.py", "sumo-options.tsv", "psim2scen.py", "psim2net.py", "mapmatch.py"):
             shutil.copy2(ROOT / "tools" / filename, tools / filename)
         stage = self.root / "psim2"
         stage.mkdir()

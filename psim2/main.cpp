@@ -65,6 +65,21 @@ int main(int argc, char** argv) {
                 if (!input.eof()) throw std::runtime_error("cannot read measurement definitions");
             }
             else if (a == "--lc-color") o.lcColor = true;
+            else if (a == "--statistic-output") o.xmlStatisticsPath = next();
+            else if (a == "--trip-statistics") o.tripStatistics = true;
+            else if (a == "--emergencydecel.warning-threshold") o.brakingThreshold = std::stod(next());
+            else if (a == "--person-summary-output") o.xmlPersonSummaryPath = next();
+            else if (a == "--vehroute-output") o.xmlRoutePath = next();
+            else if (a == "--vehroute-output.sorted") o.routeSorted = true;
+            else if (a == "--vehroute-output.last-route") o.routeLast = true;
+            else if (a == "--vehroute-output.intended-depart") o.routeIntended = true;
+            else if (a == "--vehroute-output.route-length") o.routeLength = true;
+            else if (a == "--vehroute-output.exit-times") o.routeExits = true;
+            else if (a == "--vehroute-output.write-unfinished") o.routeUnfinished = true;
+            else if (a == "--vehroute-output.skip-ptlines") o.routeSkipPT = true;
+            else if (a == "--sumo-stop-output") o.xmlStopPath = next();
+            else if (a == "--lanechange-output") o.xmlChangePath = next();
+            else if (a == "--time-to-teleport.bidi") o.timeToTeleportBidi = std::stod(next());
             else if (a == "--fcd-output") o.xmlFcdPath = next();
             else if (a == "--summary-output") o.xmlSummaryPath = next();
             else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));
@@ -202,7 +217,8 @@ int main(int argc, char** argv) {
             o.threads = 1;  // validation mode: SUMO's sequential processing order
         }
         if (o.sumoMode) {
-            o.lcOutput = false;
+            o.lcOutput = !o.xmlChangePath.empty();
+            o.stopOutput = !o.xmlStopPath.empty() || !o.xmlRoutePath.empty();
             o.summaryPeriod = 0;
         }
         ps::Sim sim(o);

@@ -14,8 +14,10 @@ def options_document():
             "log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that "
             "request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` "
             "is set. Additional files that request unsupported detector, probe or timed-event output, "
-            "or that contain calibrators, WAUTs, vaporizers or includes, require "
-            "`--psim2.allow-unsupported` to continue without them.", "",
+            "or that contain calibrators, WAUTs or vaporizers, require "
+            "`--psim2.allow-unsupported` to continue without them. "
+            "See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic "
+            "statistics, discrete lane changes and additional file includes.", "",
             "| Option | Aliases | Type | Handling |", "|---|---|---|---|"]
     for o in dict.fromkeys(registry().values()):
         status = {"convert": "Converter", "engine": "Engine", "engine-value": "Engine", "both": "Engine and converter",

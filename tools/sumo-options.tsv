@@ -72,21 +72,21 @@ vtk-output	FILE		unsupported		output
 amitran-output	FILE		unsupported		output
 summary-output	FILE	summary	engine		output	summary-output
 summary-output.period	TIME		engine	-1	output	sumo-summary-period
-person-summary-output	FILE		unsupported		output
+person-summary-output	FILE		engine		output
 tripinfo-output	FILE	tripinfo	engine		output	tripinfo-output
 tripinfo-output.write-unfinished	BOOL		engine	false	output	tripinfo-unfinished
 tripinfo-output.write-undeparted	BOOL		unsupported	false	output
 personinfo-output	FILE	personinfo	unsupported		output
-vehroute-output	FILE	vehroutes	unsupported		output
-vehroute-output.exit-times	BOOL	vehroutes.exit-times	unsupported	false	output
-vehroute-output.last-route	BOOL	vehroutes.last-route	unsupported	false	output
-vehroute-output.sorted	BOOL	vehroutes.sorted	unsupported	false	output
+vehroute-output	FILE	vehroutes	engine		output
+vehroute-output.exit-times	BOOL	vehroutes.exit-times	engine	false	output
+vehroute-output.last-route	BOOL	vehroutes.last-route	engine	false	output
+vehroute-output.sorted	BOOL	vehroutes.sorted	engine	false	output
 vehroute-output.dua	BOOL	vehroutes.dua	unsupported	false	output
 vehroute-output.cost	BOOL		unsupported	false	output
-vehroute-output.intended-depart	BOOL	vehroutes.intended-depart	unsupported	false	output
-vehroute-output.route-length	BOOL	vehroutes.route-length	unsupported	false	output
-vehroute-output.write-unfinished	BOOL		unsupported	false	output
-vehroute-output.skip-ptlines	BOOL		unsupported	false	output
+vehroute-output.intended-depart	BOOL	vehroutes.intended-depart	engine	false	output
+vehroute-output.route-length	BOOL	vehroutes.route-length	engine	false	output
+vehroute-output.write-unfinished	BOOL		engine	false	output
+vehroute-output.skip-ptlines	BOOL		engine	false	output
 vehroute-output.incomplete	BOOL		unsupported	false	output
 vehroute-output.stop-edges	BOOL		unsupported	false	output
 vehroute-output.speedfactor	BOOL		unsupported	false	output
@@ -96,16 +96,16 @@ link-output	FILE		unsupported		output
 railsignal-block-output	FILE		unsupported		output
 railsignal-vehicle-output	FILE		unsupported		output
 bt-output	FILE		unsupported		output
-lanechange-output	FILE		unsupported		output
+lanechange-output	FILE		engine		output
 lanechange-output.started	BOOL		unsupported	false	output
 lanechange-output.ended	BOOL		unsupported	false	output
 lanechange-output.xy	BOOL		unsupported	false	output
-stop-output	FILE		unsupported		output
+stop-output	FILE		engine		output	sumo-stop-output
 stop-output.write-unfinished	BOOL		unsupported	false	output
 collision-output	FILE		unsupported		output
 edgedata-output	FILE		launcher		output
 lanedata-output	FILE		launcher		output
-statistic-output	FILE	statistics-output	unsupported		output
+statistic-output	FILE	statistics-output	engine		output
 deadlock-output	FILE		unsupported		output
 save-state.times	STR[]		unsupported		output
 save-state.period	TIME		unsupported	-1	output
@@ -152,7 +152,7 @@ time-to-teleport.disconnected	TIME		unsupported	-1	processing
 time-to-teleport.remove	BOOL		engine	false	processing
 time-to-teleport.remove-constraint	BOOL		engine	false	processing
 time-to-teleport.ride	TIME		unsupported	-1	processing
-time-to-teleport.bidi	TIME		unsupported	-1	processing
+time-to-teleport.bidi	TIME		engine	-1	processing
 time-to-teleport.railsignal-deadlock	TIME		engine	-1	processing
 waiting-time-memory	TIME		engine	100	processing
 startup-wait-threshold	TIME		engine	2	processing
@@ -182,11 +182,11 @@ default.departlane	STR		convert	best_prob	processing	default-departlane
 default.action-step-length	FLOAT		engine	0	processing
 default.carfollowmodel	STR	carfollow.model	unsupported	Krauss	processing
 default.speeddev	FLOAT		convert	-1	processing	default-speeddev
-default.emergencydecel	STR		unsupported	default	processing
+default.emergencydecel	STR		convert	default	processing	default-emergencydecel
 overhead-wire.solver	BOOL		unsupported	true	processing
 overhead-wire.recuperation	BOOL		unsupported	true	processing
 overhead-wire.substation-current-limits	BOOL		unsupported	true	processing
-emergencydecel.warning-threshold	FLOAT		unsupported	1	processing
+emergencydecel.warning-threshold	FLOAT		engine	1	processing
 parking.maneuver	BOOL		unsupported	false	processing
 use-stop-ended	BOOL		convert	false	processing
 use-stop-started	BOOL		engine	false	processing

@@ -126,6 +126,7 @@ def parse_speed_factor(t, d):
     return mean, dev, mn, mx
 
 
+DEFAULT_EMERGENCY_DECEL = "default"
 DEFAULT_SPEEDDEV = None  # --default-speeddev
 
 
@@ -187,7 +188,13 @@ def type_line(t, sigma_override, speeddev_override):
             vals["maxSpeed"] = max(vals["maxSpeed"], d["maxSpeed"])
         elif vclass == "bicycle":
             vals["desiredMaxSpeed"] = max(vals["maxSpeed"], vals["desiredMaxSpeed"])
-    emerg = float(t["emergencyDecel"]) if t.get("emergencyDecel") else max(vals["decel"], d["emergencyDecel"])
+    # SUMOVTypeParameter::getDefaultEmergencyDecel only applies to an omitted value.
+    default_emergency = DEFAULT_EMERGENCY_DECEL
+    if default_emergency == "default":
+        default_emergency = d["emergencyDecel"]
+    elif default_emergency == "decel":
+        default_emergency = vals["decel"]
+    emerg = float(t.get("emergencyDecel", max(vals["decel"], float(default_emergency))))
     apparent = float(t["apparentDecel"]) if t.get("apparentDecel") else vals["decel"]
     if DEFAULT_SPEEDDEV is not None and t.get("speedDev") is None and t.get("speedFactor") is None:
         d = dict(d, speedDev=DEFAULT_SPEEDDEV)
@@ -293,6 +300,41 @@ def type_line(t, sigma_override, speeddev_override):
     return line
 
 
+# RGBColor::operator<< uses names for a small set of standard colors.
+ROUTE_COLORS = {
+    "255,0,0": "red", "0,255,0": "green", "0,0,255": "blue", "255,255,0": "yellow",
+    "0,255,255": "cyan", "255,0,255": "magenta", "255,128,0": "orange", "255,255,255": "white",
+    "0,0,0": "black", "128,128,128": "grey", "0,0,0,0": "invisible",
+}
+
+
+def route_metadata(el, stops):
+    """Preserve explicit values only. Hex encodes UTF-8 strings without introducing scene tokens."""
+    result = []
+    def emit(group, key, value):
+        result.append("vr%s=%s:%s" % (group, key.encode().hex(), str(value).encode().hex()))
+
+    for key in ("departLane", "departPos", "departPosLat", "departSpeed", "arrivalLane", "arrivalPos",
+                "arrivalPosLat", "arrivalSpeed", "speedFactor", "line", "color", "personNumber",
+                "containerNumber", "departEdge", "arrivalEdge", "fromTaz", "toTaz"):
+        if key in el.attrib:
+            value = el.get(key)
+            if key == "color":
+                value = value.lower().replace(" ", "")
+                if value.count(",") == 3 and value.endswith(",255"):
+                    value = value[:-4]
+                value = ROUTE_COLORS.get(value, value)
+            emit("attr", key, value)
+    for stop in stops:
+        result.append("vrstop=1")
+        for key, value in stop.items():
+            if not key.startswith("_") and key not in ("started", "ended", "index"):
+                emit("field", key, value)
+    for p in el.findall("param"):
+        emit("param", p.attrib["key"], p.attrib["value"])
+    return result
+
+
 def parse_rerouter(el):
     """MSTriggeredRerouter definition: (attributes, [(begin, end, [psim2 lines of the interval])])"""
     if el.get("radius") is not None or el.get("optional", "false") in ("true", "1"):
@@ -351,6 +393,10 @@ def main(argv=None, *, quiet=False):
     ap.add_argument("--routing", action="store_true", help="vehicles are rerouted (full network)")
     ap.add_argument("--default-departlane", default="best_prob", help="SUMO --default.departlane")
     ap.add_argument("--default-departspeed", default="avg", help="SUMO --default.departspeed")
+    ap.add_argument("--default-emergencydecel", default="default")
+    ap.add_argument("--record-routes", action="store_true", help="retain explicit vehicle and stop fields for XML route output")
+    ap.add_argument("--unsupported-devices", choices=("reject", "warn", "skip"), default="skip",
+                    help="how to handle unsupported taxi-dispatch devices")
     ap.add_argument("--default-speeddev", type=float, help="SUMO --default.speeddev")
     ap.add_argument("--sigma", type=float)
     ap.add_argument("--use-stop-ended", action="store_true", help="SUMO --use-stop-ended")
@@ -389,7 +435,8 @@ def main(argv=None, *, quiet=False):
         if value is None:
             return None
         return geo_positions(el, [tuple(float(c) for c in p.split(",")[:2]) for p in value.split()], geo, is_from)
-    global DEFAULT_SPEEDDEV, DEFAULT_CF_MODEL
+    global DEFAULT_SPEEDDEV, DEFAULT_CF_MODEL, DEFAULT_EMERGENCY_DECEL
+    DEFAULT_EMERGENCY_DECEL = a.default_emergencydecel
     DEFAULT_SPEEDDEV = a.default_speeddev
     DEFAULT_CF_MODEL = a.carfollow_model
 
@@ -411,6 +458,7 @@ def main(argv=None, *, quiet=False):
     #                       arrivalLane, arrivalSpeed, stops, kind, value, end, number)
     persons = []         # (depart, order, id, type, departPos, speedFactor, stages)
     flow_of = {}         # vehicle id -> flow id (vehicles of deterministic flows)
+    route_fields = {}   # only with --record-routes
     veh_params = {}      # vehicle / flow id -> generic parameters
     veh_badges = {}      # vehicle / flow id -> parkingBadges
     init_replaced = set()  # trips whose initial routing replaces the loaded route in any case
@@ -566,12 +614,24 @@ def main(argv=None, *, quiet=False):
     for path in sources:
         with open_xml(path) as f:
             stack = []
+            warned_taxi = False
             for ev, el in ET.iterparse(f, events=("start", "end")):
                 if ev == "start":
                     stack.append(el)
                     continue
                 stack.pop()
                 parent = stack[-1] if stack else None
+                if (el.tag == "param" and el.get("key") == "has.taxi.device" and
+                        a.unsupported_devices != "skip" and not warned_taxi and sumo_bool(el.get("value", "false"))):
+                    message = f"{path}: has.taxi.device requires taxi dispatch, which psim2 does not implement"
+                    if a.unsupported_devices == "reject":
+                        raise ValueError(message)
+                    print("Warning: " + message, file=sys.stderr)
+                    warned_taxi = True
+                # An ignored calibrator's flow is a target rate, never an independent demand source.
+                if parent is not None and parent.tag == "calibrator":
+                    el.clear()
+                    continue
                 if el.tag == "access" and (parent is None or parent.tag not in (
                         "busStop", "trainStop", "containerStop", "chargingStation", "parkingArea")):
                     raise ValueError("Could not add access outside a stopping place.")
@@ -668,6 +728,20 @@ def main(argv=None, *, quiet=False):
                         if dep == "triggered":
                             triggered_persons.add(el.get("id"))
                         order += 1
+                    elif el.get("begin") == "triggered":
+                        # SUMOVehicleParserHelper::parseFlowAttributes gives these riders the
+                        # same start event. MSRouteHandler numbers them in declaration order.
+                        if el.get("number") is None or int(el.get("number")) < 0:
+                            raise ValueError("%s '%s' with triggered begin must define 'number'." %
+                                             (el.tag, el.get("id")))
+                        if any(key in el.attrib for key in ("period", "end", "probability", "personsPerHour",
+                                                            "containersPerHour", "perHour")):
+                            raise ValueError("Unsupported rate or end on triggered flow '%s'." % el.get("id"))
+                        for i in range(int(el.get("number"))):
+                            pid = "%s.%d" % (el.get("id"), i)
+                            persons.append((-1., order, pid) + common_p + (None,))
+                            triggered_persons.add(pid)
+                            order += 1
                     elif el.get("probability") is not None or (el.get("period") or "").startswith("exp("):
                         # random flow: generated by psim2 with its own random numbers (MSRouteHandler::closeTransportableFlow)
                         if el.get("probability") is not None:
@@ -886,6 +960,8 @@ def main(argv=None, *, quiet=False):
                             allstops.insert(min(int(idx), len(allstops)), st)
                         else:
                             allstops.append(st)
+                    if a.record_routes:
+                        route_fields[el.get("id")] = route_metadata(el, allstops)
                     if el.get("arrivalEdge") is not None:
                         # arrivalEdge: the vehicle arrives on this route index (MSVehicle::hasArrivedInternal; the
                         # rest of the route is not driven)
@@ -929,7 +1005,7 @@ def main(argv=None, *, quiet=False):
                                 for src in (trips, init_replaced):
                                     if el.get("id") in src:
                                         src.add(vid)
-                                for src in (vias, veh_params, veh_badges, veh_speed_factor):
+                                for src in (vias, veh_params, veh_badges, veh_speed_factor, route_fields):
                                     if el.get("id") in src:
                                         src[vid] = src[el.get("id")]
                             vehicles.append((depart, order, vid) + common + (allstops, 0.0) + arrival)
@@ -937,6 +1013,8 @@ def main(argv=None, *, quiet=False):
                     else:
                         begin = parse_time(el.get("begin", "0"))
                         number = int(el.get("number")) if el.get("number") is not None else None
+                        if number is not None and number < 0:
+                            raise ValueError("flow %s: negative number" % el.get("id"))
                         if number == 0:
                             el.clear()
                             continue
@@ -999,7 +1077,9 @@ def main(argv=None, *, quiet=False):
                             while limit is None or skipped + k < limit:
                                 delta_ms = first_ms + k * offset_ms
                                 depart_ms = begin_ms + delta_ms
-                                if (end_ms is not None and depart_ms >= end_ms) or depart_ms >= time2steps(a.end):
+                                # MSInsertionControl::determineCandidates emits every due repetition
+                                # before removing the flow. begin=end with a count is a burst.
+                                if (limit is None and end_ms is not None and depart_ms >= end_ms) or depart_ms >= time2steps(a.end):
                                     break
                                 vehicles.append((depart_ms / 1000.0, order, "%s.%d" % (el.get("id"), k)) + common
                                                 + (allstops, delta_ms / 1000.0) + arrival)
@@ -1310,7 +1390,7 @@ def main(argv=None, *, quiet=False):
             """VOPT keys of the rerouting device assignment (MSDevice::equippedByDefaultAssignmentOptions)"""
             vp = veh_params.get(vid) or veh_params.get(flow_of.get(vid), {})
             tp = types[vtype].get("_params", {}) if vtype in types else {}
-            res = []
+            res = list(route_fields.get(vid, route_fields.get(flow_of.get(vid), ())))
             key = "has.rerouting.device"
             if key in vp or key in tp:
                 res.append("device=%d" % ((vp.get(key) if key in vp else tp.get(key)) in ("true", "1")))

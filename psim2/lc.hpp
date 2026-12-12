@@ -57,6 +57,7 @@ struct LaneChanger {
     const int edge;
     std::vector<ChangeElem>& ch;
     int candi = -1;
+    ChangeGaps changeGaps;
     bool allowsChanging = true;
     bool checkOpened = false;
     std::vector<LCMessage>& msgs;
@@ -518,7 +519,7 @@ struct LaneChanger {
         s.lanes[source].brutto -= T(v).lengthWithGap();
         s.lanes[source].netto -= T(v).length;
         if (s.opt.lcOutput) {
-            events.push_back({STEPS2TIME(s.now), v, source, targetLane, k.pos, k.speed, x.lc.ownState & ~(LCA_RIGHT | LCA_LEFT), aliased});
+            events.push_back({STEPS2TIME(s.now), v, source, targetLane, k.pos, k.speed, x.lc.ownState & ~(LCA_RIGHT | LCA_LEFT), aliased, changeGaps});
         } else {
             events.push_back({STEPS2TIME(s.now), v, source, targetLane, 0, 0, 0, aliased});
         }
@@ -1034,12 +1035,23 @@ struct LaneChanger {
             blocked |= (blockedByLeader | LCA_OVERLAPPING);
         }
         // the speeds extrapolated over the rest of the reaction time (with action steps longer than the step)
+        // MSLaneChanger::checkChange, MSAbstractLaneChangeModel::set*Gaps.
+        // Snapshot the candidate's neighbors before the next vehicle changes lane.
+        if (s.xmlChanges.file) {
+            changeGaps = {};
+            if (leader.veh >= 0) {
+                const int u = leader.veh;
+                const double gap = secureGap(vehicle, u, speed(vehicle), speed(u), T(u).decel);
+                changeGaps.original = {leader.gap + T(vehicle).minGap, gap, speed(u)};
+            }
+        }
         const double tauRemainder = s.actionStepLength(vehicle) == DELTA_T ? 0 : std::max(T(vehicle).tau - TS, 0.);
         if ((blocked & blockedByFollower) == 0 && neighFollow.veh >= 0) {
             const int nf = neighFollow.veh;
             const double vNextFollower = speed(nf) + std::max(0., tauRemainder * accel(nf));
             const double vNextLeader = speed(vehicle) + std::min(0., tauRemainder * accel(vehicle));
             const double secureBackGap = secureGap(nf, vehicle, vNextFollower, vNextLeader, T(vehicle).decel);
+            if (s.xmlChanges.file) changeGaps.follower = {neighFollow.gap + T(nf).minGap, secureBackGap, speed(nf)};
             if (neighFollow.gap < secureBackGap * safetyFactor(vehicle)) {
                 blocked |= blockedByFollower;
             }
@@ -1049,6 +1061,7 @@ struct LaneChanger {
             const double vNextFollower = speed(vehicle) + std::max(0., tauRemainder * accel(vehicle));
             const double vNextLeader = speed(nl) + std::min(0., tauRemainder * accel(nl));
             const double secureFrontGap = secureGap(vehicle, nl, vNextFollower, vNextLeader, T(nl).decel);
+            if (s.xmlChanges.file) changeGaps.leader = {neighLead.gap + T(vehicle).minGap, secureFrontGap, speed(nl)};
             if (neighLead.gap < secureFrontGap * safetyFactor(vehicle)) {
                 blocked |= blockedByLeader;
             }

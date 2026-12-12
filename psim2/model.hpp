@@ -166,8 +166,14 @@ enum class VehStatus : uint8_t { PENDING, RUNNING, ARRIVED, TELEPORTING, PARKING
 
 constexpr double INVALID_POSLAT = std::numeric_limits<double>::max();  // (INVALID_DOUBLE)
 
+struct StopLoads {
+    Time blockedAt = -1;
+    int persons = 0, containers = 0, unloaded = 0, unloadedContainers = 0;
+};
+
 // MSStop (bus stops only)
 struct Stop {
+    StopLoads loads;
     int lane = -1;
     int routeIdx = -1;      // route index of the stop edge
     double startPos = 0, endPos = 0;
@@ -240,6 +246,19 @@ struct StopRecord {
     double pos = 0;
     bool parking = false;
     Time started = 0, ended = 0;
+    int parkingArea = -1;
+    Time until = -1, arrival = -1;
+    StopLoads loads;
+    int loaded = 0, loadedContainers = 0;
+    std::string tripId, split;
+};
+
+// Explicit attributes shared by the vehicles generated from a flow.
+using RouteFields = std::vector<std::pair<std::string, std::string>>;
+struct RouteMetadata {
+    RouteFields vehicle, params;
+    std::vector<RouteFields> stops;
+    void add(const std::string& key, const std::string& value);
 };
 
 // InsertionCheck (SUMOXMLDefinitions.h)
@@ -264,7 +283,17 @@ struct ParkingMemory {
 
 // rarely used per-vehicle data, allocated on first use: large demands keep Veh small. Only the vehicle's own
 // task creates or changes it (like the other per-vehicle state).
+struct ReplacedRoute {
+    std::vector<int> edges;
+    int position;
+    Time time;
+    std::string reason;
+};
+
 struct VehExtra {
+    std::vector<ReplacedRoute> replacedRoutes;
+    int routeMetadata = -1;
+    std::vector<Time> exitTimes;
     std::vector<int> via;                    // via edges of a trip
     std::vector<StopRecord> stopLog;         // finished stops (only with --stop-output)
     std::vector<int> rrActive;               // rerouters whose lane reminder the vehicle holds
@@ -534,6 +563,13 @@ struct LCMessage {
     int flags;
 };
 
+struct GapReading {
+    double gap = 0, secure = 0, speed = -1;
+};
+struct ChangeGaps {
+    GapReading leader, follower, original;
+};
+
 struct LaneChangeEvent {
     double time;
     int veh;
@@ -543,6 +579,7 @@ struct LaneChangeEvent {
     double speed;
     int reason;
     bool aliased = false;  // reinserted onto a different lane after a teleport
+    ChangeGaps gaps{};
 };
 
 struct BusStop {
@@ -638,6 +675,7 @@ struct Options {
     double begin = 0;
     double end = -1;
     double timeToTeleport = 300;
+    double timeToTeleportBidi = -1;
     double timeToTeleportHighways = 0;
     double ignoreJunctionBlocker = -1;  // seconds, -1 = never
     bool checkJunctions = false;         // --collision.check-junctions
@@ -648,6 +686,12 @@ struct Options {
     Time waitingMemory = 100000;
     std::vector<std::string> measurements;
     std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
+    std::string xmlStatisticsPath;
+    bool tripStatistics = false;
+    double brakingThreshold = 1;
+    std::string xmlRoutePath, xmlStopPath, xmlChangePath, xmlPersonSummaryPath;
+    bool routeSorted = false, routeIntended = false, routeLength = false, routeExits = false;
+    bool routeUnfinished = false, routeSkipPT = false, routeLast = false;
     Time xmlSummaryPeriod = 0;
     bool sumoMode = false;  // write only explicitly requested SUMO outputs
     bool lcOutput = true;
@@ -1523,8 +1567,8 @@ public:
                                          const std::vector<int>& edges, Time maxDelay, RouteWS& ws) const;
     const std::vector<int>& stopAlternatives(const Veh& x, int stop) const;  // MSNet::getStoppingPlaceAlternatives
     int rerouteOriginIdx(int v) const;
-    bool reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge = -1, bool silent = false);
-    bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false);
+    bool reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge = -1, bool silent = false, int rerouter = -1);
+    bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false, int rerouter = -1);
     void deviceReroute(int v, bool onInit, RouteWS& ws);
     void preInsertionReroutes();
     void periodicReroutes();
@@ -1955,7 +1999,33 @@ public:
     void rebuildPartials();
     void writeTripinfo(int v, bool unfinished = false, bool teleported = false);
     Measurements sensors;
-    XmlOutput xmlTrip, xmlFcd, xmlSummary;
+    XmlOutput xmlTrip, xmlFcd, xmlSummary, xmlRoutes, xmlStops, xmlChanges;
+    std::vector<RouteMetadata> routeMetadata;
+    std::map<std::pair<Time, int>, std::string> sortedRoutes;
+    bool recordRoute(int v) const;
+    void writeXmlRoute(int v, bool unfinished);
+    void writeXmlPersonRoute(int pi);
+    XmlOutput xmlPersonSummary, xmlStatistics;
+    struct TripStats {
+        int count = 0;
+        double distance = 0, speed = 0;
+        Time duration = 0, waiting = 0, loss = 0, delay = 0;
+    } vehicleStats[2], walkStats;
+    struct RideStats {
+        int count = 0, bus = 0, rail = 0, taxi = 0, bike = 0, aborted = 0;
+        double distance = 0;
+        Time duration = 0, waiting = 0;
+    } rideStats[2];
+    int personAbortWait = 0;
+    std::atomic<int> emergencyBraking{0};
+    bool tripStatsEnabled() const { return xmlStatistics.file && (xmlTrip.file || opt.tripStatistics); }
+    void writeXmlStatistics(Time end);
+    std::set<int> reportedPersons;
+    int personsLoaded = 0, personsInserted = 0, personsFinished = 0, personsTerminated = 0, personTeleports = 0;
+    void writeXmlPersonSummary();
+    void writeXmlStops();
+    void writeXmlChange(const LaneChangeEvent& event);
+    void finishVehicleOutputs();
     int xmlLoaded = 0, xmlDiscarded = 0;
     Time xmlDepartDelay = 0, xmlTravelTime = 0;
     void writeXmlTrip(int v, bool unfinished, bool teleported, double duration, double length, double stopped);

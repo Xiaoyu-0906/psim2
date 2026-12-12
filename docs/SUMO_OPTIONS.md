@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs, vaporizers or includes, require `--psim2.allow-unsupported` to continue without them.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
@@ -75,21 +75,21 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--amitran-output` |  | FILE | Unsupported |
 | `--summary-output` | summary | FILE | Engine |
 | `--summary-output.period` |  | TIME | Engine |
-| `--person-summary-output` |  | FILE | Unsupported |
+| `--person-summary-output` |  | FILE | Engine |
 | `--tripinfo-output` | tripinfo | FILE | Engine |
 | `--tripinfo-output.write-unfinished` |  | BOOL | Engine |
 | `--tripinfo-output.write-undeparted` |  | BOOL | Unsupported |
 | `--personinfo-output` | personinfo | FILE | Unsupported |
-| `--vehroute-output` | vehroutes | FILE | Unsupported |
-| `--vehroute-output.exit-times` | vehroutes.exit-times | BOOL | Unsupported |
-| `--vehroute-output.last-route` | vehroutes.last-route | BOOL | Unsupported |
-| `--vehroute-output.sorted` | vehroutes.sorted | BOOL | Unsupported |
+| `--vehroute-output` | vehroutes | FILE | Engine |
+| `--vehroute-output.exit-times` | vehroutes.exit-times | BOOL | Engine |
+| `--vehroute-output.last-route` | vehroutes.last-route | BOOL | Engine |
+| `--vehroute-output.sorted` | vehroutes.sorted | BOOL | Engine |
 | `--vehroute-output.dua` | vehroutes.dua | BOOL | Unsupported |
 | `--vehroute-output.cost` |  | BOOL | Unsupported |
-| `--vehroute-output.intended-depart` | vehroutes.intended-depart | BOOL | Unsupported |
-| `--vehroute-output.route-length` | vehroutes.route-length | BOOL | Unsupported |
-| `--vehroute-output.write-unfinished` |  | BOOL | Unsupported |
-| `--vehroute-output.skip-ptlines` |  | BOOL | Unsupported |
+| `--vehroute-output.intended-depart` | vehroutes.intended-depart | BOOL | Engine |
+| `--vehroute-output.route-length` | vehroutes.route-length | BOOL | Engine |
+| `--vehroute-output.write-unfinished` |  | BOOL | Engine |
+| `--vehroute-output.skip-ptlines` |  | BOOL | Engine |
 | `--vehroute-output.incomplete` |  | BOOL | Unsupported |
 | `--vehroute-output.stop-edges` |  | BOOL | Unsupported |
 | `--vehroute-output.speedfactor` |  | BOOL | Unsupported |
@@ -99,16 +99,16 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--railsignal-block-output` |  | FILE | Unsupported |
 | `--railsignal-vehicle-output` |  | FILE | Unsupported |
 | `--bt-output` |  | FILE | Unsupported |
-| `--lanechange-output` |  | FILE | Unsupported |
+| `--lanechange-output` |  | FILE | Engine |
 | `--lanechange-output.started` |  | BOOL | Unsupported |
 | `--lanechange-output.ended` |  | BOOL | Unsupported |
 | `--lanechange-output.xy` |  | BOOL | Unsupported |
-| `--stop-output` |  | FILE | Unsupported |
+| `--stop-output` |  | FILE | Engine |
 | `--stop-output.write-unfinished` |  | BOOL | Unsupported |
 | `--collision-output` |  | FILE | Unsupported |
 | `--edgedata-output` |  | FILE | Launcher |
 | `--lanedata-output` |  | FILE | Launcher |
-| `--statistic-output` | statistics-output | FILE | Unsupported |
+| `--statistic-output` | statistics-output | FILE | Engine |
 | `--deadlock-output` |  | FILE | Unsupported |
 | `--save-state.times` |  | STR[] | Unsupported |
 | `--save-state.period` |  | TIME | Unsupported |
@@ -155,7 +155,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--time-to-teleport.remove` |  | BOOL | Engine |
 | `--time-to-teleport.remove-constraint` |  | BOOL | Engine |
 | `--time-to-teleport.ride` |  | TIME | Unsupported |
-| `--time-to-teleport.bidi` |  | TIME | Unsupported |
+| `--time-to-teleport.bidi` |  | TIME | Engine |
 | `--time-to-teleport.railsignal-deadlock` |  | TIME | Engine |
 | `--waiting-time-memory` |  | TIME | Engine |
 | `--startup-wait-threshold` |  | TIME | Engine |
@@ -185,11 +185,11 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--default.action-step-length` |  | FLOAT | Engine |
 | `--default.carfollowmodel` | carfollow.model | STR | Unsupported |
 | `--default.speeddev` |  | FLOAT | Converter |
-| `--default.emergencydecel` |  | STR | Unsupported |
+| `--default.emergencydecel` |  | STR | Converter |
 | `--overhead-wire.solver` |  | BOOL | Unsupported |
 | `--overhead-wire.recuperation` |  | BOOL | Unsupported |
 | `--overhead-wire.substation-current-limits` |  | BOOL | Unsupported |
-| `--emergencydecel.warning-threshold` |  | FLOAT | Unsupported |
+| `--emergencydecel.warning-threshold` |  | FLOAT | Engine |
 | `--parking.maneuver` |  | BOOL | Unsupported |
 | `--use-stop-ended` |  | BOOL | Converter |
 | `--use-stop-started` |  | BOOL | Engine |

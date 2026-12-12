@@ -124,6 +124,10 @@ def junction_edges(net_path):
     return res
 
 
+def conditional_phase(phase, signal_type):
+    return bool(phase.get("earliestEnd") or phase.get("latestEnd") or (phase.get("next") and signal_type == "actuated"))
+
+
 def check_program(tid, pid, phases):
     # SUMO 1.28 MSTrafficLightLogic::init and NLHandler::addPhase.
     name = f"tlLogic '{tid}', program '{pid}'"
@@ -382,7 +386,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             out.write(f"{tag} {tid} {attrs.get('type', 'static')} {program_id} {offset}\n")
             for p in phases:
                 d = p["duration"]
-                if p.get("earliestEnd") or p.get("latestEnd") or (p.get("next") and attrs.get("type") == "actuated"):
+                if conditional_phase(p, attrs.get("type")):
                     raise ValueError("unsupported conditional phase switching at tls " + tid)
                 max_default = "2147483.647" if p.get("minDur") is not None else d
                 suffix = ""

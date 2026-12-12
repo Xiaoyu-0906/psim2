@@ -77,6 +77,10 @@ void Sim::rideSetVehicle(int pi, int v) {
     s.vehicle = v;
     if (v >= 0) {
         s.vehicleId = veh[v].id;
+        if (tripStatsEnabled()) {
+            s.rideClass = veh[v].vclass;
+            s.rideLine = !veh[v].exr().line.empty();
+        }
         if (!opt.xmlTripPath.empty()) {
             if (persons[pi].container) veh[v].ex().hadContainerDevice = true;
             else veh[v].ex().hadPersonDevice = true;
@@ -133,18 +137,21 @@ void Sim::rideProceed(int pi, int priorIdx) {
     s.waitingSince = now;
     if (p.triggered && p.step == 1) {
         // the first real stage of a triggered person: it starts in the vehicle
+        const std::string& target = s.vehicleId.empty() ? s.lines.front() : s.vehicleId;
         int v = -1;
         for (int u = 0; u < (int)veh.size() && v < 0; ++u) {
-            if (veh[u].id == s.lines.front()) {
+            if (veh[u].id == target) {
                 v = u;
             }
         }
         if (v < 0) {
             throw std::runtime_error("Vehicle '" + s.lines.front() + "' not found for triggered departure of person '" + p.id + "'.");
         }
-        if ((int)veh[v].exr().riders.size() >= vt(v).personCapacity) {
-            std::fprintf(stderr, "Warning: Vehicle '%s' exceeds personCapacity %d when placing triggered person '%s', time=%.2f\n",
-                         veh[v].id.c_str(), vt(v).personCapacity, p.id.c_str(), STEPS2TIME(now));
+        const auto& riders = p.container ? veh[v].exr().cargo : veh[v].exr().riders;
+        const int capacity = p.container ? vt(v).containerCapacity : vt(v).personCapacity;
+        if ((int)riders.size() >= capacity) {
+            std::fprintf(stderr, "Warning: Vehicle '%s' exceeds %sCapacity %d when placing '%s', time=%.2f\n",
+                         veh[v].id.c_str(), p.container ? "container" : "person", capacity, p.id.c_str(), STEPS2TIME(now));
         }
         s.departed = now;
         rideSetVehicle(pi, v);
@@ -356,6 +363,7 @@ void Sim::transportablesNotifyMove(int v, int laneVehicles, std::vector<int>& ri
             }
             // the vehicle stops long enough for the deboarding
             stop.duration = std::max(stop.duration, timeForNext - now);
+            if (xmlStops.file) ++(containers ? stop.loads.unloadedContainers : stop.loads.unloaded);
             riders.erase(riders.begin() + (long)i);
             alight.push_back({pi, v, kin[v].lane, laneVehicles});
             continue;
@@ -425,6 +433,7 @@ void Sim::ridersVehicleArrived(int v) {
     for (int pi : riders) {
         const PStage& s = persons[pi].plan[persons[pi].step];
         if (s.destination != edge) {
+            if (!persons[pi].container) ++personTeleports;
             std::fprintf(stderr, "Warning: Teleporting person '%s' from vehicle destination edge '%s' to intended destination edge '%s' time=%.2f\n",
                          persons[pi].id.c_str(), net.edges[edge].id.c_str(), net.edges[s.destination].id.c_str(), STEPS2TIME(now));
         }
@@ -521,6 +530,7 @@ void Sim::abortAnyWaitingForVehicle() {
             for (const std::string& l : s.lines) {
                 lines += (lines.empty() ? "" : ",") + l;
             }
+            if (!persons[pi].container) { ++personTeleports; ++personAbortWait; }
             std::fprintf(stderr, "Warning: %s '%s' aborted waiting for %s at edge '%s'.\n", persons[pi].container ? "Container" : "Person",
                          persons[pi].id.c_str(), lines.c_str(), net.edges[w.first].id.c_str());
             edgeRemovePerson(pi);

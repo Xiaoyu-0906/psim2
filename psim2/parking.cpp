@@ -925,7 +925,7 @@ void Sim::parkingReroute(int v, int ri, const RerouteInterval& def) {
         x.arrivalPosGiven = parkingAreas[newArea].endPos;
     }
     if (replaceParkingArea(v, newArea)) {
-        replaceRouteEdges(v, newRoute, false, rerouteOriginIdx(v), true);
+        replaceRouteEdges(v, newRoute, false, rerouteOriginIdx(v), true, ri);
         if (parkingAreas[oldArea].reservable) {
             paRemoveReservation(parkingAreas[oldArea], v);
         }

@@ -1119,6 +1119,13 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     }
     vNext = std::max(vNext, 0.);
     k.accel = SPEED2ACCEL(vNext - k.speed);
+    // MSVehicle::updateState counts only the start of a hard braking manoeuvre.
+    if (xmlStatistics.file && -k.accel > t.decel + NUMERICAL_EPS
+        && k.accel + NUMERICAL_EPS < SPEED2ACCEL(k.speed - x.prevSpeed)) {
+        const double reserve = std::max(NUMERICAL_EPS, t.emergencyDecel - t.decel);
+        if ((-k.accel - t.decel + NUMERICAL_EPS) / reserve >= opt.brakingThreshold)
+            emergencyBraking.fetch_add(1, std::memory_order_relaxed);
+    }
     x.prevSpeed = k.speed;
     k.speed = vNext;
     k.pos += deltaPos;
@@ -1253,6 +1260,8 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                     }
                     k.pos -= net.lanes[k.lane].length;
                     enterOffset += net.lanes[k.lane].length;
+                    // MSDevice_Vehroutes::notifyLeave records the first leave of an ordinary edge.
+                    if (opt.routeExits && xmlRoutes.file && !isInternal(k.lane)) x.ex().exitTimes.push_back(now);
                     x.routeLength += net.lanes[k.lane].length;
                     k.lane = approachedLane;
                     x.lastBestLanesEdge = -1;  // myLastBestLanesEdge = nullptr

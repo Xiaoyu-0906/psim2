@@ -882,9 +882,11 @@ void Sim::executeMovements() {
         // teleport check (MSLane::executeMovements)
         const Time ttt = TIME2STEPS(opt.timeToTeleport);
         const bool r1 = firstNotStopped >= 0 && opt.timeToTeleport > 0 && veh[firstNotStopped].waitingTime > ttt;
+        const bool r4 = !r1 && firstNotStopped >= 0 && opt.timeToTeleportBidi > 0 && net.lanes[lane].bidi >= 0
+                        && veh[firstNotStopped].waitingTime > TIME2STEPS(opt.timeToTeleportBidi);
         // trains in a rail signal deadlock
         bool r5 = false;
-        if (!r1 && firstNotStopped >= 0 && opt.timeToTeleportRSDeadlock > 0 && !railSignals.empty()
+        if (!r1 && !r4 && firstNotStopped >= 0 && opt.timeToTeleportRSDeadlock > 0 && !railSignals.empty()
                 && veh[firstNotStopped].waitingTime > TIME2STEPS(opt.timeToTeleportRSDeadlock)) {
             int constraint;
             std::set<int> seen;
@@ -895,7 +897,7 @@ void Sim::executeMovements() {
                 r5 = constraint < 0 || !opt.removeConstraint;
             }
         }
-        if (r1 || r5) {
+        if (r1 || r4 || r5) {
             const int v = firstNotStopped;
             const bool wrongLane = !appropriate(lane, v);
             const int link = succLinkSec(v, 1, lane, bestContinuation(v));
@@ -1413,11 +1415,13 @@ void Sim::stepOnce() {
         writeFcd();
     }
     if (xmlFcd.file) writeXmlFcd();
+    if (xmlPersonSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0))
+        writeXmlPersonSummary();
     if (xmlSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0)) writeXmlSummary();
     if (pfcdFile != nullptr) {
         writePersonFcd();
     }
-    if (lcFile != nullptr) {
+    if (lcFile != nullptr || xmlChanges.file) {
         flushLaneChanges();
     }
     const Time next = now + DELTA_T;
@@ -1508,7 +1512,8 @@ FILE* Sim::openOutput(const std::string& name, bool compressible) const {
 // the lane changes of the step (they are not collected until the end: memory)
 void Sim::flushLaneChanges() {
     for (const LaneChangeEvent& e : lcEvents) {
-        std::fprintf(lcFile, "%.2f,%s,%s,%s,%.2f,%.2f,%d\n", e.time, veh[e.veh].id.c_str(), net.lanes[e.from].id.c_str(),
+        if (xmlChanges.file) writeXmlChange(e);
+        if (lcFile) std::fprintf(lcFile, "%.2f,%s,%s,%s,%.2f,%.2f,%d\n", e.time, veh[e.veh].id.c_str(), net.lanes[e.from].id.c_str(),
                      net.lanes[e.to].id.c_str(), e.pos, e.speed, e.reason);
     }
     nLaneChangesTotal += lcEvents.size();
@@ -1654,7 +1659,8 @@ void Sim::releaseVehicle(int v) {
 
 void Sim::writeTripinfo(int v, bool unfinished, bool teleported) {
     const Veh& x = veh[v];
-    if ((opt.sumoMode && !xmlTrip.file) || !x.tripinfoDevice) {
+    if (!unfinished && xmlRoutes.file && recordRoute(v)) writeXmlRoute(v, false);
+    if ((opt.sumoMode && !xmlTrip.file && !tripStatsEnabled()) || !x.tripinfoDevice) {
         return;
     }
     char buf[512];
@@ -1665,6 +1671,17 @@ void Sim::writeTripinfo(int v, bool unfinished, bool teleported) {
     // a stop going on at the end: SUMO also counts the step in which it was reached (notifyMove) and, while
     // parking, the time up to the simulation end (updateParkingStopTime)
     const double stopTime = x.stopTime + (!unfinished || !isStopped(v) ? 0. : (x.status == VehStatus::PARKING ? 2 * TS : TS));
+    if (tripStatsEnabled()) {
+        auto& totals = vehicleStats[x.vclass == VC_BICYCLE];
+        ++totals.count;
+        totals.distance += routeLength;
+        const Time driving = TIME2STEPS(duration - stopTime);
+        if (driving > 0) totals.speed += routeLength / STEPS2TIME(driving);
+        totals.duration += TIME2STEPS(duration);
+        totals.waiting += TIME2STEPS(x.tripWaiting);
+        totals.loss += TIME2STEPS(x.timeLoss);
+        totals.delay += TIME2STEPS(x.departTime) - x.depart;
+    }
     if (xmlTrip.file) writeXmlTrip(v, unfinished, teleported, duration, routeLength, stopTime);
     if (opt.sumoMode) return;
     std::snprintf(buf, sizeof(buf), "%s,%s,%s,%d,%.2f,%s,%s,%.2f,%s,%s,%d,%d,%d,%s,%d\n", x.id.c_str(), formatSumoTime(x.departTime).c_str(),
@@ -1700,7 +1717,16 @@ void Sim::beginRun() {
             std::fprintf(pfcdFile, "time,id,edge,pos,x,y,angle,speed\n");
         }
     }
-    if (opt.lcOutput) {
+    xmlRoutes.open(opt.xmlRoutePath, "routes", "routes_file.xsd");
+    xmlStops.open(opt.xmlStopPath, "stops", "stopinfo_file.xsd");
+    xmlChanges.open(opt.xmlChangePath, "lanechanges", nullptr);
+    xmlPersonSummary.open(opt.xmlPersonSummaryPath, "personSummary", "person_summary_file.xsd");
+    xmlStatistics.open(opt.xmlStatisticsPath, "statistics", "statistic_file.xsd");
+    if (xmlPersonSummary.file || xmlStatistics.file) {
+        personsLoaded = static_cast<int>(std::count_if(persons.begin(), persons.end(),
+                                                       [](const Person& p) { return !p.container; }));
+    }
+    if (opt.lcOutput && !opt.sumoMode) {
         lcFile = openOutput("lanechange.csv", true);
         std::fprintf(lcFile, "time,id,from,to,pos,speed,reason\n");
     }
@@ -1747,6 +1773,9 @@ void Sim::run() {
 void Sim::finishRun() {
     if (sensors.active()) sensors.flush(*this, now, true);
     if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
+    if (xmlPersonSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0)
+        writeXmlPersonSummary();
+    const Time simulationEnd = now;
     // Native final reports use the index and timestamp of the last executed step.
     if (step > 0) { --step; now -= DELTA_T; }
     const double wall = nowSec() - runStarted;
@@ -1770,17 +1799,23 @@ void Sim::finishRun() {
     if (sumFile != nullptr) {
         std::fclose(sumFile);
     }
-    if (xmlTrip.file && opt.sumoMode) {
+    if ((xmlTrip.file || tripStatsEnabled()) && opt.sumoMode) {
         writeUnfinishedTrips();
         if (opt.tripinfoUnfinished) {
             for (size_t pi = 0; pi < persons.size(); ++pi) {
-                if (persons[pi].departed && !persons[pi].arrived) writeXmlPersonTrip(static_cast<int>(pi), now + DELTA_T);
+                if (persons[pi].departed && !persons[pi].terminated) writeXmlPersonTrip(static_cast<int>(pi), now + DELTA_T);
             }
         }
     }
+    if (xmlStatistics.file) {
+        writeXmlStatistics(simulationEnd);
+        xmlStatistics.close();
+    }
+    finishVehicleOutputs();
     xmlTrip.close();
     xmlFcd.close();
     xmlSummary.close();
+    xmlPersonSummary.close();
     if (opt.sumoMode) return;
     writeOutputs();
     FILE* f = openOutput("summary.txt");

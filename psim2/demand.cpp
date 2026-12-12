@@ -484,7 +484,14 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
         const size_t eq = tok[i].find('=');
         const std::string key = tok[i].substr(0, eq);
         const std::string value = tok[i].substr(eq + 1);
-        if (key == "reroute") {
+        if (key == "vrattr" || key == "vrstop" || key == "vrfield" || key == "vrparam") {
+            int& index = x.ex().routeMetadata;
+            if (index < 0) {
+                index = static_cast<int>(routeMetadata.size());
+                routeMetadata.emplace_back();
+            }
+            routeMetadata[index].add(key, value);
+        } else if (key == "reroute") {
             x.forceReroute = value == "1";
         } else if (key == "fullroute") {
             x.ex().fullRoute = sceneId(routeIdx, value, "route");

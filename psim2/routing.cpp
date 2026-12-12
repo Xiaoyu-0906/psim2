@@ -949,7 +949,7 @@ int Sim::rerouteOriginIdx(int v) const {
 
 // device: info "device.rerouting" (savings check), sinkEdge: a new destination (rerouters), silent: no
 // replacement when the destination cannot be reached
-bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bool silent) {
+bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bool silent, int rerouter) {
     Veh& x = veh[v];
     const std::vector<int>& route = routes[x.route];
     const int originIdx = onInit ? 0 : rerouteOriginIdx(v);
@@ -1167,7 +1167,7 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
         }
     }
     if (!edges.empty()) {
-        replaceRouteEdges(v, edges, onInit, originIdx);
+        replaceRouteEdges(v, edges, onInit, originIdx, false, rerouter);
     } else if (onInit) {
         x.routeError = true;  // "Vehicle has no valid route" (reported after the parallel phase)
     }
@@ -1180,7 +1180,7 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
 // MSBaseVehicle::replaceRouteEdges + replaceRoute, MSVehicle::replaceRoute
 // patchStops: the stops changed (replaceParkingArea), their route positions are recomputed also when the
 // route stays the same (MSBaseVehicle::haveValidStopEdges)
-bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops) {
+bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops, int rerouter) {
     Veh& x = veh[v];
     if (x.exr().fullRoute >= 0) {
         x.ex().fullRoute = -1;  // (the arrivalEdge refers to the old route)
@@ -1222,6 +1222,11 @@ bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int ori
                 return false;  // moving past the junction, committed to another successor
             }
         }
+    }
+    // MSDevice_Vehroutes::addRoute: the original incomplete trip is not a driven route.
+    if (!opt.xmlRoutePath.empty() && !opt.routeLast && !(onInit && x.forceReroute && !x.nReroutes)) {
+        const std::string reason = rerouter >= 0 ? rerouters[rerouter].id : "device.rerouting";
+        x.ex().replacedRoutes.push_back({route, onInit ? -1 : x.routeIdx, now, reason});
     }
     route = edges;
     x.routeIdx = newIdx;

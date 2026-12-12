@@ -198,14 +198,29 @@ void Sim::parsePersonStageLine(const std::vector<std::string>& tok) {
         }
         int from = tok[2] != "-" ? sceneId(net.edgeIdx, tok[2], "edge") : -1;
         if (p.plan.empty() && p.triggered) {
-            // the person starts in the vehicle: its depart and first edge
+            // MSRouteHandler::addRideOrTransport. A flow only creates vehicles at
+            // the end of its first step. Keep the line and the realized id distinct.
+            if (s.lines.size() != 1 || s.lines.front().empty()) {
+                throw std::runtime_error("Triggered departure requires a unique lines value for " + p.id);
+            }
+            const std::string& name = s.lines.front();
+            const Veh* start = nullptr;
             for (const Veh& x : veh) {
-                if (x.id == s.lines.front()) {
-                    p.depart = x.depart;
-                    if (from < 0) {
-                        from = routes[x.route].front();
-                    }
+                if (x.id == name) {
+                    start = &x;
                     break;
+                }
+                if (x.fromFlow && x.id.rfind('.') == name.size() && x.id.compare(0, name.size(), name) == 0
+                    && (!start || (x.depart + DELTA_T - 1) / DELTA_T == (start->depart + DELTA_T - 1) / DELTA_T)) {
+                    start = &x;  // MSInsertionControl::getLastFlowVehicle
+                }
+            }
+            if (start != nullptr) {
+                if (start->departTriggered) throw std::runtime_error("Cannot start in triggered vehicle " + name);
+                p.depart = start->depart + (start->id == name ? 0 : DELTA_T);
+                s.vehicleId = start->id;
+                if (from < 0 && start->route >= 0 && !routes.at(start->route).empty()) {
+                    from = routes[start->route].front();
                 }
             }
         }
@@ -622,6 +637,10 @@ void Sim::personCheckWaiting() {
         for (int p : ps) {
             persons[p].departed = true;
             persons[p].plan[0].departed = now;
+            if ((xmlPersonSummary.file || xmlStatistics.file) && !persons[p].container) {
+                ++personsInserted;
+                reportedPersons.insert(p);
+            }
             nPersonsRunning++;
             if (!personProceed(p)) {
                 personErase(p);
@@ -643,6 +662,12 @@ void Sim::personCheckWaiting() {
 
 // MSTransportableControl::erase
 void Sim::personErase(int pi) {
+    if ((xmlPersonSummary.file || xmlStatistics.file) && !persons[pi].container) {
+        reportedPersons.erase(pi);
+        ++personsTerminated;
+        if (persons[pi].arrived) ++personsFinished;
+    }
+    persons[pi].terminated = true;
     writePersonInfo(pi);
     if (persons[pi].departed) {
         nPersonsRunning--;
@@ -2352,6 +2377,7 @@ bool Sim::stageMoveToNextEdge(int pi, int prevDir, int nextInternal) {
     Person& person = persons[pi];
     PStage& s = person.plan[person.step];
     edgeRemovePerson(pi);
+    if (nextInternal < 0 && opt.routeExits && xmlRoutes.file) s.exitTimes.push_back(now);
     const bool arrived = s.routeStep == (int)s.route.size() - 1;
     s.lastEdgeEntryTime = now;
     if (s.currentInternalEdge >= 0) {
@@ -2663,7 +2689,8 @@ void Sim::addWalkingAreaVehicleFoes(int lane, const WalkingAreaPath& path, int d
 // ---------------------------------------------------------------------------
 // one row per walk (MSStageWalking::tripInfoOutput)
 void Sim::writePersonInfo(int pi) {
-    if (xmlTrip.file) writeXmlPersonTrip(pi, now);
+    if (xmlRoutes.file) writeXmlPersonRoute(pi);
+    if (xmlTrip.file || tripStatsEnabled()) writeXmlPersonTrip(pi, now);
     if (opt.sumoMode) return;
     const Person& p = persons[pi];
     for (int si = 0; si < (int)p.plan.size(); ++si) {

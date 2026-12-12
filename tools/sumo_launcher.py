@@ -17,9 +17,11 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 import psim2scen
+import sumo_check
 
 HERE = Path(__file__).resolve().parent
-XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output", "edgedata-output", "lanedata-output")
+XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output", "edgedata-output", "lanedata-output",
+               "vehroute-output", "stop-output", "lanechange-output", "person-summary-output", "statistic-output")
 FILE_LISTS = ("route-files", "additional-files", "weight-files")
 
 
@@ -93,7 +95,7 @@ def lookup(table, name):
     return table[name]
 
 
-def parse(argv, table, file_sources):
+def parse(argv, table, file_sources, report=None):
     cli = {}
     additions = {}
     extra_sources = {}
@@ -116,6 +118,11 @@ def parse(argv, table, file_sources):
             name, sep, value = "configuration-file", True, arg
         else:
             raise ValueError(f"Expected an option, got '{arg}'.")
+        if report is not None and name not in table:
+            report.add("unknown option", name, "command line")
+            if not sep and i < len(argv) and not argv[i].startswith(("-", "+")):
+                i += 1
+            continue
         opt = lookup(table, name)
         if not sep:
             if opt.kind == "BOOL" and (i == len(argv) or argv[i].startswith(("-", "+")) and argv[i] != "-"):
@@ -142,10 +149,18 @@ def parse(argv, table, file_sources):
             for group in ET.parse(cfg).getroot():
                 for el in group:
                     if "value" in el.attrib:
+                        if report is not None and el.tag not in table:
+                            report.add("unknown option", el.tag, cfg)
+                            continue
                         opt = lookup(table, el.tag)
                         if opt.name not in cli:
                             value = el.attrib["value"]
-                            put(values, opt, unquote(value) if opt.kind == "FILE" else value, cfg.parent, file_sources)
+                            try:
+                                put(values, opt, unquote(value) if opt.kind == "FILE" else value, cfg.parent, file_sources)
+                            except ValueError as err:
+                                if report is None:
+                                    raise
+                                report.add("value", el.tag, cfg, str(err))
         except (OSError, ET.ParseError, ValueError) as err:
             raise ValueError(f"{cfg}: {err}") from err
     values.update(cli)
@@ -332,7 +347,7 @@ def measurement_args(definitions, occupied):
 
 
 def cached_scene(net, routes, additional, flags, weights):
-    files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py")]
+    files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py", "sumo_check.py")]
     for role, group in (("network", net), ("route", routes), ("additional", additional), ("weight", weights)):
         names = ([group] if role == "network" else group.split(",")) if group else []
         files.extend((role, Path(path)) for path in names)
@@ -362,12 +377,37 @@ def cached_scene(net, routes, additional, flags, weights):
     return scene.resolve()
 
 
+def option_errors(v):
+    if not v.get("net-file"):
+        yield "No network file specified with -n or -c."
+    if int(v.get("num-clients", 1)) != 1:
+        yield "psim2 supports one TraCI client."
+    if int(v.get("threads", "1")) < 1:
+        yield "--threads must be positive."
+    if float(v.get("step-length", "1")) < .001:
+        yield "--step-length must be at least 0.001 seconds."
+    if float(v.get("begin", "0")) < 0:
+        yield "--begin must be non-negative."
+    if not 0 <= int(v.get("remote-port", 0)) <= 65535:
+        yield "--remote-port outside [0, 65535]"
+    if v.get("lanechange-output") and (float(v.get("lateral-resolution", -1)) > 0 or
+                                       float(v.get("lanechange.duration", 0)) > 0):
+        yield "--lanechange-output currently requires discrete lane changes."
+    emergency = v.get("default.emergencydecel", "default")
+    if emergency not in ("decel", "default"):
+        try:
+            scalar("FLOAT", emergency)
+        except ValueError:
+            yield "--default.emergencydecel requires a number, default or decel."
+
+
 def prepare(argv, resources=None):
     table = registry()
     file_sources = {}
     v = parse(argv, table, file_sources)
     if not argv or v.get("help") == "true":
         print("Usage: psim2-sumo -c FILE | -n NET [-r ROUTES] [-a ADDITIONAL] [SUMO options]\n"
+              "Check without running with --psim2.check or --psim2.check-json.\n"
               "Use --psim2.sumo-order for single-thread reference comparisons. See docs/SUMO_OPTIONS.md.")
         # sumolib.get_long_option_names (e.g. duaIterate) discovers one flag per line.
         for opt in dict.fromkeys(table.values()):
@@ -391,7 +431,8 @@ def prepare(argv, resources=None):
     if len(set(outputs)) != len(outputs):
         raise ValueError("Each SUMO XML output must have its own filename.")
     engine = ["--sumo-mode"]
-    flags = []
+    allow = v.get("psim2.allow-unsupported") == "true"
+    flags = ["--unsupported-devices", ("skip" if v.get("no-warnings") == "true" else "warn") if allow else "reject"]
     for name, value in sorted(v.items()):
         opt = table[name]
         target = "--" + (opt.target or name)
@@ -417,8 +458,18 @@ def prepare(argv, resources=None):
                 flags.extend(args)
             if opt.mode in ("engine", "engine-value", "both"):
                 engine.extend(args)
-    if "net-file" not in v:
-        raise ValueError("No network file specified with -n or -c.")
+    if v.get("statistic-output") and v.get("duration-log.statistics") == "true":
+        engine.append("--trip-statistics")
+    if v.get("vehroute-output"):
+        flags.append("--record-routes")
+    for error in option_errors(v):
+        raise ValueError(error)
+    with sumo_check.expanded_additional(v.get("additional-files")) as files:
+        v["additional-files"] = files
+        return prepare_scene(v, prefix, engine, flags, resources)
+
+
+def prepare_scene(v, prefix, engine, flags, resources):
     definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
                                          v.get("no-warnings") == "true", prefix)
     for kind in ("edgeData", "laneData"):
@@ -433,19 +484,9 @@ def prepare(argv, resources=None):
             engine.extend(["--" + name, v[name]])
             if float(v[name]) >= 0 and (name != "end" or not int(v.get("remote-port", 0))):
                 flags.extend(["--" + name, v[name]])
-    if int(v.get("num-clients", 1)) != 1:
-        raise ValueError("psim2 supports one TraCI client.")
-    if int(v.get("threads", "1")) < 1:
-        raise ValueError("--threads must be positive.")
-    if float(v.get("step-length", "1")) < .001:
-        raise ValueError("--step-length must be at least 0.001 seconds.")
-    if float(v.get("begin", "0")) < 0:
-        raise ValueError("--begin must be non-negative.")
     seed = str(secrets.randbits(31)) if v.get("random") == "true" else v.get("seed", "23423")
     engine.extend(["--seed", seed, "--sumo-seed", seed])
     port = int(v.get("remote-port", 0))
-    if not 0 <= port <= 65535:
-        raise ValueError("--remote-port outside [0, 65535]")
     if port and resources is not None:
         listener = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -470,6 +511,11 @@ def prepare(argv, resources=None):
 
 def main(argv):
     try:
+        check_flags = {"--psim2.check", "--psim2.check-json"}
+        if check_flags.intersection(argv):
+            report = sumo_check.Report()
+            report.inspect([arg for arg in argv if arg not in check_flags], sys.modules[__name__])
+            return report.render("--psim2.check-json" in argv)
         with ExitStack() as resources:
             args = prepare(argv, resources)
             if args is None:

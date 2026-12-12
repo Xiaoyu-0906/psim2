@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve counted vehicle bursts at equal begin and end times, resolve triggered riders on vehicle flows, and reject unsupported explicit taxi devices in strict mode.
+- Add static SUMO XML checks and a directory census. Resolve local includes in additional files and reject cycles.
+- Export vehicle routes, completed stops, discrete lane changes, person summaries and deterministic statistics.
+- Honor default emergency braking rates and bidirectional teleport timeouts. Expand fixed triggered person and container flows and exclude calibration targets from ordinary traffic when skipping unsupported controls.
 - Write vehicle E1 detector intervals, expose last-step readings and subscriptions over TraCI, and store large lists of detector definitions in the conversion cache.
 - Expose static lane-change coloring through `--psim2.lc-color`. Keep the default and single-thread reference schedules available.
 

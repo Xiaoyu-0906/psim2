@@ -38,6 +38,10 @@ void XmlOutput::open(const std::string& destination, const char* rootName, const
     } else {
         file = openNamedOutput(path);
     }
+    if (!schema) {
+        std::fprintf(file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<%s>\n", rootName);
+        return;
+    }
     std::fprintf(file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                  "<%s xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
                  "xsi:noNamespaceSchemaLocation=\"http://sumo.dlr.de/xsd/%s\">\n", rootName, schema);
@@ -89,7 +93,9 @@ void Sim::writeXmlTrip(int v, bool unfinished, bool teleported, double duration,
                  formatSumoTime(unfinished ? -1 : x.arrivalTime).c_str(),
                  unfinished || k.lane < 0 ? "" : xmlEscape(net.lanes[k.lane].id).c_str(), unfinished ? -1 : x.arrivalPos);
     if (sublane) std::fprintf(out, " arrivalPosLat=\"%.2f\"", unfinished ? 0. : k.posLat);
-    std::string devices = "tripinfo_" + id;
+    std::string devices;
+    if (recordRoute(v)) devices = "vehroute_" + id + " ";
+    devices += "tripinfo_" + id;
     if (x.routingDevice) devices += " routing_" + id;
     if (xmlFcd.file) devices += " fcd_" + id;
     if (x.exr().hadPersonDevice) devices += " person_" + id;
@@ -137,6 +143,12 @@ void Sim::writeXmlPersonTrip(int pi, Time outputTime) {
             lost = st.arrived < 0 ? 0 : dur - TIME2STEPS(distance / speed);
             if (lost < 0 && lost > TIME2STEPS(-0.1)) lost = 0;
             wait = st.pstate < 0 ? 0 : pstates[st.pstate].totalWaitingTime;
+            if (tripStatsEnabled() && st.departed >= 0) {
+                ++walkStats.count;
+                walkStats.distance += distance;
+                walkStats.duration += st.arrived < 0 ? outputTime - st.departed : dur;
+                walkStats.loss += lost;
+            }
             stages << "        <walk depart=\"" << dep << "\" departPos=\"" << st.departPos << "\" arrival=\"" << arr
                    << "\" arrivalPos=\"" << pos << "\" duration=\"" << elapsed << "\" routeLength=\""
                    << (st.arrived < 0 ? "-1" : stageNumber(distance)) << "\" timeLoss=\"" << stageTime(lost)
@@ -152,6 +164,22 @@ void Sim::writeXmlPersonTrip(int pi, Time outputTime) {
             lost = st.arrived < 0 ? TIME_MAX : TIME2STEPS(st.rideTimeLoss);
             double distance = st.vehicleDistance;
             if (st.arrived < 0 && st.vehicle >= 0) distance = vehOdometer(st.vehicle) - distance;
+            if (tripStatsEnabled()) {
+                auto& totals = rideStats[p.container];
+                ++totals.count;
+                const Time riding = st.departed < 0 ? 0 : (st.arrived < 0 ? outputTime : st.arrived) - st.departed;
+                if (riding > 0) {
+                    totals.duration += riding;
+                    totals.waiting += wait == TIME_MAX ? 0 : wait;
+                    totals.distance += distance;
+                    if (st.rideClass == VC_BICYCLE) ++totals.bike;
+                    else if (st.rideLine) {
+                        if (isRailway(st.rideClass)) ++totals.rail;
+                        else if (st.rideClass == VC_TAXI) ++totals.taxi;
+                        else ++totals.bus;
+                    }
+                } else ++totals.aborted;
+            }
             stages << "        <" << (p.container ? "transport" : "ride") << " waitingTime=\"" << stageTime(wait)
                    << "\" vehicle=\"" << (st.vehicleId.empty() ? "NULL" : xmlEscape(st.vehicleId))
                    << "\" depart=\"" << dep << "\" arrival=\"" << arr << "\" arrivalPos=\"" << pos
@@ -174,6 +202,7 @@ void Sim::writeXmlPersonTrip(int pi, Time outputTime) {
         addStageTime(loss, lost);
         addStageTime(travel, move);
     }
+    if (!xmlTrip.file) return;
     const char* tag = p.container ? "containerinfo" : "personinfo";
     std::fprintf(xmlTrip.file, "    <%s id=\"%s\" depart=\"%s\" type=\"%s\"", tag, xmlEscape(p.id).c_str(),
                  stageTime(p.plan.front().departed < 0 ? TIME_MAX : p.plan.front().departed).c_str(), xmlEscape(types[p.type].id).c_str());
@@ -207,5 +236,70 @@ void Sim::writeXmlSummary() {
                  ended, nArrived, nCollisions, nTeleported, halting, stopped,
                  nInserted ? STEPS2TIME(xmlDepartDelay) / nInserted : -1., ended ? STEPS2TIME(xmlTravelTime) / ended : -1.,
                  moving ? speeds / moving : -1., moving ? relativeSpeeds / moving : -1., xmlDiscarded);
+}
+
+// Deterministic fields of SUMO 1.28 MSNet::writeStatistics and MSDevice_Tripinfo
+// (DLR, EPL-2.0). Real clock and host throughput cannot be replayed.
+void Sim::writeXmlStatistics(Time end) {
+    const Time begin = TIME2STEPS(opt.begin);
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(DELTA_T % 10 ? 3 : 2);
+    out << "    <performance begin=\"" << formatSumoTime(STEPS2TIME(begin))
+        << "\" end=\"" << formatSumoTime(STEPS2TIME(end))
+        << "\" duration=\"" << formatSumoTime(STEPS2TIME(end - begin)) << "\"/>\n"
+        << "    <vehicles loaded=\"" << xmlLoaded << "\" inserted=\"" << nInserted
+        << "\" running=\"" << running.size() + transfer.size() << "\" waiting=\"" << pending.size() << "\"/>\n"
+        << "    <teleports total=\"" << nTeleported << "\" jam=\"" << nTeleJam
+        << "\" yield=\"" << nTeleYield << "\" wrongLane=\"" << nTeleWrongLane << "\"/>\n"
+        << "    <safety collisions=\"" << nCollisions << "\" emergencyStops=\"" << nEmergencyStops
+        << "\" emergencyBraking=\"" << emergencyBraking.load() << "\"/>\n"
+        << "    <persons loaded=\"" << personsLoaded << "\" running=\"" << reportedPersons.size()
+        << "\" jammed=\"" << nPedsJammed << "\"/>\n"
+        << "    <personTeleports total=\"" << personTeleports << "\" abortWait=\"" << personAbortWait
+        << "\" wrongDest=\"" << personTeleports - personAbortWait << "\"/>\n";
+    if (tripStatsEnabled()) {
+        // SUMO averages integer milliseconds before converting back to seconds.
+        Time pendingDelay = 0;
+        int waiting = 0;
+        if (opt.tripinfoUnfinished) {
+            for (int v : pending) {
+                if (veh[v].tripinfoDevice && veh[v].depart <= end) {
+                    pendingDelay += end - veh[v].depart;
+                    ++waiting;
+                }
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            const auto& t = vehicleStats[i];
+            if (i && !t.count) break;
+            const int n = std::max(1, t.count);
+            out << "    <" << (i ? "bike" : "vehicle") << "TripStatistics count=\"" << t.count
+                << "\" routeLength=\"" << t.distance / n << "\" speed=\"" << t.speed / n
+                << "\" duration=\"" << STEPS2TIME(t.duration / n)
+                << "\" waitingTime=\"" << STEPS2TIME(t.waiting / n)
+                << "\" timeLoss=\"" << STEPS2TIME(t.loss / n)
+                << "\" departDelay=\"" << STEPS2TIME(t.delay / n);
+            if (!i) out << "\" departDelayWaiting=\"" << (opt.tripinfoUnfinished ? STEPS2TIME(pendingDelay / std::max(1, waiting)) : -1.);
+            out << "\" totalTravelTime=\"" << formatSumoTime(STEPS2TIME(t.duration));
+            if (!i) out << "\" totalDepartDelay=\"" << formatSumoTime(STEPS2TIME(t.delay + vehicleStats[1].delay + pendingDelay));
+            out << "\"/>\n";
+        }
+        const int walks = std::max(1, walkStats.count);
+        out << "    <pedestrianStatistics number=\"" << walkStats.count << "\" routeLength=\"" << walkStats.distance / walks
+            << "\" duration=\"" << STEPS2TIME(walkStats.duration / walks)
+            << "\" timeLoss=\"" << STEPS2TIME(walkStats.loss / walks) << "\"/>\n";
+        for (int i = 0; i < 2; ++i) {
+            const auto& t = rideStats[i];
+            out << "    <" << (i ? "transport" : "ride") << "Statistics number=\"" << t.count;
+            if (t.count) {
+                out << "\" waitingTime=\"" << STEPS2TIME(t.waiting / t.count)
+                    << "\" routeLength=\"" << t.distance / t.count << "\" duration=\"" << STEPS2TIME(t.duration / t.count)
+                    << "\" bus=\"" << t.bus << "\" train=\"" << t.rail << "\" taxi=\"" << t.taxi
+                    << "\" bike=\"" << t.bike << "\" aborted=\"" << t.aborted;
+            }
+            out << "\"/>\n";
+        }
+    }
+    std::fputs(out.str().c_str(), xmlStatistics.file);
 }
 }  // namespace ps

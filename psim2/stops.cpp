@@ -154,7 +154,11 @@ void Sim::resumeFromStopping(int v, std::vector<StopEvent>& ev) {
     }
     if (opt.stopOutput) {
         // MSStopOut::stopEnded
-        x.ex().stopLog.push_back({stop.busStop, stop.lane, kin[v].pos, stop.parking, stop.started, now});
+        const auto& counts = stop.loads;
+        const int boarded = static_cast<int>(x.exr().riders.size()) - counts.persons + counts.unloaded;
+        const int loaded = static_cast<int>(x.exr().cargo.size()) - counts.containers + counts.unloadedContainers;
+        x.ex().stopLog.push_back({stop.busStop, stop.lane, kin[v].pos, stop.parking, stop.started, now,
+                                stop.parkingArea, stop.until, stop.arrival, counts, boarded, loaded, stop.tripId, stop.split});
     }
     if (stop.jump >= 0) {
         // MSVehicleTransfer::add: the vehicle leaves the network after the move and reappears on the next route edge
@@ -281,9 +285,14 @@ double Sim::processNextStop(int v, double currentVelocity, std::vector<StopEvent
             reachedThreshold = std::min(reachedThreshold, stop.startPos + vt(v).length);
         }
         const bool posReached = k.pos >= reachedThreshold && currentVelocity <= stop.speed + HALTING_SPEED && k.lane == stop.lane;
+        if (xmlStops.file && posReached && !fits && stop.loads.blockedAt < 0) stop.loads.blockedAt = now;
         if (fits && posReached) {
             stop.reached = true;
             stop.started = now;
+            if (xmlStops.file) {
+                stop.loads.persons = static_cast<int>(x.exr().riders.size());
+                stop.loads.containers = static_cast<int>(x.exr().cargo.size());
+            }
             if (!stop.tripId.empty()) {
                 x.tripId = stop.tripId;
             }

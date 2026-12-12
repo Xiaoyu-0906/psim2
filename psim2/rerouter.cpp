@@ -342,7 +342,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
         auto it = std::find(edges.begin(), edges.end(), route[x.routeIdx]);
         if (it != edges.end()) {
             std::vector<int> rest(it, edges.end());
-            replaceRouteEdges(v, rest, false, x.routeIdx);
+            replaceRouteEdges(v, rest, false, x.routeIdx, false, ri);
         }
         return;
     }
@@ -383,7 +383,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
             x.routingMode = (int8_t)(x.routingMode & ~8);
         }
         const bool canChangeDest = def->edgeProbSum > 0;
-        bool ok = reroute(v, false, ws, false, newEdge, canChangeDest);
+        bool ok = reroute(v, false, ws, false, newEdge, canChangeDest, ri);
         if (!ok && !keepDestination && canChangeDest) {
             // destination unreachable due to closed intermediate edges: try the other targets
             std::vector<std::pair<int, double>> alt = def->edgeProbs;
@@ -414,7 +414,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
                 if (newEdge == RR_KEEP_DESTINATION) {
                     continue;
                 }
-                ok = reroute(v, false, ws, false, newEdge, true);
+                ok = reroute(v, false, ws, false, newEdge, true, ri);
             }
         }
         if (!def->isVia && ok && newArrivalPos != -1) {
@@ -425,7 +425,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
         // only a via: route to the via edge, then on to the old destination
         std::vector<int> edges;
         routeCompute(newEdge, lastEdge, v, edges, ws);
-        replaceRouteEdges(v, edges, false, rerouteOriginIdx(v));
+        replaceRouteEdges(v, edges, false, rerouteOriginIdx(v), false, ri);
     }
     ws.prohibited = nullptr;
 }
@@ -956,7 +956,7 @@ void Sim::stationReroute(int v, int ri, const RerouteInterval& def) {
     } else {
         newEdges.push_back(stopEdge);
     }
-    replaceRouteEdges(v, newEdges, false, x.routeIdx, true);
+    replaceRouteEdges(v, newEdges, false, x.routeIdx, true, ri);
 }
 
 // MSTriggeredRerouter::triggerRouting with overtakeLocations: the train waits in the siding until the faster one
