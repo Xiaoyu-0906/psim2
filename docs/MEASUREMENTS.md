@@ -41,22 +41,16 @@ An explicit end must follow the start. After a collision or a teleport
 the source lane and any occupied loops release the vehicle. A step can
 include multiple short lanes, each with a separate crossing offset.
 
+An edge entry can round to zero seconds when the vehicle reaches a lane
+boundary at the end of a step. SUMO 1.28.0 can then omit the rest of the
+traversal from its traffic measurements. psim2 retains subsequent movement.
+On a 200 m test edge this accounts for 10 s of sampled time. Check short
+intervals and lightly used edges before comparing individual weights.
+
 ## Dynamic assignment
 
-Use an empty working directory. The official script creates numbered directories
-and a fresh set of weights on every iteration. SUMO 1.28.0 supplies the Python
-tools and duarouter. Only the simulator command changes.
-
-```sh
-project="$PWD"
-mkdir assignment && cd assignment
-SUMO_BINARY="$project/tools/psim2-sumo" \
-    python3 "$SUMO_HOME/tools/assign/duaIterate.py" \
-    -n "$project/examples/signal/road.net.xml" \
-    -r "$project/examples/signal/demand.rou.xml" \
-    -l 10 -a 30 sumo--threads 4 sumo--seed 42
-```
-
+See the [two-iteration example](../README.md#route-assignment). Each iteration
+writes a new set of weights. Use a fresh working directory for each experiment.
 Use a network with alternative paths for a route-choice study. The example
 checks file exchange only. With random vehicle parameters a SUMO seed and
 the same psim2 seed need not generate the same travel times. Compare multiple

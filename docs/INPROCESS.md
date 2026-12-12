@@ -6,23 +6,8 @@ server. The Python adapter uses the installed TraCI 1.28.0 command encoder,
 domain registration and response parser. These are version-specific internal
 interfaces. The ordinary executable has no dependency on Python headers.
 
-From the source checkout, with Python 3.12 and the pinned client installed:
-
-```sh
-make -C psim2 -j4 inprocess
-LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 - <<'PY'
-import traci
-assert traci.PSIM2_INPROCESS
-traci.start(["psim2-sumo", "-c", "examples/signal/scene.sumocfg", "--threads", "4"])
-try:
-    for _ in range(15):
-        traci.simulationStep()
-    print(traci.simulation.getTime(), traci.vehicle.getIDList())
-finally:
-    traci.close()
-PY
-python3 tests/test_inprocess.py
-```
+Build and run the [Python example](../README.md#control-the-simulation-from-python)
+from the checkout. Test the shared library with `python tests/test_inprocess.py`.
 
 Use `traci==1.28.0` and `sumolib==1.28.0`. For an existing **sumo-rl 1.4.5**
 script, use the same two environment variables and the usual `SUMO_HOME`. For

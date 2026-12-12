@@ -1,4 +1,25 @@
-# Engine development environment
+# Native scenes and diagnostics
+
+Run a native scene with `./psim2/psim2 scene.psim2 --threads 4 --seed 1 --out results/`
+after creating the output directory. Use `python3 tools/psim2scen.py net.net.xml routes.rou.xml scene.psim2 --full-net`
+to convert a SUMO network and routes directly. Omitting `--full-net` trims the network to the routes.
+For a SUMO configuration and XML outputs use [the launcher](../README.md#run-a-sumo-configuration).
+
+The native `--begin` and `--end` options take seconds. Use `--fcd` for per-step vehicle
+and pedestrian positions and `--gzip` to compress them. Native tripinfo and summary
+use CSV. The SUMO launcher uses a different lane-change schedule and XML writers.
+For ordered comparisons use `--sumo-order` in the native engine or `--psim2.sumo-order`
+in the launcher. See [option parsing](../psim2/options.cpp) for the complete native list.
+
+Use `--edits FILE` to apply lane changes in speed or permissions between steps.
+Each line contains time in seconds, operation, lane ID and new value.
+
+```text
+120 LANE_SPEED A0A1_0 8.33
+300 LANE_PERMISSIONS A1A0_0 passenger,bicycle
+```
+
+## Diagnostic variables
 
 The native engine reads these optional environment variables. Leave them unset for reproducible production runs. Presence enables a trace even when its value is empty, except where a value is specified.
 

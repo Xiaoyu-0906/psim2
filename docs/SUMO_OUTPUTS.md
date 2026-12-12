@@ -27,6 +27,12 @@ cannot certify network connectivity, attributes on every nested element,
 departure feasibility, auxiliary GUI files, writable output paths, runtime
 performance or agreement with SUMO. Always run a short window as well.
 
+Set `--end` to -1 for an open-ended run or to a time at or after `--begin`.
+Choose at most one positive setting for `--lanechange.duration` and
+`--lateral-resolution`. The alternative schedules `--psim2.lc-color` and
+`--psim2.sumo-order` are mutually exclusive. A negative rerouting
+adaptation interval fails both preflight and startup.
+
 An `include` directly under `additional` loads another local XML file.
 Its href and detector files resolve from the declaring directory. Nested
 includes are bounded to 64 files per chain. Cyclic references fail. The cache
@@ -70,19 +76,28 @@ The native executable keeps its original `--stop-output` CSV switch.
   reproduction of dynamically edited stops, complex intermodal plans, blocked
   stop durations, extended color names and arbitrary input metadata is incomplete.
 * Lane-change XML covers discrete changes with neighbor and secure gaps.
-  Continuous and sublane changes, start/end events and XY output are unsupported.
+  The order of simultaneous changes can differ from SUMO even when all
+  attributes agree. Continuous and sublane changes, start/end events and
+  XY output are unsupported.
 * `--person-summary-output` records per-step person counts. An explicit
   simulation end can leave people waiting. At natural exhaustion a ride
   wait is closed at the final step boundary without a timeout teleport.
   Writing unfinished routes can close active persons before the last
   periodic summary. At an early cutoff, psim2 uses elapsed walking time.
   SUMO 1.28 can report a negative duration in aggregate walk statistics.
-* With unscaled, explicit vehicles and persons, each route file reads
-  through the first departure past the current horizon. This affects
-  both `loaded` counts and same-step insertion order. Use `--route-steps 0`
-  to read all files in sequence. The converter still preloads demand.
-  Flows, trips, scaling and dynamically requested fields can differ from
-  incremental reading. Reconvert after changing route files or the horizon.
+* Each route file has an independent read position. The first departure
+  beyond the current horizon has already been read. Explicit vehicles count
+  towards `loaded` at read time, even when their departure is past the
+  simulation end. Flow definitions advance the reader, and individual
+  vehicles count as their departures become due. At a shared departure
+  step, explicit vehicles keep their queue order before flow departures.
+  Use `--route-steps 0` to read all files in sequence. Regenerate native
+  scenes after changing the horizon or demand.
+* The converter materializes demand in advance. Scaling across files,
+  stochastic person flows and TraCI load notifications can differ from
+  incremental reading. Simultaneous ordinary arrivals in SUMO mode are
+  reported in internal vehicle order. This order can differ from SUMO
+  when vehicle creation and departure order differ across files.
 * `--statistic-output` includes simulated time, vehicle and person
   counts, teleports and safety counters. With trip reporting it adds trip
   aggregates. Clock and host throughput fields (`clockBegin`, `clockEnd`,
@@ -131,6 +146,8 @@ To capture the phases actually displayed, specify this in an additional file:
 
 Omit `source` to include all controllers on a network of road signals.
 The file records one static program block per uninterrupted program ID.
+Blocks from different controllers can appear in a different order than in
+SUMO. Compare each controller by ID and simulated time.
 Adjacent equal states merge under the first phase name. The sample is
 taken once at the end of each step. A zero-time phase need never appear.
 The last block is written on close. Storage grows with state changes since

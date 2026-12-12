@@ -1,16 +1,30 @@
 # Compare independent runs of SUMO and psim2
 
-Use Python 3.10+ with NumPy (tested with Python 3.12.7 and NumPy 2.3.5). Nothing in the simulator imports this package. From the checkout, run the commands below after collecting two groups of runs.
+Use the [Python environment in the quick start](../../README.md#run-a-sumo-configuration)
+with Python 3.12 and NumPy. The simulator itself does not import NumPy.
+This example checks the file layout and comparison on a small fixed scenario.
+For stochastic inference, use independent runs with random demand or driving parameters.
 
 ```sh
-cd tools
-python -m unittest -v statcheck.test_statcheck
-python -m statcheck runs/sumo runs/psim2 --out report --require-reasons --save-vectors
+runs=$(mktemp -d "$PWD/work/stat.XXXXXXXX")
+for engine in sumo psim2; do
+    exe="$SUMO_HOME/bin/sumo"
+    if [ "$engine" = psim2 ]; then exe="$SUMO_BINARY"; fi
+    for seed in $(seq 1 20); do
+        d="$runs/$engine/$seed"
+        mkdir -p "$d"
+        "$exe" -c examples/signal/scene.sumocfg --seed "$seed" --no-step-log \
+            --tripinfo-output "$d/trips.xml" --summary-output "$d/summary.xml" \
+            --statistic-output "$d/stat.xml"
+    done
+done
+python -m tools.statcheck "$runs/sumo" "$runs/psim2" --out "$runs/report" \
+    --every 60 --traffic-only --require-reasons --save-vectors
 ```
 
 Put one run per seed directory (e.g. `runs/sumo/seed42`). Use distinct runs with the same network, demand, processing options, step length, warm-up, horizon and output schedule. Keep a manifest of the intended seeds and any failures. The program checks labels and windows but cannot verify input identity. At least 20 seeds per group are expected. Use `--min-seeds` only for pilot studies. Keep output outside both inputs and use an empty directory.
 
-Each run needs XML or gzipped XML. See `python -m statcheck --help` for custom globs.
+Each run needs XML or gzipped XML. See `python -m tools.statcheck --help` for custom globs.
 
 * `trips.xml*` is tripinfo. Duration, departure delay, waiting time, time loss, route length and last arrival use finished, non-vaporized vehicles. Quantiles use zero-based sorted index floor(nq). Counts of skipped trips and the discrepancy from summary arrivals are in the report.
 * `summary.xml*` needs every step. Sample running, halting, stopped and mean speed at the last step of each complete 300 s bin (`--every`). The last row provides arrivals, unfinished traffic, discards, teleports and collisions. Supply `stat.xml*` (statistic-output) to reconcile totals and include teleport causes. Use `--require-reasons` to make it mandatory.

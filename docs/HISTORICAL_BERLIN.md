@@ -1,6 +1,6 @@
 # Berlin Mitte full day (BeST v2)
 
-Compared on 2026-11-24 against official Eclipse SUMO 1.28.0 using the
+This historical comparison used Eclipse SUMO 1.28.0 and the
 [BeST v2](https://www.dcaiti.tu-berlin.de/research/simulation/downloads/get/best-scenario-v2.zip)
 Berlin Mitte scenario (0–86,400 s, 361,122 vehicles including 3,223 buses,
 1,809 junctions, 281 traffic lights). Both engines ran 3 seeds (`1, 2, 3`) with
@@ -31,17 +31,5 @@ SUMO matches SUMO's own seed-to-seed RMS:
 For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
 SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
 
-Runtime and memory on a 10-core Apple Silicon machine:
-
-| Engine | Threads | Wall time (seeds 1 / 2 / 3) | Median wall | User CPU (mean) | Peak RSS |
-|---|---:|---|---:|---:|---:|
-| SUMO 1.28.0 | 1 | 1,490.2 / 1,480.6 / 1,479.9 s | 1,480.6 s | 1,356.7 s | 1.34–1.40 GB |
-| psim2 | 4 | 127.4 / 129.9 / 363.3 s | 129.9 s (~11.4×) | 431.8 s (seeds 1–2) | 0.87–1.91 GB |
-
-Notes on this measurement:
-- The host was running background compilation during the test (1-min load
-  average 9.4 at start, peaking at 33.4 during psim2 seed 3, 9.7 after SUMO),
-  which caused the 363 s outlier on seed 3. Treat these timings as a rough
-  loaded-machine comparison rather than an isolated benchmark.
-- Full-day peak RSS includes `--stop-output` and buffered trip records for all
-  361k vehicles. Right after loading Mitte, psim2 uses about 0.45 GB.
+These three runs describe an older build. For current timings and the
+larger seed samples see [the validation results](../README.md#agreement-with-sumo).
