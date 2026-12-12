@@ -697,6 +697,7 @@ struct Options {
     bool routeUnfinished = false, routeSkipPT = false, routeLast = false;
     Time xmlSummaryPeriod = 0;
     bool sumoMode = false;  // write only explicitly requested SUMO outputs
+    bool noWarnings = false;
     bool lcOutput = true;
     bool gzip = false;  // the streamed outputs (fcd, person fcd, lane changes) are written gzip-compressed
     bool fcd = false;
@@ -1423,6 +1424,8 @@ public:
 
     // detectors and traffic lights (tls.cpp)
     void initTLS();
+    void warnSignalProgram(const TLSDef& signal, const std::string& program,
+                           const std::vector<Phase>& phases) const;
     void tlsStep();
     Time tlsTrySwitch(int t);
     void initRailCrossing(int t);

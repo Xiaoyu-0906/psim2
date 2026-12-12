@@ -112,6 +112,25 @@ void programValue(Writer& w, const TraciProgram& p) {
     for (const auto& kv : p.params) w.strings({kv.first, kv.second});
 }
 
+// A static logic follows its first successor. setPhase can enter any phase,
+// so reject even disconnected zero-time cycles before activation.
+void validatePhaseTimes(const std::vector<Phase>& phases) {
+    enum Mark { unseen, visiting, complete };
+    std::vector<Mark> mark(phases.size(), unseen);
+    auto next = [&](size_t i) -> size_t {
+        return phases[i].next.empty() ? (i + 1) % phases.size() : size_t(phases[i].next.front());
+    };
+    for (size_t i = 0; i < phases.size(); ++i) {
+        size_t j = i;
+        while (!phases[j].duration && mark[j] == unseen) {
+            mark[j] = visiting;
+            j = next(j);
+        }
+        if (mark[j] == visiting) throw Error("Cycle of zero-duration traffic light phases");
+        for (j = i; mark[j] == visiting; j = next(j)) mark[j] = complete;
+    }
+}
+
 void catchUp(TraciProgram& p, Time now) {
     // SUMO continues the clock of inactive fixed-time programs.
     if (p.type != tc::TRAFFICLIGHT_TYPE_STATIC || p.phases.empty()) return;
@@ -386,9 +405,11 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             in.compound(6);
             Phase phase;
             phase.duration = duration(in);
-            if (phase.duration <= 0) throw Error("A phase must have positive duration");
+            if (phase.duration < 0) throw Error("A phase must have nonnegative duration");
             phase.state = in.typedString();
             checkedState(phase.state, d);
+            if (j && phase.state.size() != p.phases.front().state.size())
+                throw Error("Mismatching phase state length");
             phase.minDur = duration(in);
             phase.maxDur = duration(in);
             int m = in.compound();
@@ -408,6 +429,7 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             p.params.emplace_back(key, in.string());
         }
         in.end();
+        validatePhaseTimes(p.phases);
         p.runtime.lastSwitch.assign(n,s.now);
         p.runtime.lastEnd.assign(n,s.now);
         p.runtime.nextSwitch = s.now + p.phases[0].duration;
@@ -417,6 +439,7 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             it->second = std::move(p);
         } else {
             if (p.id == d.programID) p.runtime.nextSwitch = r.nextSwitch;
+            else s.warnSignalProgram(d, p.id, p.phases);
             activate(i,p);
         }
     } else throw unsupported(domain, var);

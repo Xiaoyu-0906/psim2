@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Accept zero-duration TraCI phases and reject zero-time cycles before replacing a program. Save displayed signal programs with `timedEvent type="SaveTLSProgram"`.
+- Check output path conflicts and duplicate loops during preflight. Warn on short headways and missing yellow or green signal phases in SUMO mode.
+
 - Share TraCI dispatch with an optional experimental in-process Python adapter. Propagate worker exceptions to the caller and preserve the embedding thread's scheduling policy.
 - Serialize lane-change stages if one vehicle spans two simultaneously scheduled edges or its footprint was truncated.
 - Run small steps serially below 256 running vehicles and 256 running people. Use the native option `--parallel-min-vehicles 0` to profile the original parallel regions.

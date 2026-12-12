@@ -79,3 +79,34 @@ The native executable keeps its original `--stop-output` CSV switch.
 * Output precision follows the default formats. Custom precision and
   arbitrary additional device output are unsupported. See
   [measurements](MEASUREMENTS.md) for E1, edge and lane statistics.
+
+## Static signal programs
+
+A TraCI program can include a phase lasting zero seconds. Static programs
+follow the first explicit successor, or the next phase in cyclic order.
+Installing a negative duration, an invalid successor or a cycle consisting
+only of zero-duration phases fails before replacing the active program.
+This includes cycles reachable only with `setPhase`. Network XML still
+uses SUMO's separate positive-duration check.
+
+In SUMO mode the simulator warns on a headway below the step length,
+green-to-red transitions without yellow on motorized approaches and used
+links never assigned a passing state. Use `--no-warnings` to suppress these
+diagnostics. This covers a subset of SUMO's program checks. In particular,
+it does not certify the absence of simultaneous conflicting greens.
+
+To capture the phases actually displayed, specify this in an additional file:
+
+```xml
+<additional>
+    <timedEvent type="SaveTLSProgram" source="B1" dest="history.xml.gz"/>
+</additional>
+```
+
+Omit `source` to include all controllers on a network of road signals.
+The file records one static program block per uninterrupted program ID.
+Adjacent equal states merge under the first phase name. The sample is
+taken once at the end of each step. A zero-time phase need never appear.
+The last block is written on close. Storage grows with state changes since
+the last program switch. Rail controllers and the other timed-event types
+are outside this output's scope.

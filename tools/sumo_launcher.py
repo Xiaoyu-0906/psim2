@@ -219,8 +219,17 @@ MEAN_ATTRIBUTES = set("sampledSeconds traveltime overlapTraveltime density overl
                       "laneChangedTo vaporized teleported flow distance".split())
 
 
+def save_program(element):
+    return element.tag == "timedEvent" and element.get("type") == "SaveTLSProgram"
+
+
 def measurement(tag, attributes, path, prefix):
     fields = dict(attributes)
+    if tag == "timedEvent":
+        if not fields.get("dest") or fields.get("type") != "SaveTLSProgram" or set(fields) - {"type", "source", "dest"}:
+            raise ValueError("SaveTLSProgram expects dest and optional source")
+        return measurement_definition("SaveTLSProgram", {"id": fields.get("source", ""), "file": fields["dest"]},
+                                      path, prefix)
     if not fields.get("id") or not fields.get("file"):
         raise ValueError(f"{tag} needs id and file")
     loop = tag in LOOP_TAGS
@@ -251,6 +260,10 @@ def measurement(tag, attributes, path, prefix):
         fields["withInternal"] = scalar("BOOL", fields["withInternal"])
     if fields.get("excludeEmpty", "false") not in ("default", "defaults", "modified"):
         fields["excludeEmpty"] = scalar("BOOL", fields.get("excludeEmpty", "false"))
+    return measurement_definition(tag, fields, path, prefix)
+
+
+def measurement_definition(tag, fields, path, prefix):
     target = fields["file"]
     if target not in ("stdout", "stderr", "NUL", "nul", "/dev/null"):
         p = Path(path).parent / target
@@ -272,8 +285,8 @@ def check_additional_files(files, allow, quiet, prefix=""):
             for event, element in events:
                 if event == "end":
                     target = element.get("dest" if element.tag == "timedEvent" else "file")
-                    if element.tag in LOOP_TAGS or (element.tag in ("edgeData", "laneData") and
-                                                    target not in ("NUL", "nul", "/dev/null")):
+                    if element.tag in LOOP_TAGS or ((save_program(element) or element.tag in ("edgeData", "laneData"))
+                                                    and target not in ("NUL", "nul", "/dev/null")):
                         try:
                             definitions.append(measurement(element.tag, element.attrib, path, prefix))
                         except ValueError as err:
@@ -282,7 +295,7 @@ def check_additional_files(files, allow, quiet, prefix=""):
                             if not quiet:
                                 print(f"Warning: {path}: {err}", file=sys.stderr)
                     # SUMO discards output written to NUL.
-                    if element.tag in UNWRITTEN_OUTPUTS and target not in (None, "", "NUL", "nul", "/dev/null"):
+                    elif element.tag in UNWRITTEN_OUTPUTS and target not in (None, "", "NUL", "nul", "/dev/null"):
                         outputs[element.tag] += 1
                     elif element.tag in IGNORED_INPUTS:
                         inputs[element.tag] += 1
@@ -317,20 +330,24 @@ def cache_directory():
     return cache
 
 
-def measurement_args(definitions, occupied):
+def validate_measurements(definitions, occupied):
     # Devices may share an output only when their XML roots agree.
     roots = {}
     ids = set()
     for definition in definitions:
         fields = dict(item.split("=", 1) for item in definition.split("\t"))
         dest = fields["file"]
-        loop = fields["kind"] == "inductionLoop"
-        if dest in occupied or roots.setdefault(dest, loop) != loop:
+        root = {"inductionLoop": "detector", "SaveTLSProgram": "additional"}.get(fields["kind"], "meandata")
+        if dest in occupied or roots.setdefault(dest, root) != root:
             raise ValueError(f"Measurement conflicts with another XML output: {dest}")
-        if loop:
+        if root == "detector":
             if fields["id"] in ids:
                 raise ValueError(f"Duplicate induction loop {fields['id']}")
             ids.add(fields["id"])
+
+
+def measurement_args(definitions, occupied):
+    validate_measurements(definitions, occupied)
     data = "\n".join(definitions).encode()
     if len(data) < 65536:
         return [arg for definition in definitions for arg in ("--measurement", definition)]
@@ -401,6 +418,16 @@ def option_errors(v):
             yield "--default.emergencydecel requires a number, default or decel."
 
 
+def apply_output_prefix(v, prefix):
+    for name in XML_OUTPUTS:
+        if prefix and v.get(name) and not special_file(name, v[name]):
+            path = Path(v[name])
+            v[name] = os.path.normpath(str(path.parent) + os.sep + prefix + path.name)
+    outputs = [v[k] for k in XML_OUTPUTS if v.get(k)]
+    if len(set(outputs)) != len(outputs):
+        raise ValueError("Each SUMO XML output must have its own filename.")
+
+
 def prepare(argv, resources=None, *, embedded=False):
     table = registry()
     file_sources = {}
@@ -425,22 +452,18 @@ def prepare(argv, resources=None, *, embedded=False):
         save_configuration(v, table, file_sources)
         return None
     prefix = v.get("output-prefix", "").replace("TIME", datetime.now().strftime("%Y-%m-%d-%H-%M-%S"))
-    for name in XML_OUTPUTS:
-        if prefix and v.get(name) and not special_file(name, v[name]):
-            path = Path(v[name])
-            v[name] = os.path.normpath(str(path.parent) + os.sep + prefix + path.name)
-    outputs = [v[k] for k in XML_OUTPUTS if v.get(k)]
-    if len(set(outputs)) != len(outputs):
-        raise ValueError("Each SUMO XML output must have its own filename.")
+    apply_output_prefix(v, prefix)
     engine = ["--sumo-mode"]
+    if v.get("no-warnings") == "true":
+        engine.append("--no-warnings")
     allow = v.get("psim2.allow-unsupported") == "true"
     flags = ["--unsupported-devices", ("skip" if v.get("no-warnings") == "true" else "warn") if allow else "reject"]
     for name, value in sorted(v.items()):
         opt = table[name]
         target = "--" + (opt.target or name)
         if opt.mode == "quiet":
-            # GUI-only, console-quieting and sumo-internal threading options: sumo accepts them silently
-            # and they do not change its results, so psim2 already complies.
+            # In particular, NLBuilder and NLHandler only consult meso-lane-queue
+            # in mesoscopic mode. Microscopic lane data is always per lane.
             continue
         if opt.mode in ("ignore", "unsupported"):
             if opt.mode == "unsupported" and matches_template_default(opt, value):
@@ -471,15 +494,19 @@ def prepare(argv, resources=None, *, embedded=False):
         return prepare_scene(v, prefix, engine, flags, resources, embedded=embedded)
 
 
-def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
-    definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
-                                         v.get("no-warnings") == "true", prefix)
+def add_default_measurements(v, definitions):
     for kind in ("edgeData", "laneData"):
         name = kind.lower() + "-output"
         if v.get(name):
             definitions.append(measurement(kind, {"id": "DEFAULT_" + kind.upper(), "file": v[name],
                                                    "excludeEmpty": "true"}, ".", ""))
-    occupied = {v[name] for name in XML_OUTPUTS if v.get(name) and name not in ("edgedata-output", "lanedata-output")}
+    return {v[name] for name in XML_OUTPUTS if v.get(name) and name not in ("edgedata-output", "lanedata-output")}
+
+
+def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
+    definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
+                                         v.get("no-warnings") == "true", prefix)
+    occupied = add_default_measurements(v, definitions)
     engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:

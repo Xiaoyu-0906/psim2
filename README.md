@@ -103,7 +103,7 @@ finally:
 
 The 2026-12-11 deterministic comparison covered seven networks for 60 steps (51,796 recorded values) and nine 60-step signal-control episodes (8,814 observation components and rewards). The reference-order, one-thread and four-thread runs each matched SUMO, with absolute tolerance 1e-9 for doubles. The 1-thread and 4-thread recordings were byte-identical.
 
-The unchanged upstream TraCI scripts have additional stdout, stderr and output-file expectations. On the 24 single-client cases selected by `tools/traci_official.py`, SUMO 1.28.0 matched 24/24 and psim2 matched 8/24. The other 16 need outputs psim2 does not write (saved state, vehicle routes, lane data, statistics, netstate), SUMO's exact diagnostic or verbose log text, or agreement of stochastic trajectories. The runner exits with status 1 for any mismatch or an empty selection. Run it against the `tests/` directory of the SUMO 1.28.0 source distribution.
+The [signal program guide](docs/SUMO_OUTPUTS.md#static-signal-programs) explains TraCI zero-duration phases and how to save the states actually displayed. The unchanged upstream TraCI scripts have additional stdout, stderr and output-file expectations. The selected 24 cases include save/load, mesoscopic traffic, network state dumps and verbose logs outside the supported subset. The runner exits with status 1 for any mismatch or an empty selection. Run it against the `tests/` directory of the SUMO 1.28.0 source distribution.
 
 ## Usage
 

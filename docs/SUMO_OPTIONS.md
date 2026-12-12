@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. `--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
 
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
@@ -454,7 +454,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--meso-taujj` |  | TIME | Unsupported |
 | `--meso-jam-threshold` |  | FLOAT | Unsupported |
 | `--meso-multi-queue` |  | BOOL | Unsupported |
-| `--meso-lane-queue` |  | BOOL | Unsupported |
+| `--meso-lane-queue` |  | BOOL | Accepted, no effect |
 | `--meso-ignore-lanes-by-vclass` | meso.ignore-lanes.by-vclass | STR[] | Unsupported |
 | `--meso-junction-control` |  | BOOL | Unsupported |
 | `--meso-junction-control.limited` |  | BOOL | Unsupported |

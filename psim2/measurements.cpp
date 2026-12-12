@@ -1,5 +1,5 @@
 // Adapted from Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net, NLDetectorBuilder and MSCFModel
-// (DLR and contributors, EPL-2.0). See NOTICE.
+// and Command_SaveTLSProgram, NLDiscreteEventBuilder (DLR and contributors, EPL-2.0). See NOTICE.
 #include "model.hpp"
 #include <sstream>
 
@@ -91,6 +91,25 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
 void Measurements::open(const Sim& s) {
     for (const auto& definition : s.opt.measurements) {
         auto f = fields(definition);
+        if (f.at("kind") == "SaveTLSProgram") {
+            const auto& source = f.at("id");
+            std::map<std::string,int> selected;
+            for (const auto& entry : s.net.tlsIdx)
+                if (source.empty() || entry.first == source) selected.insert(entry);
+            if (selected.empty() && !source.empty())
+                throw std::runtime_error("The traffic light logic to save (" + source + ") is not known.");
+            for (const auto& entry : selected) {
+                const auto& signal = s.net.tls.at(entry.second);
+                if (signal.phases.empty() || signal.type == "rail_crossing" || signal.type == "rail_signal")
+                    throw std::runtime_error("SaveTLSProgram needs a road signal program for " + entry.first);
+                auto& file = files[f.at("file")];
+                if (!file.file) file.open(f.at("file"), "additional", "additional_file.xsd");
+                auto& record = signals.emplace_back();
+                record.signal = entry.second;
+                record.out = file.file;
+            }
+            continue;
+        }
         auto types = words(f["vTypes"]);
         // MSDetectorFileOutput::vehicleApplies also matches distribution membership.
         for (const auto& dist : s.typeDists) {
@@ -320,7 +339,30 @@ void MeanOutput::write(const Sim& s, Time until) {
     std::fputs("    </interval>\n", out);
     start = until;
 }
+void SignalRecord::update(const Sim& s, bool closing) {
+    const auto& d = s.net.tls[signal];
+    if (!runs.empty() && (closing || program != d.programID)) {
+        std::fprintf(out, "    <tlLogic id=\"%s\" type=\"static\" programID=\"%s\">\n",
+                     xmlEscape(d.id).c_str(), xmlEscape(program).c_str());
+        for (const auto& phase : runs) {
+            std::fprintf(out, "        <phase duration=\"%s\"%s state=\"%s\"",
+                         formatSumoTime(STEPS2TIME(phase.duration)).c_str(),
+                         phase.duration < TIME2STEPS(10) ? " " : "", xmlEscape(phase.state).c_str());
+            if (!phase.name.empty()) std::fprintf(out, " name=\"%s\"", xmlEscape(phase.name).c_str());
+            std::fputs("/>\n", out);
+        }
+        std::fputs("    </tlLogic>\n", out);
+        runs.clear();
+    }
+    if (closing) return;
+    if (runs.empty()) program = d.programID;
+    const Phase& p = d.phases.at(s.tlsRT[signal].step);
+    if (runs.empty() || runs.back().state != p.state) runs.push_back({p.state, p.name, 0});
+    runs.back().duration += DELTA_T;
+}
+
 void Measurements::flush(const Sim& s, Time until, bool closing) {
+    for (auto& record : signals) record.update(s, closing);
     for (auto& loop : loops) loop.flush(s, until, closing);
     for (auto& o : means) {
         if (until <= o.start || o.start > o.end - DELTA_T) continue;

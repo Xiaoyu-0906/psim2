@@ -103,6 +103,10 @@ class Report:
     def __init__(self):
         self.issues = Counter()
         self.edges = set()
+        self.signals = {}
+        self.program_sources = []
+        self.measurements = []
+        self.prefix = ""
 
     def add(self, kind, name, source, detail="", *, warning=False):
         self.issues[("warning" if warning else "error", kind, name, str(source), detail)] += 1
@@ -162,8 +166,10 @@ class Report:
                             self.add("junction type", el.get("type", "<absent>"), path)
                         if tag != "tlLogic":
                             continue
-                    if tag == "tlLogic" and el.get("type", "static") not in SIGNALS:
-                        self.add("signal type", el.get("type"), path)
+                    if tag == "tlLogic":
+                        self.signals[el.get("id")] = el.get("type", "static")
+                        if el.get("type", "static") not in SIGNALS:
+                            self.add("signal type", el.get("type"), path)
                     if role == "net-file":
                         continue
                     if tag == "include" and role == "additional-files" and len(stack) == 2:
@@ -197,11 +203,14 @@ class Report:
                         if len(stack) == 2 and tag not in DEMAND:
                             self.add("demand element", tag, path)
                     elif role == "additional-files":
-                        if tag in launcher.LOOP_TAGS or tag in ("edgeData", "laneData"):
-                            if tag not in launcher.LOOP_TAGS and el.get("file") in ("NUL", "nul", "/dev/null"):
+                        if tag in launcher.LOOP_TAGS or tag in ("edgeData", "laneData") or launcher.save_program(el):
+                            target = el.get("dest" if tag == "timedEvent" else "file")
+                            if tag not in launcher.LOOP_TAGS and target in ("NUL", "nul", "/dev/null"):
                                 continue
                             try:
-                                launcher.measurement(tag, el.attrib, path, "")
+                                self.measurements.append(launcher.measurement(tag, el.attrib, path, self.prefix))
+                                if launcher.save_program(el):
+                                    self.program_sources.append((el.get("source", ""), path))
                             except ValueError as exc:
                                 self.add("measurement", tag, path, str(exc))
                         elif tag in launcher.UNWRITTEN_OUTPUTS:
@@ -232,7 +241,18 @@ class Report:
                 self.add("car-following model", value, origin)
         for problem in launcher.option_errors(v):
             self.add("value", "configuration", origin, problem)
+        self.prefix = v.get("output-prefix", "")
         for role in ("net-file", "additional-files", "route-files", "weight-files"):
             for name, base in sources.get(role, []):
                 if name:
                     self.scan(base / name, role, launcher)
+        for source, path in self.program_sources:
+            for key in ([source] if source else self.signals):
+                if key not in self.signals or self.signals[key].startswith("rail_"):
+                    self.add("missing or unsupported road signal", key, path)
+        try:
+            launcher.apply_output_prefix(v, self.prefix)
+            occupied = launcher.add_default_measurements(v, self.measurements)
+            launcher.validate_measurements(self.measurements, occupied)
+        except ValueError as exc:
+            self.add("measurement", "outputs", origin, str(exc))

@@ -603,6 +603,17 @@ void Sim::load(const std::string& file) {
     }
     now = TIME2STEPS(opt.begin);
     initTLS();
+    if (opt.sumoMode && !opt.noWarnings) {
+        // MSVehicleType checks the requested headway once per declared type.
+        // Per-vehicle type copies share its ID and must not repeat the warning.
+        for (size_t i = 0; i < types.size(); ++i) {
+            const VType& t = types[i];
+            if (TS > t.tau && typeIdx.at(t.id) == static_cast<int>(i)) {
+                std::fprintf(stderr, "Warning: Value of tau=%.*f in vehicle type '%s' lower than simulation step size may cause collisions.\n",
+                             DELTA_T % 10 ? 3 : 2, t.tau, t.id.c_str());
+            }
+        }
+    }
     initRail();
     initOvertakeLocations();
     initParkingAreas();
@@ -1428,7 +1439,7 @@ void Sim::stepOnce() {
         flushLaneChanges();
     }
     const Time next = now + DELTA_T;
-    if (sensors.active()) sensors.flush(*this, next);
+    if (sensors.hasOutputs()) sensors.flush(*this, next);
     if (edFile != nullptr && next % TIME2STEPS(opt.edgedataPeriod) == 0) {
         writeEdgeData(STEPS2TIME(next) - opt.edgedataPeriod, STEPS2TIME(next));
         edLastEnd = next;
@@ -1774,7 +1785,7 @@ void Sim::run() {
 }
 
 void Sim::finishRun() {
-    if (sensors.active()) sensors.flush(*this, now, true);
+    if (sensors.hasOutputs()) sensors.flush(*this, now, true);
     if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
     if (xmlPersonSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0)
         writeXmlPersonSummary();

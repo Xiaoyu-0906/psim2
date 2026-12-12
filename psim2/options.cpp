@@ -35,6 +35,7 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
             return std::string(argv[++i]);
         };
         if (a == "--sumo-mode") o.sumoMode = true;
+        else if (a == "--no-warnings") o.noWarnings = true;
         else if (a == "--parallel-min-vehicles") {
             o.parallelMinVehicles = std::stoi(next());
             if (o.parallelMinVehicles < 0) throw std::runtime_error("negative --parallel-min-vehicles");

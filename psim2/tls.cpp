@@ -10,6 +10,7 @@
 // writes its own buffer) and applied afterwards in a fixed order.
 #include <cstdio>
 #include <set>
+#include <string_view>
 
 #include "model.hpp"
 
@@ -59,7 +60,48 @@ static bool weakConflict(const Network& net, const TLSDef& d, int tlIndex, const
     return true;
 }
 
+// Diagnostics adapted from SUMO 1.28 MSTrafficLightLogic::init (EPL-2.0).
+// Check a program when installed, including inactive programs, never per tick.
+void Sim::warnSignalProgram(const TLSDef& d, const std::string& program,
+                            const std::vector<Phase>& phases) const {
+    if (!opt.sumoMode || opt.noWarnings || phases.empty()) return;
+    for (int i = 0; i < static_cast<int>(phases.size()); ++i) {
+        const Phase& p = phases[i];
+        auto transition = [&](int next) {
+            const std::string& after = phases.at(next).state;
+            for (size_t j = 0; j < d.lanes.size() && j < after.size() && j < p.state.size(); ++j) {
+                if (after[j] != 'r' || (p.state[j] != 'G' && p.state[j] != 'g')) continue;
+                for (int lane : d.lanes[j]) {
+                    if (net.lanes[lane].permissions == VC_PEDESTRIAN) continue;
+                    std::string from = p.next.empty() ? "" : " from phase " + std::to_string(i);
+                    std::fprintf(stderr, "Warning: Missing yellow phase in tlLogic '%s', program '%s' for tl-index %zu when switching%s to phase %d.\n",
+                                 d.id.c_str(), program.c_str(), j, from.c_str(), next);
+                    return;
+                }
+            }
+        };
+        if (p.next.empty()) transition((i + 1) % phases.size());
+        else for (int next : p.next) transition(next);
+    }
+    for (size_t j = 0; j < d.links.size(); ++j) {
+        if (d.links[j].empty()) continue;
+        if (std::none_of(phases.begin(), phases.end(), [j](const Phase& p) {
+                return j < p.state.size() && std::string_view("GgsOo").find(p.state[j]) != std::string_view::npos;
+            })) {
+            std::fprintf(stderr, "Warning: Missing green phase in tlLogic '%s', program '%s' for tl-index %zu.\n",
+                         d.id.c_str(), program.c_str(), j);
+            break;
+        }
+    }
+}
+
 void Sim::initTLS() {
+    // psim2net keeps the last definition active. NLJunctionControlBuilder
+    // checks the programs in definition order, regardless of which is active.
+    for (const TLSDef& d : net.tls) {
+        for (const auto& p : d.alternatives) warnSignalProgram(d, p.programID, p.phases);
+        warnSignalProgram(d, d.programID, d.phases);
+    }
     {
         // MSTLLogicControl::switchOffAll (--tls.all-off: all logics but rail signals) and the program "off":
         // MSOffTrafficLightLogic, whose single phase has the 'off' states of the links (blinking for minor links,

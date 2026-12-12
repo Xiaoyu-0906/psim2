@@ -78,3 +78,9 @@ experimental/inprocess/libsumo.py adapts connection setup from Eclipse
 SUMO 1.28.0 tools/traci/connection.py (Copyright 2008-2026 German Aerospace
 Center (DLR) and others, EPL-2.0). The Python traci package is supplied
 separately. The adapter does not redistribute libsumo or sumo-rl.
+
+The signal history and diagnostics in psim2/measurements.cpp, tls.cpp and
+sim.cpp follow Command_SaveTLSProgram, NLDiscreteEventBuilder,
+MSTrafficLightLogic::init and MSVehicleType in Eclipse SUMO 1.28.0
+(DLR and contributors, EPL-2.0). Traffic light program updates use the
+TraCI protocol and the static successor rule of MSSimpleTrafficLightLogic.

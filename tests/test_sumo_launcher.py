@@ -38,6 +38,39 @@ class Launcher(unittest.TestCase):
         return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, text=True, timeout=15)
 
+    def test_microscopic_lane_queue(self):
+        route = self.input / "car.xml"
+        route.write_text('<routes><vehicle id="v" depart="0"><route edges="ab"/></vehicle></routes>')
+        args = ["-n", self.net, "-r", route, "-e5", "--meso-lane-queue"]
+        result = self.launch(*args, "--lanedata-output", "lanes.xml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("ignores", result.stderr)
+        self.assertEqual(ET.parse(self.cwd / "lanes.xml").find(".//lane").get("id"), "ab_0")
+        for extra in ([], ["--psim2.check-json"]):
+            result = self.launch(*args, "--mesosim", *extra)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("mesosim", result.stderr + result.stdout)
+
+    def test_preflight_checks_shared_outputs_without_writing(self):
+        add = self.input / "detectors.xml"
+        loop = '<inductionLoop id="q" lane="ab_0" pos="5" file="out.xml"/>'
+        mean = '<edgeData id="m" file="out.xml"/>'
+        save = '<timedEvent type="SaveTLSProgram" source="absent" dest="out.xml"/>'
+        for tags, flags, message in (
+                (loop * 2, [], "Duplicate induction loop"),
+                (loop + mean, [], "conflicts"),
+                (mean, ["--summary-output", self.input / "out.xml"], "conflicts"),
+                (save, [], "signal")):
+            add.write_text("<additional>" + tags + "</additional>")
+            args = ["-n", self.net, "-a", add, "-e1", *flags]
+            before = set(self.cache.glob("*"))
+            result = self.launch(*args, "--psim2.check-json")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stdout)
+            self.assertFalse((self.input / "out.xml").exists())
+            self.assertEqual(before, set(self.cache.glob("*")))
+            self.assertNotEqual(self.launch(*args).returncode, 0)
+
     def test_calibration_targets_are_not_traffic(self):
         extra = self.input / "control.xml"
         extra.write_text('<additional><calibrator id="count" edge="ab" pos="12">'

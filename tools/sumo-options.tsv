@@ -451,7 +451,7 @@ meso-taujf	TIME		unsupported	1.73	mesoscopic
 meso-taujj	TIME		unsupported	1.4	mesoscopic
 meso-jam-threshold	FLOAT		unsupported	-1	mesoscopic
 meso-multi-queue	BOOL		unsupported	true	mesoscopic
-meso-lane-queue	BOOL		unsupported	false	mesoscopic
+meso-lane-queue	BOOL		quiet	false	mesoscopic
 meso-ignore-lanes-by-vclass	STR[]	meso.ignore-lanes.by-vclass	unsupported	pedestrian,bicycle	mesoscopic
 meso-junction-control	BOOL		unsupported	false	mesoscopic
 meso-junction-control.limited	BOOL		unsupported	false	mesoscopic

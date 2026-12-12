@@ -58,14 +58,25 @@ struct InductionLoop {
     void flush(const Sim&, Time until, bool closing);
     Reading read(const Sim&) const;
 };
+// One block per uninterrupted program ID, aggregated by the observed light states.
+struct SignalRecord {
+    struct Run { std::string state, name; Time duration; };
+    FILE* out = nullptr;
+    int signal = -1;
+    std::string program;
+    std::vector<Run> runs;
+    void update(const Sim&, bool closing);
+};
 struct Measurements {
     std::map<std::string, XmlOutput> files;
+    std::vector<SignalRecord> signals;
     std::vector<MeanOutput> means;
     std::vector<std::vector<SensorMove>> moves;
     std::vector<InductionLoop> loops;
     std::unordered_map<std::string,int> loopIdx;
     std::vector<std::vector<int>> loopsByLane;
     bool active() const { return !means.empty() || !loops.empty(); }
+    bool hasOutputs() const { return active() || !signals.empty(); }
     void open(const Sim&);
     void crossing(const Sim&, int veh, int lane, Crossing);
     void collect(const Sim&);
