@@ -16,6 +16,16 @@
 namespace ps {
 
 constexpr double DIST_TO_STOPLINE_EXPECT_PRIORITY = 1.0;
+// MSVehicle::ignoreRed. An explicit zero still permits crossing when braking is impossible.
+static bool ignoreSignal(const VType& type, const Link& link, Time now, bool canBrake) {
+    if (type.jmDriveAfterRedTime >= 0) {
+        if (link.haveYellow()) return true;
+        return link.haveRed() && (!canBrake || type.jmDriveAfterRedTime > STEPS2TIME(now - link.lastStateChange));
+    }
+    return type.jmDriveAfterYellowTime > 0 && link.haveYellow()
+        && (!canBrake || type.jmDriveAfterYellowTime > STEPS2TIME(now - link.lastStateChange));
+}
+
 constexpr int CRLL_LOOK_AHEAD = 5;
 constexpr double JUNCTION_BLOCKAGE_TIME = 5;  // s
 constexpr double TLS_YELLOW_MIN_DECEL = 3.0;   // tls.yellow.min-decel
@@ -607,7 +617,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         bool setRequest = (vv > NUMERICAL_EPS_SPEED() && !abortRequestAfterMinor) || leavingCurrentIntersection;
         const double stopSpeed = cfStopSpeed(v, k.speed, stopDist, stopDecel, cf::CalcReason::CURRENT_WAIT);
         double vLinkWait = std::min(vv, stopSpeed);
-        if (yellowOrRed && canBrakeBeforeStopLine && seen >= mustSeeBeforeReversal) {
+        if (yellowOrRed && canBrakeBeforeStopLine && !ignoreSignal(t, L, now, true) && seen >= mustSeeBeforeReversal) {
             if (isInternal(lane)) {
                 checkLinkLeader(v, link, lane, seen, lastLink, vv, vLinkPass, vLinkWait, setRequest);
             }
@@ -624,6 +634,14 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
             d.accelV = -1;
             lfLinks.push_back(d);
             break;
+        }
+        // MSVehicle::planMoveInternal applies the speed cap only after two seconds of red.
+        if (t.jmDriveRedSpeed >= 0 && ignoreSignal(t, L, now, canBrakeBeforeStopLine)) {
+            const Link& entry = net.links[net.correspondingEntryLink(link)];
+            if (entry.haveRed() && STEPS2TIME(now - entry.lastStateChange) > 2) {
+                const double limit = std::min(vv, t.jmDriveRedSpeed);
+                vv = std::min(vv, std::max(limit, cfFreeSpeed(v, k.speed, seen, limit)));
+            }
         }
         checkLinkLeader(v, link, lane, seen, lastLink, vv, vLinkPass, vLinkWait, setRequest);
         lastLink = lastLinkIdx >= 0 ? &lfLinks[lastLinkIdx] : nullptr;
@@ -888,7 +906,7 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             const bool yellow = L.haveYellow();
             const bool canBrake = dpi.distance > cfBrakeGap(v, k.speed, t.decel, 0.) || (!BALLISTIC && k.speed < ACCEL2SPEED(t.decel));
             const bool beyondStopLine = dpi.distance < 0;  // lane stop offset is 0
-            const bool ignoreRedLink = beyondStopLine;
+            const bool ignoreRedLink = beyondStopLine || ignoreSignal(t, L, now, canBrake);
             if (yellow && canBrake && !ignoreRedLink) {
                 vSafe = dpi.vLinkWait;
                 x.haveToWaitOnNextLink = true;
@@ -1188,7 +1206,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                         break;
                     }
                     approachedLane = L.viaOrLane();
-                    if (L.haveRed() && dpi.distance >= 0 && !reverseTrain) {
+                    if (L.haveRed() && !ignoreSignal(t, L, now, false) && dpi.distance >= 0 && !reverseTrain) {
                         emergency = true;  // "because of a red traffic light"
                         break;
                     }

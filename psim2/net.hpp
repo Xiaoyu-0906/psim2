@@ -132,6 +132,7 @@ struct Lane {
     double length = 0;
     double width = 3.2;
     double rightSideOnEdge = 0;  // MSLane::myRightSideOnEdge (the widths of the lanes to the right)
+    int speedLimits = -1;  // class limits for this lane, if any
     int rightmostSublane = 0;    // MSLane::myRightmostSublane (index into Edge::sublaneSides)
     SVCPermissions permissions = VC_ALL;
     SVCPermissions origPermissions = VC_ALL;  // MSLane::myOriginalPermissions (without transient changes: rerouters)
@@ -140,6 +141,7 @@ struct Lane {
     bool internal = false;      // MSLane::isInternal (function internal only)
     bool crossing = false;      // MSLane::isCrossing
     bool walkingArea = false;   // MSLane::isWalkingArea
+    bool speedModified = false;
     bool accel = false;  // acceleration lane (MSLane::isAccelLane)
     bool dead = false;  // removed by a runtime edit
     Shape shape;
@@ -273,6 +275,7 @@ struct TLSDef : SignalProgram {
 class Network {
 public:
     std::vector<Lane> lanes;
+    std::vector<std::vector<std::pair<SVCPermissions, double>>> speedLimits;
     std::vector<Edge> edges;
     std::vector<Link> links;
     std::vector<Junction> junctions;

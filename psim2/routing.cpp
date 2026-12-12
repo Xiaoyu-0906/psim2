@@ -981,7 +981,8 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
     const std::vector<int>& via = x.exr().via;
     if (via.empty()) {
         // getStopEdges: one entry per stop edge occurrence (a loop when a stop lies behind the previous one)
-        // (stops on junction-internal lanes are not supported)
+        // MSBaseVehicle::getStopEdges uses both sides of a stop inside a junction.
+        int internalSuccessor = -1;
         int prev = -1;
         double firstPos = INVALID_DOUBLE;
         for (int i = 0; i < (int)x.stops.size(); ++i) {
@@ -992,12 +993,17 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
                 }
                 continue;
             }
-            const double stopPos = stopEndPos(v, s);
-            if (prev < 0 || x.stops[prev].routeIdx != s.routeIdx
-                    || (x.stops[prev].lane == s.lane && stopEndPos(v, x.stops[prev]) > stopPos)) {
+            double stopPos = stopEndPos(v, s);
+            if ((prev < 0 || x.stops[prev].routeIdx != s.routeIdx
+                    || (x.stops[prev].lane == s.lane && stopEndPos(v, x.stops[prev]) > stopPos))
+                    && route[s.routeIdx] != internalSuccessor) {
+                const bool internal = net.lanes[s.lane].internal;
+                if (internal) stopPos = net.edges[route[s.routeIdx]].length;
                 StopEdgeInfo se{route[s.routeIdx], stopPos, s.priority, stopArrivalFallback(s)};
                 se.stop = i;
                 stops.push_back(se);
+                internalSuccessor = internal ? net.lanes[net.normalSuccessorLane(s.lane)].edge : -1;
+                if (internal) stops.push_back({internalSuccessor, 0., s.priority, stopArrivalFallback(s)});
             } else if (x.stops[prev].routeIdx == s.routeIdx) {
                 stops.back().priority = addStopPriority(stops.back().priority, s.priority);
             }

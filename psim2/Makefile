@@ -21,8 +21,13 @@ build/%.o: %.cpp $(HDR)
 psim2: $(OBJ)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ $(OBJ) -lz
 
-psim2-tsan: $(SRC) $(HDR)
-	$(CXX) -O1 -g -std=c++17 -fsanitize=thread -pthread -o $@ $(SRC) -lz
+TSANFLAGS := -O1 -g -std=c++17 -fsanitize=thread -pthread
+build/tsan/%.o: %.cpp $(HDR)
+	@mkdir -p build/tsan
+	$(CXX) $(TSANFLAGS) -c -o $@ $<
+
+psim2-tsan: $(SRC:%.cpp=build/tsan/%.o)
+	$(CXX) $(TSANFLAGS) -o $@ $^ -lz
 
 psim2-debug: $(SRC) $(HDR)
 	$(CXX) -O0 -g -std=c++17 -fsanitize=address,undefined -pthread -o $@ $(SRC) -lz

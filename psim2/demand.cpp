@@ -140,9 +140,14 @@ void parseVehicleDefinitions(Veh& x, const std::string& dl, const std::string& d
 }
 
 void Sim::addVehicle(Veh x, int type, const std::string& speedFactor) {
+    // MSAbstractLaneChangeModel::build rejects an explicit LC2013 with sublanes.
+    if (opt.lateralResolution > 0 && types[type].lcModel == 1) {
+        throw std::runtime_error("Lane change model 'LC2013' is not compatible with sublane simulation");
+    }
     x.vclass = types[type].vclass;
     const int v = (int)veh.size();
     if (speedFactor != "-") {
+        x.speedFactorGiven = true;
         x.speedFactor = sceneNumber(speedFactor);
     } else if (opt.deterministicSpeedFactor) {
         x.speedFactor = types[type].speedFactorMean;
@@ -267,7 +272,10 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
                 throw std::runtime_error("vehicle " + x.id + " is not allowed to stop on any lane of edge " + f[0].substr(1));
             }
         } else {
-            s.lane = sceneId(net.laneIdx, f[0], "lane");
+            if (!net.laneIdx.count(f[0])) {
+                throw std::runtime_error("The lane '" + f[0] + "' for a stop is not known in vehicle '" + x.id + "'.");
+            }
+            s.lane = net.laneIdx.at(f[0]);
         }
         const double len = net.lanes[s.lane].length;
         s.endPos = f[2] == "-" ? len : sceneNumber(f[2]);
@@ -297,6 +305,7 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
     if (tok.size() > 7) {
         s.speed = sceneNumber(tok[7]);  // a waypoint
     }
+    bool fit = false;
     for (size_t i = 8; i < tok.size(); ++i) {
         // optional key=value attributes
         const size_t eq = tok[i].find('=');
@@ -310,6 +319,12 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
             s.arrival = TIME2STEPS(sceneNumber(value));
         } else if (key == "priority") {
             s.priority = sceneNumber(value);
+        } else if (key == "endPos") {
+            // MSRouteHandler::addStop keeps a user-supplied location within a stopping place.
+            s.endGiven = true;
+            s.endPos = sceneNumber(value);
+        } else if (key == "fit") {
+            fit = value == "1";
         } else if (key == "skip") {
             s.skipLooped = sceneInteger(value);
         } else if (key == "started") {
@@ -361,17 +376,47 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
         s.tripId = tok[6];
         railTripIdLookup[s.tripId] = x.id;  // MSRailSignalConstraint::storeTripId
     }
-    s.routeIdx = stopRouteIndex(x, type, routes[x.route], s, x.stops.empty() ? nullptr : &x.stops.back());
+    s.routeIdx = stopRouteIndex(x, type, routes[x.route], s, fit || x.stops.empty() ? nullptr : &x.stops.back());
     if (s.routeIdx < 0) {
-        throw std::runtime_error("stop of vehicle " + x.id + " is not on its route");
+        throw std::runtime_error("stop for vehicle '" + x.id + "' on lane '" + net.lanes[s.lane].id +
+                                 "' is not downstream the current route.");
     }
-    x.stops.push_back(s);
+    // MSBaseVehicle::addStop, STOP_INDEX_FIT: insert before the first stop
+    // at or beyond this position, after normal stops for an internal lane.
+    auto pos = x.stops.end();
+    if (fit) {
+        pos = std::find_if(x.stops.begin(), x.stops.end(), [&](const Stop& other) {
+            return other.routeIdx > s.routeIdx || (other.routeIdx == s.routeIdx &&
+                   !net.lanes[s.lane].internal && other.endPos >= s.endPos);
+        });
+    }
+    x.stops.insert(pos, s);
 }
 
 // MSBaseVehicle::addStop (vehicle not departed): route index of the stop edge, the next occurrence when
 // the stop lies behind the previous stop or behind the departure position on the same edge
 int Sim::stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const Stop& s, const Stop* prevStop) const {
-    const int stopEdge = net.lanes[s.lane].edge;
+    // MSBaseVehicle::addStop: an internal lane belongs to the route occurrence
+    // of its normal predecessor, with the matching normal successor. During
+    // parsing the links exist but Network::finish has not set canonicalSucc yet.
+    const int laneEdge = net.lanes[s.lane].edge;
+    int stopEdge = laneEdge, after = -1;
+    if (net.lanes[s.lane].internal) {
+        auto normal = [&](bool forward) {
+            int l = s.lane;
+            for (size_t n = 0; n < net.lanes.size(); ++n) {
+                const Lane& a = net.lanes[l];
+                if (!a.internal) return a.edge;
+                if (forward ? a.links.empty() : a.incoming.empty()) break;
+                l = forward ? net.links[a.links.front()].viaOrLane() : a.incoming.front().lane;
+                if (l < 0) break;
+            }
+            return -1;
+        };
+        stopEdge = normal(false);
+        after = normal(true);
+        if (stopEdge < 0 || after < 0) return -1;
+    }
     auto findFrom = [&](int from) {
         for (int i = std::max(0, from); i < (int)r.size(); ++i) {
             if (r[i] == stopEdge) {
@@ -391,7 +436,7 @@ int Sim::stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const
             prevEdge = net.lanes[prevStop->lane].edge;
             prevPos = prevStop->endPos;
             idx = findFrom(prevIdx);
-            if (prevIdx == idx && prevEdge == stopEdge && prevPos > s.endPos) {
+            if (prevIdx == idx && prevEdge == laneEdge && prevPos > s.endPos) {
                 idx = findFrom(prevIdx + 1);
             }
         }
@@ -406,19 +451,22 @@ int Sim::stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const
         if (idx < 0) {
             break;
         }
-        const bool tooClose = prevIdx == idx && prevEdge == stopEdge && prevPos > s.endPos + POSITION_EPS;
-        if (prevIdx > idx || tooClose) {
+        const bool tooClose = prevIdx == idx && prevEdge == laneEdge && prevPos > s.endPos + POSITION_EPS;
+        if (prevIdx > idx || tooClose || (after >= 0 && (idx + 1 >= (int)r.size() || r[idx + 1] != after))) {
             searchStart = idx + 1;
             continue;
         }
         if (idx == 0) {
+            // Stops are parsed before Network::finish copies the lane length onto the edge.
+            if (net.edges[r[0]].lanes.empty()) return -1;
+            const double length = net.lanes[net.edges[r[0]].lanes.front()].length;
             double pos = -1;
             if (x.departPosMode == DP_GIVEN) {
-                pos = x.departPos < 0 ? x.departPos + net.edges[r[0]].length : x.departPos;
+                pos = x.departPos < 0 ? x.departPos + length : x.departPos;
             } else if (x.departPosMode == DP_BASE) {
-                pos = std::min(s.endPos, std::min(types[type].length + POSITION_EPS, net.edges[r[0]].length));
+                pos = std::min(s.endPos, std::min(types[type].length + POSITION_EPS, length));
             }
-            if (pos > s.endPos) {
+            if (pos > s.endPos + (after >= 0 ? length : 0)) {
                 searchStart = idx + 1;
                 continue;
             }

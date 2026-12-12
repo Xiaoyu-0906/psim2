@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix two crashes when loading internal junctions with `--no-internal-links`. Reject malformed internal connections early.
+- Honor vehicle red/yellow crossing exceptions, the speed limit while crossing on red, class-specific edge speed restrictions and departure speed validation. Check conflicting lane-change settings, signal phases and duplicate additional definitions.
+- Retain absolute departure times and start flow numbering at zero after `--begin`. Honor signal offsets relative to the start. Keep millisecond precision in FCD timestamps and formatted times when centiseconds cannot represent the step.
+- Allow stops inside junctions on explicit routes and trips. Order stops with `index="fit"` and preserve a given end position at named stops.
+- In SUMO mode schedule neighbouring lane changers in active-lane order. Preserve the native CSV scheduling default. Compare all three execution modes against SUMO in `tools/xmlcheck.py` and add a seeded trip differential test with vehicle reduction in `tools/randomdiff.py`.
+
 - Read right-on-red traffic light junctions and preserve repeated declared lane indices on legacy internal edges. The lane vector retains its connection order and TraCI reports the declared index.
 - Use the vehicle's route-edge speed limit for summary XML meanSpeedRelative while crossing internal lanes, following SUMO's MSVehicleControl.
 - Accept explicit nonempty SUMO 1.28.0 template defaults for unsupported options, including signed zero for numeric defaults. Save configurations with rebased file paths and apply output prefixes to tripinfo, FCD and summary files.

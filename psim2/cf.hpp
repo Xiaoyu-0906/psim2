@@ -89,7 +89,7 @@ struct VType {
     double boardingFactor = 1;
     // junction model / pedestrians (jmDriveAfterRedTime, jmDriveAfterYellowTime, impatience,
     // pedestrian.timegap-crossing; -1 = not set)
-    double impatience = 0, jmDriveAfterRedTime = -1, jmDriveAfterYellowTime = -1, timegapCrossing = -1;
+    double impatience = 0, jmDriveAfterRedTime = -1, jmDriveAfterYellowTime = -1, jmDriveRedSpeed = -1, timegapCrossing = -1;
     // junction model parameters (-1 = not set, the default depends on the use)
     double jmIgnoreFoeProb = 0, jmIgnoreFoeSpeed = 0, jmIgnoreJunctionFoeProb = 0, jmCrossingGap = 10;
     double jmStoplineGap = -1, jmStoplineGapMinor = -1, jmStoplineCrossingGap = 1.0, jmTimegapMinor = 1.0;

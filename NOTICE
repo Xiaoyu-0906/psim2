@@ -7,8 +7,18 @@ Eclipse SUMO is copyright (C) 2001-2026 German Aerospace Center (DLR) and others
 The C++ modules identify their upstream models, including MSVehicle, MSLane,
 the car-following and lane-change models, pedestrian striping, rail signals,
 routing and traffic-light logic. The parallel scheduling and simulation state
-layout are specific to psim2. Upstream source and notices:
+layout are specific to psim2. Validation and demand rules in psim2net.py,
+psim2scen.py, main.cpp, demand.cpp, sim.cpp and insert.cpp follow NLHandler,
+NLTriggerBuilder, NLJunctionControlBuilder, MSTrafficLightLogic, MSRouteHandler,
+MSVehicleType, MSDevice_Routing, MSEdge and MSBaseVehicle. The class-specific
+speed cap in model.hpp follows MSLane::getVehicleMaxSpeed. Stop handling in
+stops.cpp and routing.cpp follows MSStop and MSBaseVehicle::getStopEdges.
+Lane ordering in lc.cpp follows MSEdgeControl::changeLanes.
+Upstream source and notices:
 https://github.com/eclipse-sumo/sumo/tree/v1_28_0
+
+The signal exceptions in psim2/move.cpp follow MSVehicle::ignoreRed and
+MSVehicle::planMoveInternal in Eclipse SUMO 1.28.0 under EPL-2.0.
 
 The traction and resistance curves and train parameters in psim2/railtypes.hpp
 derive from MSCFModel_Rail.h, copyright (C) 2012-2026 German Aerospace Center

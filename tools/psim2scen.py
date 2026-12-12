@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build a psim2 scenario file from SUMO inputs (net, routes, additional files).
 
+Flow expansion, stop placement and validation follow Eclipse SUMO 1.28.0
+MSRouteHandler, MSInsertionControl and NLTriggerBuilder (EPL-2.0).
+
 Usage: psim2scen.py NET ROUTES[,ROUTES2...] OUT [--additional ADD] [--step 1] [--begin B] [--end E]
                     [--full-net] [--sigma S] [--speeddev D]
 
@@ -160,6 +163,16 @@ def stop_dict(el):
     return d
 
 
+def lane_change_model(t):
+    lcm = t.get("laneChangeModel", "default")
+    # SUMOVehicleParserHelper::beginVTypeParsing distinguishes unknown and unavailable models.
+    if lcm == "JE2013":
+        lcm = "default"
+    if lcm not in ("LC2013", "SL2015", "default", "DK2008", "LC2013_CC"):
+        raise ValueError(f"Unknown lane change model '{lcm}' when parsing vType '{t['id']}'")
+    return lcm
+
+
 def type_line(t, sigma_override, speeddev_override):
     vclass = t.get("vClass", "passenger")
     d = CLASS_DEFAULTS[vclass]
@@ -186,13 +199,14 @@ def type_line(t, sigma_override, speeddev_override):
     cfm = t.get("carFollowModel", DEFAULT_CF_MODEL)
     if cfm not in CF_MODELS:
         raise ValueError("car-following model %s not supported (type %s)" % (cfm, t["id"]))
-    lcm = t.get("laneChangeModel", "default")
-    if lcm not in ("LC2013", "SL2015", "default"):
+    lcm = lane_change_model(t)
+    if lcm in ("DK2008", "LC2013_CC"):
         raise ValueError("lane-change model %s not supported (type %s)" % (lcm, t["id"]))
     params = dict(vals, emergencyDecel=emerg, apparentDecel=apparent, speedFactorMean=mean, speedFactorDev=dev,
                   speedFactorMin=mn, speedFactorMax=mx)
     # junction model and pedestrian parameters (only when given)
     for attr, key in (("impatience", "impatience"), ("jmDriveAfterRedTime", "jmDriveAfterRedTime"),
+                      ("jmDriveRedSpeed", "jmDriveRedSpeed"),
                       ("jmDriveAfterYellowTime", "jmDriveAfterYellowTime"), ("jmIgnoreFoeProb", "jmIgnoreFoeProb"),
                       ("jmIgnoreFoeSpeed", "jmIgnoreFoeSpeed"), ("jmIgnoreJunctionFoeProb", "jmIgnoreJunctionFoeProb"),
                       ("jmCrossingGap", "jmCrossingGap"), ("jmStoplineGap", "jmStoplineGap"),
@@ -401,6 +415,7 @@ def main(argv=None, *, quiet=False):
     veh_badges = {}      # vehicle / flow id -> parkingBadges
     init_replaced = set()  # trips whose initial routing replaces the loaded route in any case
     rerouters = []       # (attributes, intervals)
+    rerouter_ids = set()
     speed_signs = []     # (id, lanes, ["time:speed"])
     anon = 0
     order = 0
@@ -434,10 +449,12 @@ def main(argv=None, *, quiet=False):
                 at[side] = matched[0] if is_from else matched[-1]
         # MSRouteHandler::parseFromViaTo: zones (loaded taz or junctions with --junction-taz) by their connectors
         for side, suffix in (("from", "-source"), ("to", "-sink")):
-            zone = c.get(side + "Taz") or c.get(side + "Junction")
+            zone = c.get(side + "Junction", c.get(side + "Taz"))
             if zone is not None and (a.with_taz or c.get(side) is None):
                 if zone not in tazs_def:
-                    raise ValueError("%s zone '%s' not known for person '%s'" % (("Source", "Sink")[side == "to"], zone, person.get("id")))
+                    kind = "Source" if side == "from" else "Sink"
+                    obj = "junction" if side + "Junction" in c.attrib else "taz"
+                    raise ValueError(f"{kind} {obj} '{zone}' not known for person '{person.get('id')}'!")
                 at[side] = zone + suffix
         return at
 
@@ -456,6 +473,29 @@ def main(argv=None, *, quiet=False):
         t = types.get(person.get("type", "DEFAULT_PEDTYPE"), {})
         vbit = psim2net.VCLASS_BITS[t.get("vClass", "pedestrian")]
         return matcher().match(positions, geo, vbit, is_from, "for person '%s'" % person.get("id"), tazs_def, force_edge)
+
+    junction_stops = {}
+
+    def stop_connection(lane):
+        # MSRouteHandler::addStop inserts normal route edges around an internal stop.
+        # Read the network only for trips which actually use this feature.
+        if not junction_stops:
+            successor = {}
+            with open_xml(a.net) as src:
+                for _, link in ET.iterparse(src):
+                    if link.tag == "connection" and link.get("via"):
+                        if link.get("from").startswith(":"):
+                            successor[link.get("from") + "_" + link.get("fromLane")] = link.get("via")
+                        else:
+                            junction_stops[link.get("via")] = (link.get("from"), link.get("to"))
+                    link.clear()
+            for first, endpoints in list(junction_stops.items()):
+                while first in successor:
+                    first = successor.pop(first)
+                    junction_stops[first] = endpoints
+        if lane not in junction_stops:
+            raise ValueError("unknown internal stop lane " + lane)
+        return junction_stops[lane]
 
     def stop_edge(st):
         if "lane" in st:
@@ -531,12 +571,20 @@ def main(argv=None, *, quiet=False):
                     continue
                 stack.pop()
                 parent = stack[-1] if stack else None
+                if el.tag == "access" and (parent is None or parent.tag not in (
+                        "busStop", "trainStop", "containerStop", "chargingStation", "parkingArea")):
+                    raise ValueError("Could not add access outside a stopping place.")
                 if el.tag == "preference":
                     # NLHandler: routing preference of a routing type (for classes, types or everybody)
                     preferences.append("PREFERENCE %s %s %s %s\n" % (
                         el.get("routingType"), ",".join(el.get("vClasses", "").split()) or "-",
                         ",".join(el.get("vTypes", "").split()) or "-", el.get("priority")))
                 if el.tag == "rerouter":
+                    # NLTriggerBuilder::parseAndBuildRerouter
+                    name = el.get("id")
+                    if name in rerouter_ids:
+                        raise ValueError("Could not build rerouter '%s'; probably declared twice." % name)
+                    rerouter_ids.add(name)
                     rerouters.append(parse_rerouter(el))
                     el.clear()
                     continue
@@ -570,6 +618,7 @@ def main(argv=None, *, quiet=False):
                     el.clear()
                     continue
                 if el.tag == "vType":
+                    lane_change_model(el.attrib)  # validate declarations even without assigned vehicles
                     types[el.get("id")] = dict(el.attrib, _params={p.get("key"): p.get("value") for p in el.findall("param")})
                     for c in el:
                         if c.tag.startswith("carFollowing-"):
@@ -727,16 +776,18 @@ def main(argv=None, *, quiet=False):
                         half_open = stops and el.get("via") is None and not geo and (from_ is None) != (to_ is None)
                         # MSRouteHandler::parseFromViaTo: zones (taz, or junctions with --junction-taz) instead of edges
                         # (a junction is a zone with --junction-taz or a loaded taz with the junction's id)
-                        zone_from = el.get("fromTaz") or el.get("fromJunction")
-                        zone_to = el.get("toTaz") or el.get("toJunction")
+                        zone_from = el.get("fromJunction", el.get("fromTaz"))
+                        zone_to = el.get("toJunction", el.get("toTaz"))
                         # MSRouteHandler::parseFromViaTo errors (SUMO quits)
                         for zone, attr_edge, kind, side in ((zone_from, from_, "Source", 0), (zone_to, to_, "Sink", 1)):
                             if zone is not None and (a.with_taz or attr_edge is None):
+                                obj = "junction" if ("fromJunction", "toJunction")[side] in el.attrib else "taz"
+                                context = f"for {el.tag} '{el.get('id')}'!"
                                 if zone not in tazs_def:
-                                    raise ValueError("%s zone '%s' not known for %s '%s'" % (kind, zone, el.tag, el.get("id")))
+                                    raise ValueError(f"{kind} {obj} '{zone}' not known {context}")
                                 if not tazs_def[zone][side]:
-                                    raise ValueError("%s zone '%s' has no %s edges for %s '%s'" % (
-                                        kind, zone, ("outgoing", "incoming")[side], el.tag, el.get("id")))
+                                    direction = ("outgoing", "incoming")[side]
+                                    raise ValueError(f"{kind} {obj} '{zone}' has no {direction} edges {context}")
                         # the connector edges of a zone (NLHandler::addDistrict: "<taz>-source", "<taz>-sink") given
                         # as from / to edges (or matched positions) act like fromTaz / toTaz
                         if from_ is not None and from_.endswith("-source") and from_[:-7] in tazs_def:
@@ -764,7 +815,12 @@ def main(argv=None, *, quiet=False):
                             # without from and to consists of its stop edges)
                             stop_edges = []
                             for s in stops:
-                                if "lane" in s:
+                                if s.get("lane", "").startswith(":"):
+                                    before, after = stop_connection(s["lane"])
+                                    if (stop_edges[-1] if stop_edges else from_) != before:
+                                        stop_edges.append(before)
+                                    stop_edges.append(after)
+                                elif "lane" in s:
                                     stop_edges.append(s["lane"].rsplit("_", 1)[0])
                                 elif "edge" in s:
                                     stop_edges.append(s["edge"])
@@ -818,7 +874,7 @@ def main(argv=None, *, quiet=False):
                     # 'until' of vehicle stops from the flow repetition offset
                     allstops = [dict(s, _route=True) for s in route_stops.get(rid, [])]
                     for st in stops:
-                        # MSBaseVehicle::addStop: index 0 / a number / "end" (default) / "fit" (appended here)
+                        # MSBaseVehicle::addStop: index 0 / a number / "end" (default) / "fit" (ordered by the engine)
                         idx = st.get("index", "end")
                         if idx not in ("end", "fit"):
                             if int(idx) > len(allstops):
@@ -878,6 +934,9 @@ def main(argv=None, *, quiet=False):
                     else:
                         begin = parse_time(el.get("begin", "0"))
                         number = int(el.get("number")) if el.get("number") is not None else None
+                        if number == 0:
+                            el.clear()
+                            continue
                         end = parse_time(el.get("end")) if el.get("end") is not None else (86400.0 if number is None else None)
                         period = el.get("period")
                         for key in ("vehsPerHour", "perHour"):
@@ -913,20 +972,34 @@ def main(argv=None, *, quiet=False):
                                 pt_scheds.append((True, order, el.get("id"), el.get("line"), begin_ms, rep, offset_ms,
                                                   begin_ms + (rep - 1) * offset_ms,
                                                   sched_stops(route_stops.get(rid, []), stops, begin_ms)))
-                            k = 0
+                            # MSRouteHandler::closeFlow skips pre-begin repetitions before
+                            # scaling. MSInsertionControl starts the remaining IDs at .0.
+                            if offset_ms < 0 or (offset_ms == 0 and number is None):
+                                raise ValueError("flow %s: invalid period" % el.get("id"))
+                            gap = max(0, time2steps(a.begin) - begin_ms)
+                            if gap and not offset_ms:
+                                el.clear()
+                                continue
+                            skipped = -(-gap // offset_ms) if gap else 0
+                            first_ms = skipped * offset_ms
                             limit = number
                             if frac != 1:
-                                # MSInsertionControl::determineCandidates with scale: (number * scale + 0.5) vehicles,
-                                # the offset divided by the scale (SUMOVehicleParameter::incrementFlow)
-                                if number is None and end_ms is not None and offset_ms > 0:
-                                    number = int(math.ceil((end_ms - begin_ms) / offset_ms))
-                                if number is not None:
-                                    limit = int(number * frac + 0.5)
-                                    end_ms = None
+                                if number is None:
+                                    number = max(0, -(-(end_ms - begin_ms) // offset_ms))
+                                if skipped >= number or frac <= 0:
+                                    el.clear()
+                                    continue
+                                limit = int(number * frac + 0.5)
+                                end_ms = None
                                 offset_ms = int(offset_ms / frac)
-                            while (end_ms is None or begin_ms + k * offset_ms < end_ms) and (limit is None or k < limit):
-                                vehicles.append(((begin_ms + k * offset_ms) / 1000.0, order, "%s.%d" % (el.get("id"), k)) + common
-                                                + (allstops, k * offset_ms / 1000.0) + arrival)
+                            k = 0
+                            while limit is None or skipped + k < limit:
+                                delta_ms = first_ms + k * offset_ms
+                                depart_ms = begin_ms + delta_ms
+                                if (end_ms is not None and depart_ms >= end_ms) or depart_ms >= time2steps(a.end):
+                                    break
+                                vehicles.append((depart_ms / 1000.0, order, "%s.%d" % (el.get("id"), k)) + common
+                                                + (allstops, delta_ms / 1000.0) + arrival)
                                 flow_of[vehicles[-1][2]] = el.get("id")
                                 order += 1
                                 k += 1
@@ -964,6 +1037,7 @@ def main(argv=None, *, quiet=False):
     busstops = {}
     parkareas = {}  # id -> (attributes, [space attributes])
     tls_override = []
+    speed_limits = {}
     deadlocks = []  # rail signal deadlock hints (signal ids)
     constraints = []  # rail signal constraints (signal, kind, tripId, foe signal, limit, active, foe trips)
     if a.additional:
@@ -990,6 +1064,10 @@ def main(argv=None, *, quiet=False):
                                                     int(c.get("limit", str(len(foes)))),
                                                     c.get("active", "true") in ("true", "1"), foes))
                         el.clear()
+                    elif el.tag == "type":
+                        # NLHandler, MSNet::addRestriction: last definition wins for this class.
+                        for limit in el.findall("restriction"):
+                            speed_limits.setdefault(el.get("id"), {})[limit.get("vClass")] = limit.get("speed")
                     elif el.tag == "tlLogic":
                         tls_override.append((el.get("id"), (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
                                                       [(p.get("key"), p.get("value")) for p in el.findall("param")])))
@@ -1035,6 +1113,8 @@ def main(argv=None, *, quiet=False):
         used_stops.update(sid for sid, b in busstops.items()
                           if b.get("name") and (b["name"], b["_tag"] == "containerStop") in names)
     have_trips = any(kind == "trip" for q in persons for kind, _, _ in q[6])
+    if a.full_net:
+        used_stops.update(busstops)  # NLTriggerBuilder also validates unused access lanes
     if have_trips:
         # the intermodal router has access to all stopping places (MSNet::adaptIntermodalRouter)
         used_stops.update(busstops)
@@ -1099,6 +1179,10 @@ def main(argv=None, *, quiet=False):
             res += " join=" + s["join"]    # the train this one joins
         if s.get("jumpUntil") is not None:
             res += " jumpUntil=%r" % (parse_time(s["jumpUntil"]) + until_offset)
+        if "endPos" in s and any(k in s for k in ("busStop", "containerStop", "trainStop", "chargingStation", "parkingArea")):
+            res += " endPos=" + s["endPos"]
+        if s.get("index") == "fit":
+            res += " fit=1"
         if s.get("_skip"):
             res += " skip=%d" % s["_skip"]
         if s.get("posLat") is not None:
@@ -1125,7 +1209,7 @@ def main(argv=None, *, quiet=False):
     netfile = a.out + ".net.tmp"
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
     full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
-    info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links)
+    info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin)
     with open(a.out, "w") as out:
         out.write("STEP %g\n" % a.step)
         for line in preferences:

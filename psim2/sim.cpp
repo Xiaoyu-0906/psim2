@@ -85,6 +85,7 @@ static void setTypeParam(VType& t, const std::string& key, double value) {
     else if (key == "boardingFactor") t.boardingFactor = value;
     else if (key == "impatience") t.impatience = value;
     else if (key == "jmDriveAfterRedTime") t.jmDriveAfterRedTime = value;
+    else if (key == "jmDriveRedSpeed") t.jmDriveRedSpeed = value;
     else if (key == "jmDriveAfterYellowTime") t.jmDriveAfterYellowTime = value;
     else if (key == "timegapCrossing") t.timegapCrossing = value;
     else if (key == "locomotiveLength") t.locomotiveLength = value;
@@ -172,7 +173,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         {"RRINTERVAL",4}, {"RRCLOSE",4}, {"RRCLOSELANE",4}, {"RRDEST",4}, {"RRVIA",4},
         {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"PERSON",6}, {"PFLOW",10},
         {"CONTAINER",6}, {"CFLOW",10}, {"PWALK",9}, {"PSTOP",5}, {"PTRIP",10},
-        {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LANE",11}, {"LANEZ",3},
+        {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LIMIT",4}, {"LANE",11}, {"LANEZ",3},
         {"LBIDI",3}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
         {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4}
     };
@@ -324,7 +325,10 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         for (const BusStop::Access& o : b.accesses) {
             dup = dup || o.lane == acc.lane;
         }
-        if (!dup && (net.lanes[acc.lane].permissions & VC_PEDESTRIAN) != 0) {
+        if (dup) {
+            throw std::runtime_error("Duplicate access on lane '" + tok[2] + "' for stop '" + tok[1] + "'");
+        }
+        if ((net.lanes[acc.lane].permissions & VC_PEDESTRIAN) != 0) {
             b.accesses.push_back(acc);
         }
     } else if (k == "VDEFAULTS") {
@@ -604,7 +608,7 @@ void Sim::load(const std::string& file) {
     initParkingAreas();
     // SUMO's active-lane order (MSEdgeControl::myActiveLanes): lane changing with --sumo-order, the parking
     // area states seen by parking searches
-    trackActiveList = opt.sumoOrder || (hasParkingAreas() && hasRerouters());
+    trackActiveList = opt.sumoOrder || opt.sumoMode || (hasParkingAreas() && hasRerouters());
     computeEdgeLevels();
     initPersons();
     initPersonPreferences();
@@ -1585,10 +1589,10 @@ void Sim::writeFcd() {
     static const int precision = getenv("PSIM2_FCD_PRECISION") != nullptr ? std::atoi(getenv("PSIM2_FCD_PRECISION")) : 2;
     for (int v : vs) {
         if (sublane) {
-            std::fprintf(fcdFile, "%.2f,%s,%s,%.*f,%.*f,%.*f\n", STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
+            std::fprintf(fcdFile, "%.*f,%s,%s,%.*f,%.*f,%.*f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
                          precision, kin[v].pos, precision, kin[v].speed, precision, kin[v].posLat);
         } else {
-            std::fprintf(fcdFile, "%.2f,%s,%s,%.*f,%.*f\n", STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
+            std::fprintf(fcdFile, "%.*f,%s,%s,%.*f,%.*f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
                          precision, kin[v].pos, precision, kin[v].speed);
         }
     }
@@ -1598,6 +1602,12 @@ void Sim::writeFcd() {
 std::string formatSumoTime(double seconds) {
     long long ms = (long long)(seconds * 1000. + (seconds >= 0 ? 0.5 : -0.5));
     const bool neg = ms < 0;
+    // MSFrame::checkOptions uses millisecond precision for non-centisecond steps.
+    if (DELTA_T % 10) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%s%lld.%03lld", neg ? "-" : "", std::llabs(ms) / 1000, std::llabs(ms) % 1000);
+        return buf;
+    }
     ms = (std::llabs(ms) + 5) / 10;
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%s%lld.%02lld", neg ? "-" : "", ms / 100, ms % 100);

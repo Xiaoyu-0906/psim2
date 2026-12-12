@@ -173,6 +173,7 @@ struct Stop {
     Time duration = 0;
     Time until = -1;
     bool parking = false;
+    bool endGiven = false;  // explicit endPos at a stopping place
     int busStop = -1;
     int parkingArea = -1;
     double speed = 0;       // a waypoint: passed at this speed (MSStop::getSpeed)
@@ -335,6 +336,7 @@ struct Veh {
     // dynamic
     VehStatus status = VehStatus::PENDING;
     bool haveToWaitOnNextLink = false;
+    bool speedFactorGiven = false;
     int routeIdx = 0;          // MSVehicle::myCurrEdge
     int departEdge = 0;        // SUMOVehicleParameter::departEdge (the route index of the departure)
     double prevSpeed = 0;
@@ -1125,10 +1127,21 @@ public:
     bool isInternal(int lane) const { return net.lanes[lane].internal; }
     // MSLane::getVehicleMaxSpeed
     double laneVehMaxSpeed(int lane, int v) const {
-        return std::min(vehMaxSpeed(v), net.lanes[lane].speed * veh[v].speedFactor);
+        return laneVehMaxSpeedCapped(lane, v, vehMaxSpeed(v));
     }
     double laneVehMaxSpeedCapped(int lane, int v, double maxSpeed) const {
-        return std::min(maxSpeed, net.lanes[lane].speed * veh[v].speedFactor);
+        // MSLane::getVehicleMaxSpeed: a class restriction replaces the base
+        // limit. A subsequent dynamic speed change also caps the chosen speed.
+        const Lane& l = net.lanes[lane];
+        if (l.speedLimits >= 0) {
+            for (const auto& limit : net.speedLimits[l.speedLimits]) {
+                if (limit.first == veh[v].vclass) {
+                    const double speed = std::min(maxSpeed, limit.second * veh[v].speedFactor);
+                    return l.speedModified ? std::min(speed, l.speed) : speed;
+                }
+            }
+        }
+        return std::min(maxSpeed, l.speed * veh[v].speedFactor);
     }
     double vehMaxSpeed(int v) const {
         const VType& t = vt(v);

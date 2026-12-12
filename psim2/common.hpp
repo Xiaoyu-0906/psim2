@@ -128,6 +128,7 @@ enum RandPurpose : uint64_t {
     RP_ALLWAY = 26,             // all-way stop tie breaker of the arrival times (vehicle, drive item and step)
     RP_LC_SIGMA = 27,           // lcSigma lateral drift of the sublane model (vehicle and step)
     RP_DEPART_POSLAT = 28,      // departPosLat="random" / "random_free", per insertion attempt
+    RP_DEPART_FACTOR = 29,      // minimum factor at insertion (MSEdge::validateDepartSpeed)
 };
 
 // RandHelper::randNorm (polar method), u() draws uniformly from [0, 1)

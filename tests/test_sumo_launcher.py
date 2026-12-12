@@ -38,6 +38,99 @@ class Launcher(unittest.TestCase):
         return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, text=True, timeout=15)
 
+    def test_invalid_route_sources_and_models(self):
+        demand = self.input / "invalid.rou.xml"
+        for record, message in (
+            ('<trip id="0" depart="0" fromJunction="missing" to="ab"/>', "Source junction 'missing' not known for trip '0'!"),
+            ('<trip id="0" depart="0" fromTaz="missing" to="ab"/>', "Source taz 'missing' not known for trip '0'!"),
+            ('<vType id="t" laneChangeModel="foo"/>', "Unknown lane change model 'foo' when parsing vType 't'"),
+        ):
+            with self.subTest(record=record):
+                demand.write_text(f"<routes>{record}</routes>")
+                result = self.launch("-n", self.net, "-r", demand)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+        demand.write_text('<routes><vType id="t" laneChangeModel="JE2013"/></routes>')
+        result = self.launch("-n", self.net, "-r", demand, "-e", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_departure_limits(self):
+        for speed, extra, error in (("10.01", "", ""), ("10.05", "", "departure edge 'ab'"),
+                                    ("10.05", 'speedFactor="1"', ""), ("56", "", "vehicle type 'c'")):
+            with self.subTest(speed=speed, extra=extra):
+                routes = self.input / "depart.xml"
+                routes.write_text('<routes><vType id="c" speedFactor="1" speedDev="0"/>'
+                                  f'<vehicle id="v" type="c" depart="0" departSpeed="{speed}" {extra}>'
+                                  '<route edges="ab"/></vehicle></routes>')
+                r = self.launch("-n", self.net, "-r", routes, "-e2")
+                self.assertEqual(bool(r.returncode), bool(error), r.stderr)
+                self.assertIn(error, r.stderr)
+                if "edge" in error:
+                    r = self.launch("-n", self.net, "-r", routes, "-e2", "--ignore-route-errors")
+                    self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_no_internal_junctions(self):
+        net = ROOT / "examples/signal/road.net.xml"
+        r = self.launch("-n", net, "-e1", "--no-internal-links")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for scene in self.cache.rglob("*.psim2"):
+            self.assertNotIn("JUNC :", scene.read_text())
+
+    def test_stop_lane_errors(self):
+        net = ROOT / "examples/signal/road.net.xml"
+        for lane, error in (("missing", "not known"), (":B1_0_0", "not downstream")):
+            route = self.input / "stop.xml"
+            route.write_text('<routes><vehicle id="v" depart="0"><route edges="A1B1 B1C1"/>'
+                             f'<stop lane="{lane}" duration="4"/></vehicle></routes>')
+            r = self.launch("-n", net, "-r", route, "-e1")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(error, r.stderr)
+
+    def test_sublane_model_conflict(self):
+        route = self.input / "conflict.xml"
+        route.write_text('<routes><vType id="car" laneChangeModel="LC2013"/>'
+                         '<vehicle id="v" depart="0" type="car"><route edges="ab"/></vehicle></routes>')
+        r = self.launch("-n", self.net, "-r", route, "-e1", "--lateral-resolution", "0.5")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not compatible with sublane", r.stderr)
+
+    def test_millisecond_fcd(self):
+        routes = self.input / "route.xml"
+        routes.write_text('<routes><vehicle id="v" depart="0"><route edges="ab"/></vehicle></routes>')
+        output = self.root / "out.xml"
+        r = self.launch("-n", self.net, "-r", routes, "--step-length", ".001", "-e", ".005", "--fcd-output", output)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        times = [step.get("time") for step in ET.parse(output).iter("timestep")]
+        self.assertEqual(times, ["0.00" + str(i) for i in range(5)])
+
+    def test_invalid_additional(self):
+        net = ROOT / "examples/signal/road.net.xml"
+        valid = '<phase duration="2" state="rrrrrrrrrrrr"/>'
+        logic = '<tlLogic id="B1" type="static" programID="x">%s</tlLogic>'
+        rerouter = '<rerouter id="a" edges="A1B1"/>'
+        tests = [(logic % valid.replace('2"', '0"'), "is zero"),
+                 (logic % valid.replace("/>", ' next="1"/>'), "Invalid nextPhase"),
+                 (logic % (valid + valid.replace("rrr", "r")), "Mismatching phase"),
+                 (logic % valid.replace('state="r', 'state="z'), "Illegal character"),
+                 (logic % "", "duration of 0"), (logic % valid * 2, "Another logic"),
+                 ('<tlLogic id="missing" offset="2"/>', "Attribute 'type'"),
+                 ('<access lane="A1B1_0" pos="1"/>', "outside a stopping place"),
+                 ('<busStop id="s" lane="A1B1_0" startPos="1" endPos="20">' +
+                  '<access lane="B1A1_0" pos="2"/>' * 2 + '</busStop>', "Duplicate access"),
+                 (rerouter * 2, "probably declared twice"),
+                 ('<rerouter id="a" edges="A1B1"><interval begin="0" end="10">'
+                  '<closingReroute id="B1C1" allow="bus,tram"/></interval></rerouter>', "Invalid character")]
+        for xml, message in tests:
+            with self.subTest(xml=xml):
+                path = self.input / "invalid.xml"
+                path.write_text("<additional>" + xml + "</additional>")
+                r = self.launch("-n", net, "-a", path, "-e1")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(message, r.stderr)
+        r = self.launch("-n", net, "-e1", "--device.rerouting.adaptation-interval", "-1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Negative value", r.stderr)
+
     def test_configuration(self):
         cfg = self.input / "road.sumocfg"
         cfg.write_text('<configuration><input><net-file value="road.net.xml"/><route-files value="missing.xml"/>'

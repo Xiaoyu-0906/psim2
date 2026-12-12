@@ -120,6 +120,13 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             routingTypes.push_back(t[2]);
         }
         edges[sceneId(edgeIdx, t[1], "edge")].routingType = it->second;
+    } else if (k == "LIMIT") {
+        Lane& l = lanes[sceneId(laneIdx, t[1], "lane")];
+        if (l.speedLimits < 0) {
+            l.speedLimits = (int)speedLimits.size();
+            speedLimits.emplace_back();
+        }
+        speedLimits[l.speedLimits].emplace_back(vclassFromName(t[2]), sceneNumber(t[3], "class speed"));
     } else if (k == "LANE") {
         Lane l;
         l.id = t[1];
@@ -1282,6 +1289,9 @@ void Network::internalJunctionPostload(int ji) {
         throw std::runtime_error("internal junction without incoming lanes");
     }
     const int specialLane = J.incLanes[0];
+    if (lanes[specialLane].links.empty() || lanes[specialLane].incoming.empty()) {
+        throw std::runtime_error("unconnected internal junction at lane '" + lanes[specialLane].id + "'");
+    }
     const int thisLink = lanes[specialLane].links[0];
     const int parentJ = edges[lanes[specialLane].edge].toJ;
     if (parentJ < 0 || !junctions[parentJ].logic) {

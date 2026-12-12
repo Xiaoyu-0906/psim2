@@ -203,7 +203,21 @@ def derandomize(path):
     s = re.sub(r'(<person[^>]*\s)departPos="random"', r'\1departPos="0"', s)
     s = re.sub(r'(<walk[^>]*\s)arrivalPos="random"', r'\1arrivalPos="-1"', s)
     s = re.sub(r'departPosLat="random"', 'departPosLat="0"', s)
-    s = s.replace('arrivalLane="random"', 'arrivalLane="current"')
+    s = s.replace('arrivalLane="random"', 'arrivalLane="current"').replace('departEdge="random"', 'departEdge="0"')
+
+    # Resolve a distribution of inline routes identically on both sides.
+    # Referenced routes, saved distributions and empty choices need their own handling.
+    def first_route(m):
+        dist = ET.fromstring(m.group())
+        if set(dist.attrib) - {"id"} or any(r.tag != "route" or "edges" not in r.attrib for r in dist):
+            return m.group()
+        for route in dist:
+            if float(route.get("probability", "1")) > 0:
+                route.attrib.pop("probability", None)
+                route.attrib.update(dist.attrib)
+                return ET.tostring(route, encoding="unicode")
+        return m.group()
+    s = re.sub(r'<routeDistribution\b[^>]*?(?<!/)>\s*<route\b.*?</routeDistribution>', first_route, s, flags=re.S)
 
     # vehicle type distributions: always the first type
     def first_type(m):
@@ -280,6 +294,7 @@ def prepare(test, work, keep_sigma=True, derand=False):
             split += a.split("=", 1)
         else:
             split.append(a)
+    split = [{"--a": "-a", "--r": "-r", "--n": "-n"}.get(a, a) for a in split]
     # an option given again further down replaces the earlier value (also flags and short options)
     items = []  # (option, [option and value tokens])
     i = 0
@@ -332,7 +347,13 @@ def prepare(test, work, keep_sigma=True, derand=False):
     i = 0
     while i < len(args):
         if args[i] in ("-c", "--configuration-file"):
-            expanded += sumocfg_args(os.path.join(work, args[i + 1]))
+            config = sumocfg_args(os.path.join(work, args[i + 1]))
+            for key in sorted(SUMO_ONLY | FLAGS | set(PSIM_FLAGS) | set(PSIM_OPTIONS) | set(CONV_OPTIONS)):
+                alias = {"--duration-log.disable": "--no-duration-log"}.get(key)
+                if (key in args or alias in args) and key in config:
+                    pos = config.index(key)
+                    del config[pos:pos + 2]
+            expanded += config
             i += 2
         else:
             expanded.append(args[i])
@@ -364,8 +385,12 @@ def prepare(test, work, keep_sigma=True, derand=False):
             i += 2 if v in ("true", "false", "1", "0") else 1
             continue
         if a in FLAGS:
-            p.sumo.append(a)
-            i += 1
+            if v in ("true", "false", "1", "0"):
+                p.sumo += [a, v]
+                i += 2
+            else:
+                p.sumo.append(a)
+                i += 1
             continue
         if a in PSIM_FLAGS and (v is None or v in ("true", "1")):
             p.sumo.append(a)
@@ -437,7 +462,7 @@ def prepare(test, work, keep_sigma=True, derand=False):
         p.sumo += ["--pedestrian.striping.dawdling", "0"]
         p.psim += ["--pedestrian.striping.dawdling", "0"]
     if "net" not in p.files or "routes" not in p.files:
-        if "net" in p.files and ("add" in p.files or p.blocks):
+        if "net" in p.files:
             p.files["routes"] = ""  # persons are often given as additional files (or only the rail signals are written)
         else:
             return "no net or routes"
@@ -467,7 +492,18 @@ def prepare(test, work, keep_sigma=True, derand=False):
         conv += ["--additional", p.files["add"]]
     r = subprocess.run(conv, cwd=work, capture_output=True, text=True)
     if r.returncode != 0:
-        return "conversion: " + (r.stderr or r.stdout).strip().splitlines()[-1][:150]
+        cause = (r.stderr or r.stdout).strip().splitlines()[-1]
+        # A converter can reject invalid input before an engine exists.
+        # Require the same diagnostic from a failing real SUMO invocation.
+        if cause.startswith("ValueError: "):
+            try:
+                ref = subprocess.run([os.path.join(BIN, "sumo"), *p.sumo], cwd=work, capture_output=True,
+                                     text=True, timeout=30)
+                if ref.returncode > 0 and first_error(ref) == cause[12:]:
+                    return "expected error matched: %s, differing steps reported: 0" % cause[12:]
+            except subprocess.TimeoutExpired:
+                pass
+        return "conversion: " + cause[:150]
     return p
 
 
@@ -536,7 +572,9 @@ def run_test(test, keep_sigma, parallel, derand):
             r = subprocess.run(ps, cwd=work, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             return rel, "SUMO failed: %s, psim2 timeout" % sumo_error + note
-        if r.returncode > 0 and sumo_error and first_error(r) == sumo_error:
+        error = first_error(r) or ""
+        message = re.sub(r"^scenario\.psim2:\d+: [A-Z]+ \S+: ", "", error)
+        if r.returncode > 0 and sumo_error and message == sumo_error:
             shutil.rmtree(work, ignore_errors=True)
             return rel, "expected error matched: %s%s, differing steps reported: 0" % (sumo_error, note)
         return rel, "SUMO failed: %s | psim2: %s" % (sumo_error, first_error(r) if r.returncode != 0 else "ran") + note
@@ -549,7 +587,8 @@ def run_test(test, keep_sigma, parallel, derand):
     r = subprocess.run([sys.executable, os.path.join(HERE, "fcddiff.py"), work, "1"], capture_output=True, text=True)
     if r.returncode:
         return rel, "FCD comparison failed: " + last_line(r)
-    result = " | ".join(r.stdout.strip().splitlines()[-3:]) + note
+    report = r.stdout.strip().splitlines()
+    result = " | ".join(report[:3] + report[-1:] if len(report) > 4 else report) + note
     for flag, name, root, what in ((p.blocks, "railsignal_blocks.xml", "<railsignal-block-output", "railsignal blocks"),
                                    (p.deadlocks, "deadlocks.xml", "<additional", "deadlocks"),
                                    (p.rsvehicles, "railsignal_vehicles.xml", "<railsignal-vehicle-output", "railsignal vehicles")):

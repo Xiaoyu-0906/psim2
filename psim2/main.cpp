@@ -184,6 +184,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
+        // MSDevice_Routing::checkOptions
+        if (o.adaptInterval < 0) {
+            throw std::runtime_error("Negative value for device.rerouting.adaptation-interval!");
+        }
         if (o.sumoOrder) {
             o.threads = 1;  // validation mode: SUMO's sequential processing order
         }

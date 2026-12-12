@@ -2782,7 +2782,7 @@ void Sim::writePersonFcd(bool xml) {
             std::fprintf(xmlFcd.file, " angle=\"%.2f\" type=\"%s\" speed=\"%.2f\" pos=\"%.2f\" edge=\"%s\" slope=\"%.2f\"/>\n",
                          geom::naviDegree(angle), xmlEscape(types[q.type].id).c_str(), speed, pos, xmlEscape(net.edges[edge].id).c_str(), slope);
         } else {
-            std::fprintf(pfcdFile, "%.2f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
+            std::fprintf(pfcdFile, "%.*f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
                          xy.x, xy.y, geom::naviDegree(angle), speed);
         }
     }

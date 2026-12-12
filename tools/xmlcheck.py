@@ -87,6 +87,13 @@ def run(config, output, steps, compressed=False, client=False, sample=0, default
             reported = list(sumolib.output.parse(str(f), rec))
             assert len(reported) == len(xml.findall(rec))
         r = compare(loaded["sumo"], loaded["ordered"])
+        # Byte equality across thread counts can mask a shared scheduling error.
+        for mode in ("one", "four"):
+            check = compare(loaded["sumo"], loaded[mode])
+            r[mode] = check
+            if check["differences"]:
+                r["differences"] += check["differences"]
+                r["first"][mode] = check["first"]
         r["rows"] = len(loaded["sumo"])
         r["thread_bytes"] = paths["one"][k].read_bytes() == paths["four"][k].read_bytes()
         summary[k] = r

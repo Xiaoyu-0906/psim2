@@ -812,6 +812,26 @@ bool Sim::tryInsert(int v) {
     const VType& t = vt(v);
     double speed = 0;
     bool patchSpeed = true;
+    // MSBaseVehicle::hasValidRouteStart and MSEdge::validateDepartSpeed.
+    // Vehicle overrides and a speed written to a route file may have been rounded.
+    if (x.departSpeedMode == DS_GIVEN && x.departSpeed > laneVehMaxSpeed(edge.lanes.front(), v) + SPEED_EPS) {
+        if (x.departSpeed > t.maxSpeed + SPEED_EPS && !opt.ignoreRouteErrors) {
+            throw std::runtime_error("Departure speed for vehicle '" + x.id + "' is too high for the vehicle type '" + t.id + "'.");
+        }
+        const double limit = laneVehMaxSpeed(lane, v) * (x.speedFactorGiven ? 1 + SPEED_EPS : 1) + SPEED_EPS;
+        if (x.departSpeed > limit) {
+            if (t.speedFactorDev > 0) {
+                if (!x.speedFactorGiven) {
+                    const double minFactor = x.departSpeed / std::min(net.lanes[edge.lanes.front()].speed, t.desiredMaxSpeed - SPEED_EPS);
+                    const double draw = opt.deterministicSpeedFactor ? t.speedFactorMean : sampleSpeedFactor(t, opt.seed, v, RP_DEPART_FACTOR);
+                    x.speedFactor = std::round(std::max(minFactor, draw) * 10000.) / 10000.;
+                }
+            } else if (!opt.ignoreRouteErrors) {
+                throw std::runtime_error("Departure speed for vehicle '" + x.id + "' is too high for the departure edge '" +
+                                         edge.id + "', time=" + formatSumoTime(STEPS2TIME(now)) + ".");
+            }
+        }
+    }
     const double vMax = laneVehMaxSpeed(lane, v);
     // MSLane::getDepartSpeed
     switch (x.departSpeedMode) {

@@ -67,6 +67,7 @@ bool Sim::busStopFits(int bs, double pos, int v) const {
 
 // MSStop::getEndPos -> MSStoppingPlace::getLastFreePos
 double Sim::stopEndPos(int v, const Stop& stop) const {
+    if (stop.endGiven) return stop.endPos;  // MSStop::getEndPos, STOP_END_SET
     if (stop.parkingArea >= 0) {
         const bool onStopEdge = veh[v].status != VehStatus::PENDING && curEdge(v) == net.lanes[stop.lane].edge;
         const double brakePos = onStopEdge ? kin[v].pos + cfBrakeGap(v, kin[v].speed, vt(v).decel, 0.) : 0;

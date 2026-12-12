@@ -176,11 +176,14 @@ An `--edits` file has one edit per line (`TIME KIND LANE VALUE`):
   outputs.
 
 Each step runs as barrier-separated phases (`planMove` → lock-free bucketed
-junction approach registration → `executeMove` → merge → graph-colored parallel
-lane-changing → insertion), with 3-wave parallel pedestrian stepping and
+junction approach registration → `executeMove` → merge → parallel lane-changing
+→ insertion), with 3-wave parallel pedestrian stepping and
 speculative parallel rail signal updates. Random draws use a stateless
 counter-based hash instead of a shared stream so results stay identical across
-thread counts.
+thread counts. Native runs retain graph coloring. The SUMO launcher orders
+nearby lane changers by active-lane priority and processes independent edges
+at the same stage. This reduces order-dependent differences at junctions.
+Use `--psim2.sumo-order` for the serial comparison.
 
 ## Validation
 
@@ -234,13 +237,42 @@ Notes on this measurement:
 
 ### SUMO 1.28 test suites
 
-| Suite | Result | Notes |
-|---|---|---|
-| Rail TextTests | 321 / 323 | 314 exact matches + 7 matched errors (`--derandomize`, `--sumo-order`; 4 of 314 have no vehicle states; rail XML outputs also compared). |
-| SL2015 sublane | 207 / 302 | Older run; lateral maneuver reservations and sublane lane-change output remain incomplete. Notes (Chinese): [docs/SUBLANE.md](docs/SUBLANE.md). |
-| Ten other suites | 1,421 / 1,881 | Older run on a previous engine/harness version (includes 14 matched errors); mismatches are mainly unsupported features or stochastic demand. |
+Measured 2026-12-11 on the S1 working tree based on `0464345`. The results
+combine the suite run with reruns of affected cases. They count first-error
+matches separately inside the matched total. A successful run with zero
+vehicle states can still check pedestrian or rail output.
 
-The rail baseline was recorded on the candidate published as `61cd8885`. On 2026-12-11 the full 323-case rail run on the SUMO compatibility working tree based on `02dff8a5` reproduced 321 matches, including seven expected errors, and the two known tram reversal differences. The sublane and ten-suite counts first appear in that commit as historical runs. Their exact measured revisions were not recorded. The BeST measurements above also use `61cd8885`.
+| Suite | Matched | Cases | Matched errors | Zero vehicle states | A | B | C | D |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| action_step_length | 91 | 111 | 0 | 0 | 0 | 0 | 1 | 19 |
+| basic | 18 | 18 | 1 | 0 | 0 | 0 | 0 | 0 |
+| cf_model | 240 | 275 | 1 | 1 | 5 | 20 | 3 | 7 |
+| devices | 224 | 231 | 19 | 40 | 2 | 3 | 0 | 2 |
+| extended | 268 | 306 | 9 | 4 | 6 | 9 | 2 | 21 |
+| junction_model | 75 | 86 | 0 | 1 | 0 | 4 | 0 | 7 |
+| lc_model | 223 | 249 | 2 | 2 | 16 | 0 | 0 | 10 |
+| opposite_direction_driving | 14 | 79 | 0 | 2 | 65 | 0 | 0 | 0 |
+| pedestrian_model | 192 | 212 | 3 | 115 | 0 | 0 | 0 | 20 |
+| rail | 321 | 323 | 7 | 4 | 0 | 0 | 0 | 2 |
+| sublane_model | 209 | 302 | 1 | 1 | 78 | 0 | 0 | 15 |
+| tls | 160 | 315 | 7 | 81 | 152 | 2 | 0 | 1 |
+| Ten suites excluding rail and sublane | 1505 | 1882 | 42 | 246 | 246 | 38 | 6 | 87 |
+
+A = missing feature, B = random draws left after demand normalization,
+C = test setup or comparison problem, D = observed engine, conversion or
+validation discrepancy. These are diagnostic groups. Some cases exercise
+multiple features. The ten-suite total includes both skipped cases, including
+the 70 GB stress trace. The previous published denominator was 1,881.
+`tools/sumotest.py` uses `--derandomize` and single-thread reference order
+for this comparison. It checks FCD IDs, lanes, positions and speeds with
+0.011 numeric tolerance. Matching these traces does not establish identical
+behavior on arbitrary networks.
+
+Separately, `python3 tools/randomdiff.py --count 200 --out work/random`
+generated 200 fixed-demand grids with 7,817 trips. All SUMO trip attributes
+matched in reference, one-thread and four-thread runs. Both parallel settings
+produced byte-identical trip XML. This test uses fixed speed factors, zero
+imperfection, static signals or priority junctions, and a 450 s horizon.
 
 The 2 rail differences (`rail/tramwayLoop/basic` at 1,863 s and `track_closed`
 at 2,286 s, where `tram8` is at 51.94 m / 6.19 m/s vs SUMO's 52.47 m / 6.71
@@ -303,7 +335,7 @@ bash tools/railbench.sh
 - No live topology editing yet: `--edits` only supports lane speed limits and
   lane permissions (plus internal signal program updates), not adding/removing
   lanes or rebuilding junctions mid-run.
-- Sublane (`SL2015`) support is partial (207/302 official cases).
+- Sublane (`SL2015`) support is partial (209/302 official cases).
 - Not yet implemented: opposite-direction overtaking and two-way left-turn
   lanes (TWLT), taxis (`MSDevice_Taxi`), `delay_based` and `NEMA` traffic light
   types, parking maneuvers (`--parking.maneuver`), A* and CH routers, and PLEXE

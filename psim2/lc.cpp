@@ -431,15 +431,26 @@ void Sim::changeLanes() {
         }
     }
     sched.clear();
-    if (opt.sumoOrder) {
+    if (opt.sumoOrder || (opt.sumoMode && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor)) {
+        // SUMO 1.28 MSEdgeControl::changeLanes visits newly activated lanes
+        // first. Preserve this order among neighbouring edges, even in
+        // parallel: a lane changer may move a leader's rear on another edge.
         for (int l : activeList) {
             const int e = net.lanes[l].edge;
             if (!net.edges[e].hasLaneChanger) {
                 break;
             }
             if (schedPos[e] < 0) {
-                schedPos[e] = (int)sched.size();
-                sched.push_back({e});
+                int stage = (int)sched.size();
+                if (!opt.sumoOrder) {
+                    stage = 0;
+                    for (int g : lcNbr[e]) {
+                        stage = std::max(stage, schedPos[g] + 1);
+                    }
+                }
+                if (stage == (int)sched.size()) sched.emplace_back();
+                schedPos[e] = stage;
+                sched[stage].push_back(e);
             }
         }
     } else if (!opt.lcLevels && !opt.lcSingle) {

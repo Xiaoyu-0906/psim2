@@ -1,5 +1,8 @@
 """Convert a SUMO .net.xml into the psim2 network text format.
 
+Signal validation and network loading follow Eclipse SUMO 1.28.0 NLHandler,
+NLJunctionControlBuilder and MSTrafficLightLogic (EPL-2.0).
+
 The whole network can be converted, or only the part a set of routes uses:
 every junction touched by a used edge is kept completely (all incoming and
 outgoing edges, internal lanes, right-of-way logic and the controlling traffic
@@ -36,6 +39,11 @@ ALL_MASK = (1 << len(CLASS_ORDER)) - 1
 
 
 def perm_mask(allow, disallow):
+    # SUMO 1.28 parseVehicleClasses expects space-separated classes.
+    for value in (allow, disallow):
+        if value and "," in value:
+            invalid = next(s for s in value.split() if "," in s)
+            raise ValueError("Invalid character in vehicle class '%s' encountered." % invalid)
     if allow is not None:
         classes = set(allow.split()) if allow != "all" else ALL_SUMO_CLASSES
     elif disallow is not None:
@@ -116,7 +124,25 @@ def junction_edges(net_path):
     return res
 
 
-def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False):
+def check_program(tid, pid, phases):
+    # SUMO 1.28 MSTrafficLightLogic::init and NLHandler::addPhase.
+    name = f"tlLogic '{tid}', program '{pid}'"
+    for i, phase in enumerate(phases):
+        if phase.get("duration") and all(float(v) == 0 for v in phase["duration"].split(":")):
+            raise ValueError(f"Duration of phase {i} for tlLogic '{tid}' program '{pid}' is zero.")
+        state = phase["state"]
+        for n in (phase.get("next", "").split() or [str((i + 1) % len(phases))]):
+            j = int(n)
+            if not 0 <= j < len(phases):
+                raise ValueError(f"Invalid nextPhase {j} in {name} with {len(phases)} phases")
+            if len(state) != len(phases[j]["state"]):
+                raise ValueError(f"Mismatching phase state length in {name} in phases {i} and {j}")
+        for c in state:
+            if c not in "GgsruYyoO":
+                raise ValueError(f"Illegal character '{c}' in {name} in phase {i}")
+
+
+def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False, additional_limits=None, begin=0):
     """used_edges: set of normal edge ids routes use (None = keep everything).
     tls_override: traffic light programs loaded after the net (additional files), id -> (attrs, phases, params);
     the last loaded program of a traffic light is the active one (MSTLLogicControl::TLSLogicVariants::addLogic).
@@ -126,9 +152,14 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
     edges, lanes_of, junctions, conns, tls = {}, {}, {}, [], {}
     programs = {}
     def keep_program(tid, item):
-        programs.setdefault(tid, {})[item[0].get("programID", "0")] = item
+        pid = item[0].get("programID", "0")
+        if pid in programs.get(tid, {}) and item[1]:
+            raise ValueError(f"Another logic with id '{tid}' and programID '{pid}' exists.")
+        check_program(tid, pid, item[1])
+        programs.setdefault(tid, {})[pid] = item
         tls[tid] = item
 
+    speed_limits = {}
     roundabout_edges = set()
     cur = None
     version = (0, 0)
@@ -146,7 +177,10 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                     edges[cur] = dict(el.attrib)
                     lanes_of[cur] = []
                 continue
-            if el.tag == "lane" and cur is not None:
+            if el.tag == "type":
+                for limit in el.findall("restriction"):
+                    speed_limits.setdefault(el.get("id"), {})[limit.get("vClass")] = limit.get("speed")
+            elif el.tag == "lane" and cur is not None:
                 lanes_of[cur].append(dict(el.attrib))
             elif el.tag == "edge":
                 cur = None
@@ -165,12 +199,16 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             elif el.tag == "roundabout":
                 roundabout_edges.update(el.get("edges", "").split())
 
+    for kind, limits in (additional_limits or {}).items():
+        speed_limits.setdefault(kind, {}).update(limits)
+
     def is_internal(eid):
         """edges inside a junction: internal lanes, pedestrian crossings and walking areas (':<junction>_...')"""
         return edges[eid].get("function") in ("internal", "crossing", "walkingarea")
 
     if used_edges is None:
-        keep_junctions = set(junctions)
+        # NLHandler::openJunction drops internal junctions together with the via lanes.
+        keep_junctions = {k for k, j in junctions.items() if not (no_internal and j.get("type") == "internal")}
     else:
         missing = [e for e in used_edges if e not in edges]
         if missing:
@@ -252,6 +290,8 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             zs = [p.split(",")[2] if len(p.split(",")) > 2 else "0" for p in ln["shape"].split()]
             if any(float(z) != 0 for z in zs):
                 out.write("LANEZ %s %s\n" % (ln["id"], ",".join(zs)))  # the elevation of the shape points
+            for cls, speed in speed_limits.get(e.get("type"), {}).items():
+                out.write("LIMIT %s %s %s\n" % (ln["id"], cls, speed))
             n_lanes += 1
     for lid in sorted(bidi_lane):
         if lid in lane_ids and bidi_lane[lid] in lane_ids:
@@ -295,11 +335,23 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             # NLJunctionControlBuilder: the program "off" is an MSOffTrafficLightLogic (psim2 builds its phase)
             keep_program(tid, ({"type": "off", "programID": "off", "offset": "0"}, [], params))
         elif not phases:
-            # a program without phases only sets parameters of the loaded one (e.g. moving-block of a rail signal)
-            if tid in tls:
-                keep_program(tid, (tls[tid][0], tls[tid][1], tls[tid][2] + list(params)))
-            else:
+            # NLJunctionControlBuilder::closeTrafficLightLogic: an offset-only
+            # definition changes the existing program, with no phases to replace.
+            pid = attrs.get("programID", "0")
+            old = programs.get(tid, {}).get(pid)
+            if old is not None:
+                updated = dict(old[0])
+                if "offset" in attrs:
+                    updated["offset"] = attrs["offset"]
+                programs[tid][pid] = (updated, old[1], old[2] + list(params))
+                if old is tls[tid]:
+                    tls[tid] = programs[tid][pid]
+            elif junctions.get(tid, {}).get("type") in ("rail_signal", "rail_crossing"):
                 extra_params.setdefault(tid, []).extend(params)
+            elif "type" not in attrs:
+                raise ValueError(f"Attribute 'type' is missing in definition of tlLogic '{tid}'.")
+            else:
+                raise ValueError(f"TLS program '{pid}' for TLS '{tid}' has a duration of 0.")
         else:
             keep_program(tid, (attrs, phases, params))
     # creation order of the logics (numerical ids of rail signals): the programs in file order, then the rail
@@ -324,7 +376,10 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 item for item in programs[tid].items() if item[0] != current]:
             active = program_id == current
             tag = "TLS" if active else "TLPROGRAM"
-            out.write(f"{tag} {tid} {attrs.get('type', 'static')} {program_id} {attrs.get('offset', '0')}\n")
+            offset = attrs.get("offset", "0")
+            if offset == "begin":  # NLHandler::initTrafficLightLogic
+                offset = begin
+            out.write(f"{tag} {tid} {attrs.get('type', 'static')} {program_id} {offset}\n")
             for p in phases:
                 d = p["duration"]
                 if p.get("earliestEnd") or p.get("latestEnd") or (p.get("next") and attrs.get("type") == "actuated"):
