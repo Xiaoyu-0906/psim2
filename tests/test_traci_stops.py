@@ -65,3 +65,63 @@ class TestStops(unittest.TestCase):
             self.assertEqual(len(expected[1]), 2)
             for n in (1, 4):
                 self.assertEqual(expected, self.trace(folder, LAUNCHER, n))
+
+    def test_stop_detour(self):
+        import subprocess
+        import traci
+        from traci.constants import STOP_BUS_STOP
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "nodes.xml").write_text('<nodes>' + ''.join(
+                f'<node id="{name}" x="{x}" y="{y}"/>' for name, x, y in
+                [("a", 0, 0), ("b", 150, 0), ("c", 300, 0), ("d", 450, 0),
+                 ("e", 220, 140), ("f", 220, 300), ("g", 400, 300)]) + '</nodes>')
+            (folder / "edges.xml").write_text('<edges>' + ''.join(
+                f'<edge id="{edge}" from="{edge[0]}" to="{edge[1]}"/>'
+                for edge in ("ab", "bc", "cd", "be", "ec", "fg")) + '</edges>')
+            subprocess.run([Path(SUMO).with_name("netconvert"), "-n", "nodes.xml", "-e", "edges.xml",
+                            "-o", "net.xml"], cwd=folder, capture_output=True, check=True, timeout=30)
+            (folder / "routes.xml").write_text(
+                '<routes><vType id="fixed" sigma="0" speedDev="0"/><route id="r" edges="ab bc cd"/>'
+                '<vehicle id="car" type="fixed" route="r" depart="0"><stop busStop="last" duration="2"/>'
+                '</vehicle></routes>')
+            (folder / "stops.xml").write_text('<additional>' + ''.join(
+                f'<busStop id="{name}" lane="{lane}_0" startPos="60" endPos="80"/>'
+                for name, lane in [("first", "be"), ("via", "ec"), ("last", "cd"), ("island", "fg")])
+                + '</additional>')
+
+            def run(binary, threads):
+                args = [str(binary), "-n", str(folder / "net.xml"), "-r", str(folder / "routes.xml"),
+                        "-a", str(folder / "stops.xml"), "--no-step-log"]
+                if threads:
+                    args.extend(["--threads", str(threads)])
+                traci.start(args, numRetries=5)
+                v = traci.vehicle
+                result = []
+                try:
+                    traci.simulationStep()
+                    for method in (v.insertStop, v.replaceStop):
+                        before = (v.getRoute("car"), v.getRouteID("car"), repr(v.getStops("car")))
+                        with self.assertRaises(traci.TraCIException) as err:
+                            method("car", 0, "island", duration=5, flags=STOP_BUS_STOP)
+                        result.append(str(err.exception))
+                        self.assertEqual(before, (v.getRoute("car"), v.getRouteID("car"), repr(v.getStops("car"))))
+                    v.insertStop("car", 0, "first", duration=4, flags=STOP_BUS_STOP)
+                    result.append((v.getRoute("car"), repr(v.getStops("car"))))
+                    v.replaceStop("car", 0, "via", duration=6, flags=STOP_BUS_STOP)
+                    self.assertEqual(traci.route.getEdges("r"), ("ab", "bc", "cd"))
+                    result.append((v.getRoute("car"), repr(v.getStops("car"))))
+                    for _ in range(120):
+                        if "car" not in v.getIDList():
+                            break
+                        result.append((v.getLaneID("car"), round(v.getLanePosition("car"), 6), v.getStopState("car")))
+                        traci.simulationStep()
+                    self.assertNotIn("car", v.getIDList())
+                finally:
+                    traci.close()
+                return result
+
+            ref = run(SUMO, None)
+            for n in (1, 4):
+                self.assertEqual(ref, run(LAUNCHER, n))

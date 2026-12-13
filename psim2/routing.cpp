@@ -1198,7 +1198,8 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
 // MSBaseVehicle::replaceRouteEdges + replaceRoute, MSVehicle::replaceRoute
 // patchStops: the stops changed (replaceParkingArea), their route positions are recomputed also when the
 // route stays the same (MSBaseVehicle::haveValidStopEdges)
-bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops, int rerouter) {
+bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops, int rerouter,
+                            std::vector<Stop>* editedStops) {
     Veh& x = veh[v];
     if (x.exr().fullRoute >= 0) {
         x.ex().fullRoute = -1;  // (the arrivalEdge refers to the old route)
@@ -1257,7 +1258,11 @@ bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int ori
         railNewRoute(v);  // MSNet::VehicleState::NEWROUTE
     }
     // the stops on the new route (MSBaseVehicle::replaceRoute)
-    if (onInit) {
+    if (editedStops) {
+        // The edit already resolved each occurrence, including repeated stops
+        // on a loop. A fresh first-match search would lose that information.
+        x.stops = std::move(*editedStops);
+    } else if (onInit) {
         // not driven yet: reassigned from scratch (addStops)
         for (size_t i = 0; i < x.stops.size(); ++i) {
             const int idx = stopRouteIndex(x, kin[v].type, route, x.stops[i], i == 0 ? nullptr : &x.stops[i - 1]);

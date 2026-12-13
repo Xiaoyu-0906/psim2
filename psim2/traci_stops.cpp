@@ -113,6 +113,63 @@ Stop location(const Sim& s, const std::string& id, int flags, int lane, double p
         throw Error("Expected a position on a normal lane");
     return st;
 }
+// MSBaseVehicle::insertStop / replaceStop. Compute both legs before
+// touching the vehicle. The next stop bounds the part that may change.
+struct StopPlan {
+    std::vector<int> edges;
+    std::vector<Stop> stops;
+};
+
+StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st) {
+    const Veh& x = s.veh[v];
+    const auto& route = s.routes[x.route];
+    const bool pending = x.status == VehStatus::PENDING;
+    const int next = i + (replace ? 1 : 0);
+    const bool last = next == static_cast<int>(x.stops.size());
+    const int target = s.net.lanes[st.lane].edge;
+    const int current = x.routeIdx;
+    const int origin = replace && !pending ? current + int(s.isInternal(s.kin[v].lane)) : s.rerouteOriginIdx(v);
+    const int first = i ? x.stops[i-1].routeIdx : origin;
+    const int end = last ? static_cast<int>(route.size()) - 1 : x.stops[next].routeIdx;
+    if (first < current || end < first || end >= static_cast<int>(route.size()) ||
+        x.departEdge || x.exr().fullRoute >= 0 || x.departTriggered)
+        throw Error("Stop conflicts with the remaining route");
+    const int from = route[first], to = route[end];
+    const double startPos = i ? x.stops[i-1].endPos : (pending ? 0. : s.kin[v].pos);
+    const double endPos = last ? x.arrivalPos : x.stops[next].endPos;
+    const bool repeat = !replace && i && from == target && startPos == st.endPos;
+    const bool destination = last && replace && x.stops[i].routeIdx == end;
+    Sim::RouteWS query;
+    if (s.rtViaSucc.empty()) s.buildRoutingGraph();
+    query.queryTime = STEPS2TIME(s.now);
+    query.staticEffort = x.routingMode != 1;
+    if (!query.staticEffort) s.routingInitWeights();
+    std::vector<int> before, after;
+    if (!s.routeComputePos(from, startPos + (repeat ? POSITION_EPS : 0.), target, st.endPos, v, before, query))
+        throw stopFailure(x, replace, "no route found from edge '" + s.net.edges[from].id +
+                          "' to stop edge '" + s.net.edges[target].id + "'");
+    if (!destination && !s.routeComputePos(target, st.endPos, to, endPos, v, after, query))
+        throw stopFailure(x, replace, "no route found from stop edge '" + s.net.edges[target].id +
+                          "' to edge '" + s.net.edges[to].id + "'");
+    if (destination && x.arrivalLane >= static_cast<int>(s.net.edges[target].lanes.size()))
+        throw Error("Invalid arrival lane for the new stop destination");
+    StopPlan plan;
+    plan.edges.assign(route.begin() + current, route.begin() + first);
+    plan.edges.insert(plan.edges.end(), before.begin(), before.end());
+    st.routeIdx = current + static_cast<int>(plan.edges.size()) - 1;
+    if (!destination) {
+        plan.edges.insert(plan.edges.end(), after.begin() + 1, after.end());
+        plan.edges.insert(plan.edges.end(), route.begin() + end + 1, route.end());
+    }
+    const int shift = current + static_cast<int>(plan.edges.size()) - static_cast<int>(route.size());
+    plan.stops.assign(x.stops.begin(), x.stops.begin() + i);
+    plan.stops.push_back(std::move(st));
+    for (auto it = x.stops.begin() + next; it != x.stops.end(); ++it) {
+        plan.stops.push_back(*it);
+        plan.stops.back().routeIdx += shift;
+    }
+    return plan;
+}
 }  // namespace
 
 // @traci vehicle getStops getNextStops
@@ -237,7 +294,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
         throw stopFailure(x, replace, replace ? "cannot replace reached stop" :
                                                 "cannot insert stop before the currently reached stop");
     if (teleport || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()))
-        throw Error("Expected an on-route stop without teleport");
+        throw Error("Expected a timed road stop without teleport");
     for (const Stop& other : x.stops) {
         requireTimed(s, other);
         if (other.reached) throw Error("Cannot edit stops while stopped");
@@ -252,40 +309,39 @@ void TraciSession::setStop(int v, int var, Reader& in) {
         st.duration = stopTime(duration);
         if (until != tc::INVALID_DOUBLE_VALUE) st.until = stopTime(until);
         st.routeIdx = s.stopRouteIndex(x, s.kin[v].type, s.routes[x.route], st, i ? &x.stops[i-1] : nullptr);
-        if (st.routeIdx < x.routeIdx || (x.status == VehStatus::RUNNING && st.routeIdx == x.routeIdx &&
-            (s.isInternal(s.kin[v].lane) || st.endPos < s.kin[v].pos + s.cfBrakeGap(v, s.kin[v].speed))))
-            throw Error("Stop outside the remaining route or too close to brake");
-        const int next = i + (replace ? 1 : 0);
-        if (next < (int)x.stops.size() && (x.stops[next].routeIdx < st.routeIdx ||
-            (x.stops[next].routeIdx == st.routeIdx && x.stops[next].endPos < st.endPos)))
-            throw Error("Stop would require a detour");
-        if (!replace) {
-            x.stops.insert(x.stops.begin() + i, std::move(st));
-        } else if (x.stops[i].lane == st.lane && x.stops[i].endPos == st.endPos) {
+        const bool same = replace && x.stops[i].lane == st.lane && x.stops[i].endPos == st.endPos;
+        if (i && !replace && x.stops[i-1].routeIdx == st.routeIdx && x.stops[i-1].endPos == st.endPos) {
+            const auto& route = s.routes[x.route];
+            auto again = std::find(route.begin() + st.routeIdx + 1, route.end(), l.edge);
+            st.routeIdx = again == route.end() ? -1 : static_cast<int>(again - route.begin());
+        }
+        const bool beyond = i < n && (x.stops[i].routeIdx < st.routeIdx ||
+            (x.stops[i].routeIdx == st.routeIdx && x.stops[i].endPos < st.endPos));
+        const int origin = i ? x.stops[i-1].routeIdx : indexed ? s.rerouteOriginIdx(v) : x.routeIdx;
+        if (same) {
+            st.routeIdx = x.stops[i].routeIdx;
             x.stops[i] = std::move(st);
+        } else if (!replace && !beyond && st.routeIdx >= origin) {
+            if (x.status == VehStatus::RUNNING && st.routeIdx == x.routeIdx &&
+                (s.isInternal(s.kin[v].lane) || st.endPos < s.kin[v].pos + s.cfBrakeGap(v, s.kin[v].speed)))
+                throw Error("Stop outside the remaining route or too close to brake");
+            x.stops.insert(x.stops.begin() + i, std::move(st));
         } else {
-            // MSBaseVehicle::replaceStop invalidates the stop iterator even
-            // on an unchanged path, generating a new private route and ID.
-            if (x.stops[i].routeIdx != st.routeIdx || x.exr().fullRoute >= 0 ||
-                (x.status == VehStatus::RUNNING && s.isInternal(s.kin[v].lane)))
-                throw Error("A replacement must stay on the same route edge");
+            if (!indexed) throw Error("Stop outside the remaining route or too close to brake");
+            auto plan = planStop(s, v, i, replace, std::move(st));
             const int old = x.route;
             const bool pending = x.status == VehStatus::PENDING;
-            const auto& route = s.routes[old];
-            std::vector<int> edges(route.begin() + (pending ? 0 : x.routeIdx), route.end());
             makePrivateRoute(v);
             const size_t records = x.exr().replacedRoutes.size();
-            Stop original = std::move(x.stops[i]);
-            x.stops[i] = std::move(st);
-            if (!s.replaceRouteEdges(v, edges, pending, x.routeIdx, true)) {
-                x.stops[i] = std::move(original);
+            if (!s.replaceRouteEdges(v, plan.edges, pending, x.routeIdx, true, -1, &plan.stops)) {
                 if (old != x.route) { s.routes.pop_back(); routeNames.pop_back(); x.route = old; }
                 throw Error("Unable to update stop route");
             }
             x.editControl().privateRoute = true;
             if (x.exr().replacedRoutes.size() > records)
-                x.ex().replacedRoutes.back().reason = "traci:replaceStop";
+                x.ex().replacedRoutes.back().reason = replace ? "traci:replaceStop" : "traci:insertStop";
             routeNames[x.route] = "!" + x.id + "!var#" + std::to_string(x.nReroutes);
+            if (pending) s.resolveArrival(v);
         }
         recordStop(s, v, x.stops.at(i));
     }

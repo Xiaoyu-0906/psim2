@@ -1602,7 +1602,8 @@ public:
     const std::vector<int>& stopAlternatives(const Veh& x, int stop) const;  // MSNet::getStoppingPlaceAlternatives
     int rerouteOriginIdx(int v) const;
     bool reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge = -1, bool silent = false, int rerouter = -1);
-    bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false, int rerouter = -1);
+    bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false, int rerouter = -1,
+                           std::vector<Stop>* editedStops = nullptr);
     void deviceReroute(int v, bool onInit, RouteWS& ws);
     void preInsertionReroutes();
     void periodicReroutes();

@@ -10,6 +10,8 @@
 
 ### Running SUMO scenarios
 
+- Route to and from inserted or replacement stops. Reject unreachable stops before modifying the schedule or a shared route.
+
 - Accept timed on-route bus stops in TraCI, validate indexed stops and include dynamic lane and bus stops in vehicle route output.
 
 - Run `.sumocfg` files or network and demand files with `psim2-sumo`. The launcher handles configuration-relative paths, command-line overrides, additive lists, additional-file includes and a shared conversion cache.
