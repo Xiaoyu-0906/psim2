@@ -130,10 +130,12 @@ class TestStops(unittest.TestCase):
         import subprocess
         import traci
 
-        def observe(binary, threads, operation):
+        def observe(binary, threads, operation, train=False):
             output = folder / "output.xml"
             args = [str(binary), "-n", str(folder / "grid.xml"), "-r", str(folder / "routes.xml"),
                     "--time-to-teleport.disconnected", "1", "--no-step-log", "--vehroute-output", str(output)]
+            if train:
+                args.extend(["-a", str(folder / "station.xml")])
             if threads:
                 args.extend(["--threads", str(threads)])
             traci.start(args, numRetries=5)
@@ -141,7 +143,11 @@ class TestStops(unittest.TestCase):
             history = []
             try:
                 traci.simulationStep()
-                getattr(v, operation)("car", 0, "A2B2", 70, duration=3, teleport=1)
+                if train:
+                    getattr(v, operation)("car", 0, "platform", flags=traci.constants.STOP_BUS_STOP,
+                                          duration=3, teleport=1)
+                else:
+                    getattr(v, operation)("car", 0, "A2B2", 70, duration=3, teleport=1)
                 history.append((v.getRoute("car"), repr(v.getStops("car"))))
                 for _ in range(140):
                     if "car" not in v.getIDList():
@@ -168,6 +174,18 @@ class TestStops(unittest.TestCase):
                 self.assertEqual(len(ref[1]), 2)
                 for n in (1, 4):
                     self.assertEqual(ref, observe(LAUNCHER, n, command))
+
+            (folder / "station.xml").write_text(
+                '<additional><trainStop id="platform" lane="A2B2_0" startPos="60" endPos="70"/></additional>')
+            (folder / "routes.xml").write_text(
+                '<routes><vType id="train" vClass="rail" length="5" sigma="0" speedDev="0"/>'
+                '<vehicle id="car" type="train" depart="0"><route edges="A0A1 A1B1 B1C1 C1C2"/>'
+                '<stop lane="B1C1_0" endPos="70" duration="3"/></vehicle></routes>')
+            for command in ("insertStop", "replaceStop"):
+                ref = observe(SUMO, None, command, train=True)
+                self.assertEqual(len(ref[1]), 2)
+                for n in (1, 4):
+                    self.assertEqual(ref, observe(LAUNCHER, n, command, train=True))
 
     def test_cancel_and_brake(self):
         import traci

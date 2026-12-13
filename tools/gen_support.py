@@ -57,7 +57,8 @@ def traci_document():
                   "", "The TCP server also writes rejected commands to standard error with their command ID. The local adapter returns the client error without a separate server log.",
                   "", "## Vehicle control", "",
                   "Changes apply between steps. TCP and the in-process adapter use the same command handlers. "
-                  "Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options "
+                  "Use instantaneous lane changes and ordinary road vehicles, except for the station edits below. "
+                  "Commands with unsupported options "
                   "raise a TraCI error. The tests use fixed initial speed factors and zero driver noise.",
                   "", "Speed targets must be at most 10,000 m/s. Vehicle and lane maximum speeds range from 0.01 to "
                   "10,000 m/s. A lane can also have a limit of zero. Positive speed factors range from 0.01 to 1,000. "
@@ -88,7 +89,8 @@ def traci_document():
                   "by index. Detours use the previous and next stops as routing boundaries. Remove a stop with "
                   "an empty edge ID and teleport=0. Timed stops accept ordinary lanes and bus stops (STOP_BUS_STOP). "
                   "With teleport=1 an off-route insertion can leave a disconnected route. Replacement adds a jump "
-                  "waypoint. Wait for the waypoint to clear before further edits. Custom jumps, other flags and "
+                  "waypoint. Running trains also accept these two teleport=1 operations for named stations. "
+                  "Wait for the waypoint to clear before further edits. Custom jumps, other flags and "
                   "parking are unsupported. Finish a reached stop before editing the schedule. Query upcoming stops, "
                   "including station IDs. Before reaching one, read its edge, lane, station and positions, set a "
                   "lane stop's startPos, and read or set duration, until and arrival in seconds. Resume requires a "

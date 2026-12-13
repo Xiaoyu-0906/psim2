@@ -308,7 +308,9 @@ void TraciSession::setStop(int v, int var, Reader& in) {
     if (indexed && !remove && i == 0 && s.isStopped(v))
         throw stopFailure(x, replace, replace ? "cannot replace reached stop" :
                                                 "cannot insert stop before the currently reached stop");
-    if (teleport > 1 || (remove && teleport) || s.sublane || isRailway(x.vclass))
+    if (isRailway(x.vclass) && (x.status != VehStatus::RUNNING || teleport != 1 || st.busStop < 0))
+        throw Error("Rail stop edits require a running train, a named station and teleport=1");
+    if (teleport > 1 || (remove && teleport) || s.sublane)
         throw Error("Expected a timed road stop or a simple stop removal");
     for (const Stop& other : x.stops) {
         requireTimed(s, other);
