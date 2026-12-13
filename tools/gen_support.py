@@ -18,7 +18,7 @@ def options_document():
             "or that contain calibrators, WAUTs or vaporizers, require "
             "`--psim2.allow-unsupported` to continue without them. "
             "See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic "
-            "statistics, discrete lane changes and additional file includes.", "",
+            "statistics, discrete lane changes and additional file includes. See [checkpoints](STATE.md) for state option limits.", "",
             "Discrete lane changes produce only a change event. As in SUMO, "
             "`--lanechange-output.started` and `--lanechange-output.ended` add no events in that mode. "
             "Lane change output with sublane or continuous motion remains unsupported.", "",
@@ -53,7 +53,7 @@ def traci_document():
         lines.append("| " + domain + " | " + ", ".join("`" + n + "`" for n in sorted(names)) + " |")
     lines.extend(["", "Subscriptions cover simple getters without extra arguments. Use direct queries for "
                   "leader, driving distance, stops with a limit and parameter lookups. Traffic light installation accepts fixed-time "
-                  "programs. Context subscriptions, multiple clients and reload are outside this interface.",
+                  "programs. See [checkpoints](STATE.md) for saveState and loadState. Context subscriptions, multiple clients and traci.load are outside this interface.",
                   "", "The TCP server also writes rejected commands to standard error with their command ID. The local adapter returns the client error without a separate server log.",
                   "", "## Vehicle control", "",
                   "Changes apply between steps. TCP and the in-process adapter use the same command handlers. "

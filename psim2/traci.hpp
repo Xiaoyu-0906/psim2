@@ -16,14 +16,6 @@ constexpr double MAX_CLIENT_TAU = 1e4;           // s
 constexpr double MIN_CLIENT_SPEED_FACTOR = 1e-2;
 constexpr double MAX_CLIENT_SPEED_FACTOR = 1e3;
 
-struct TraciProgram {
-    std::string id;
-    int type = tc::TRAFFICLIGHT_TYPE_STATIC;
-    std::vector<Phase> phases;
-    std::vector<std::pair<std::string,std::string>> params;
-    TLSRT runtime;
-};
-
 class TraciSession {
 public:
     explicit TraciSession(Sim& sim);
@@ -31,10 +23,10 @@ public:
     wire::Writer dispatch(wire::Reader commands);
     void serve(int fd);
 private:
-    struct Sub { int domain; std::string id; double begin, end; std::vector<int> vars; };
+    using Sub = Subscription;
     Sim& s;
     bool closed = false;
-    std::vector<std::string> routeNames;
+    std::vector<std::string>& routeNames = s.client.routeNames;
     wire::Writer getStops(int v, bool full, int limit) const;
     wire::Writer getStopParameter(int v, wire::Reader& in) const;
     void setStop(int v, int var, wire::Reader& in);
@@ -44,8 +36,8 @@ private:
     void makePrivateRoute(int v);
     void changeRoute(int v, int var, wire::Reader& in);
     static void prepareRouter(Sim& sim, int v, Sim::RouteWS& query);
-    std::vector<Sub> subscriptions;
-    std::map<std::pair<int,std::string>, TraciProgram> inactivePrograms;
+    std::vector<Sub>& subscriptions = s.client.subscriptions;
+    std::map<std::pair<int,std::string>, TraciProgram>& inactivePrograms = s.client.inactivePrograms;
     wire::Writer get(int domain, int var, const std::string& id) const;
     wire::Writer getVehicle(int v, int var, wire::Reader* args = nullptr) const;
     void setVehicle(int v, int var, wire::Reader& in);

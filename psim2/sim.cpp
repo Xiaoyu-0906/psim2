@@ -409,6 +409,8 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
 }
 
 void Sim::load(const std::string& file) {
+    stateScene = file;
+    const bool identify = opt.interactive() || opt.state.scheduled() || !opt.state.load.empty();
     LineReader in(file);
     std::string line;
     // the vehicles are counted first: one allocation instead of the doubling growth (peak memory)
@@ -425,6 +427,7 @@ void Sim::load(const std::string& file) {
     std::vector<std::string> tok;
     while (in.getline(line)) {
         ++lineNumber;
+        if (identify) sceneCRC = crc32(sceneCRC, reinterpret_cast<const Bytef*>(line.c_str()), line.size() + 1);
         if (line.empty() || line[0] == '#') {
             continue;
         }
@@ -489,7 +492,7 @@ void Sim::load(const std::string& file) {
             j = k;
         }
     }
-    if (!opt.interactive()) std::unordered_map<std::string, int>().swap(routeIdx);
+    if (!opt.interactive() && !opt.state.scheduled()) std::unordered_map<std::string, int>().swap(routeIdx);
     // MSNet::addStoppingPlace: named stopping places (train stops count as bus stops)
     for (int b = 0; b < (int)busStops.size(); ++b) {
         if (!busStops[b].name.empty()) {
@@ -620,12 +623,9 @@ void Sim::load(const std::string& file) {
     // update unless the update method was given
     if (!opt.ballisticSet) {
         bool longActionSteps = opt.defaultActionStepLengthSet;
-        for (int v = 0; v < (int)veh.size() && !longActionSteps; ++v) {
-            longActionSteps = actionStepLength(v) != DELTA_T;
-        }
-        for (const FlowDef& f : flows) {
-            longActionSteps = longActionSteps || (f.type >= 0 && typeActionStepLength(types[f.type]) != DELTA_T);
-        }
+        // MSVehicleType::check runs on declaration, including distribution
+        // members not sampled by any of the vehicles in this run.
+        for (const auto& t : types) longActionSteps |= typeActionStepLength(t) != DELTA_T;
         if (longActionSteps) {
             BALLISTIC = true;
         }
@@ -1837,11 +1837,18 @@ void Sim::beginRun() {
         sumFile = openOutput("summary.csv");
         std::fprintf(sumFile, "time,inserted,running,waiting,arrived,teleports,halting,meanSpeed\n");
     }
+    if (!opt.state.load.empty()) {
+        loadState(opt.state.load);
+        // CLI transformations apply once, never to a later TraCI reset.
+        opt.state.offsetSet = false;
+        opt.state.remove.clear();
+    }
     runStarted = nowSec();
 }
 
 // now is the beginning of the next step between calls. Output inside stepOnce uses the step just executed.
 bool Sim::advance() {
+    if (opt.state.scheduled()) scheduledState();
     stepOnce();
     peakRunning = std::max(peakRunning, running.size());
     vehicleSteps += running.size();

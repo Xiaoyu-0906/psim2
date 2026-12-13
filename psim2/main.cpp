@@ -15,6 +15,8 @@ int main(int argc, char** argv) {
                           "  [--deterministic-speedfactor] [--trace VEH] [--sumo-order (forces one thread)]\n"
                           "  [--edgedata-period S] [--summary-period S (0 = off)] [--edits FILE] [--lc-levels|--lc-single] [--parallel-min-vehicles N]\n"
                           "  [--pedestrian.<SUMO option> VALUE] [--device.rerouting.<option> VALUE] [--weights.minor-penalty S]\n"
+                          "  [--save-state.times LIST] [--save-state.files LIST] [--save-state.period S] [--save-state.prefix PATH]\n"
+                          "  [--load-state FILE] [--load-state.offset S] [--load-state.remove-vehicles IDS]\n"
                           "  [--weights.turnaround-penalty S]\n");
     };
     if (argc < 2) {

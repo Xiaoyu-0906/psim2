@@ -12,11 +12,7 @@
 namespace ps {
 
 // SUMO's vehicle class names in bit order
-SVCPermissions vclassFromName(const std::string& name) {
-    if (name == "ignoring") {
-        return 0;  // SVC_IGNORING
-    }
-    static const char* names[] = {
+static constexpr const char* vehicleClasses[] = {
         "private",
         "emergency",
         "authority",
@@ -50,8 +46,20 @@ SVCPermissions vclassFromName(const std::string& name) {
         "drone",
         "custom1",
         "custom2"};
-    for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i) {
-        if (name == names[i]) {
+
+const char* vclassName(SVCPermissions value) {
+    if (value == 0) return "ignoring";
+    for (size_t i = 0; i < std::size(vehicleClasses); ++i)
+        if (value == (1LL << i)) return vehicleClasses[i];
+    throw std::runtime_error("invalid vehicle class " + std::to_string(value));
+}
+
+SVCPermissions vclassFromName(const std::string& name) {
+    if (name == "ignoring") {
+        return 0;  // SVC_IGNORING
+    }
+    for (int i = 0; i < (int)std::size(vehicleClasses); ++i) {
+        if (name == vehicleClasses[i]) {
             return 1LL << i;
         }
     }

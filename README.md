@@ -14,7 +14,7 @@ psim2 is an independent, experimental project. It is not affiliated with the Ecl
 
 ## Build
 
-psim2 builds on Linux and macOS. It needs Make, a C++17 compiler, POSIX threads and the zlib headers and library. The Makefile uses `clang++` on macOS and `g++` elsewhere; set `CXX` to choose another compiler.
+psim2 builds on Linux and macOS. It needs Make, a C++17 compiler, POSIX threads and development headers and libraries for zlib and Expat. The Makefile uses `clang++` on macOS and `g++` elsewhere; set `CXX` to choose another compiler.
 
 ```sh
 make -C psim2 -j4
@@ -33,7 +33,7 @@ mkdir -p work/grid
 wc -l work/grid/fcd.csv work/grid/tripinfo.csv
 ```
 
-`fcd.csv` has 7,244 lines (7,243 vehicle states and a header) and `tripinfo.csv` has 114 (113 trips and a header). `--out` is a filename prefix, so keep the trailing slash. [Native scenes and diagnostics](docs/ENVIRONMENT.md) lists the native options and shows how to convert SUMO files to a `.psim2` scene.
+`fcd.csv` has 7,244 lines (7,243 vehicle states and a header) and `tripinfo.csv` has 114 (113 trips and a header). `--out` is a filename prefix, so keep the trailing slash. [Checkpoints](docs/STATE.md) describes exact restarts and SUMO snapshot interchange. [Native scenes and diagnostics](docs/ENVIRONMENT.md) lists the native options and shows how to convert SUMO files to a `.psim2` scene.
 
 ### Run a SUMO configuration
 
@@ -89,7 +89,7 @@ PY
 
 Eight fixed-driver examples in [the vehicle tests](tests/test_traci_vehicle.py) compare step-by-step observations with SUMO. The [stop tests](tests/test_traci_stops.py) also cover changes to a live schedule, repeated visits and route output. See [the command table](docs/TRACI.md) for restrictions on individual calls.
 
-Of 168 SUMO 1.28.0 TraCI scripts selected by [the comparison tool](tools/traci_official.py), 43 matched every expected output stream with the original driving parameters. Another 64 finished with differences, 46 exited with errors and 15 timed out. This measures complete scenarios in that selection. A supported command can still produce a different trace because of speed sampling, driver imperfection or lane-change order. The launcher retains the endpoint in port-conflict errors. State files, some output options and several stop and vehicle parameters remain unsupported.
+In a baseline before checkpoint support, of 168 SUMO 1.28.0 TraCI scripts selected by [the comparison tool](tools/traci_official.py), 43 matched every expected output stream with the original driving parameters. Another 64 finished with differences, 46 exited with errors and 15 timed out. This measures complete scenarios in that selection. A supported command can still produce a different trace because of speed sampling, driver imperfection or lane-change order. The launcher retains the endpoint in port-conflict errors. Some output options and several stop and vehicle parameters remain unsupported.
 
 The optional [in-process adapter](docs/INPROCESS.md) runs the engine inside the Python process instead of behind a socket. It supports one session per process. Enable it only for the command that needs it:
 
@@ -119,7 +119,7 @@ PY
 | [TraCI API 22](docs/TRACI.md) | Vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
 | Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
-**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch, state save and restore, A* and CH routing, parking maneuvers, opposite-direction overtaking, two-way left-turn lanes, NEMA, delay-based signals and custom phase conditions, mesoscopic simulation, emissions and noise output, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options and additional-file elements instead of ignoring them.
+**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch, A* and CH routing, parking maneuvers, opposite-direction overtaking, two-way left-turn lanes, NEMA, delay-based signals and custom phase conditions, mesoscopic simulation, emissions and noise output, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options and additional-file elements instead of ignoring them.
 
 ## Agreement with SUMO
 

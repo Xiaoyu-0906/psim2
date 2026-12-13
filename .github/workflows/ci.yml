@@ -36,11 +36,11 @@ jobs:
             message=$(python3 tools/bestrun.py sumo 1 2>&1) || rc=$?
             [[ $rc == 1 && $message == *PSIM2_BEST_DIR* && $message != *Traceback* ]]
           done
-      - name: Check zlib headers and library
+      - name: Check Expat and zlib headers and library
         shell: bash
         run: |
-          printf '%s\n' '#include <zlib.h>' 'int main() { return zlibVersion() == nullptr; }' |
-            "$CXX" -std=c++17 -x c++ - -lz -o "$RUNNER_TEMP/check-zlib"
+          printf '%s\n' '#include <expat.h>' '#include <zlib.h>' 'int main() { return !XML_ExpatVersion() || !zlibVersion(); }' |
+            "$CXX" -std=c++17 -x c++ - -lz -lexpat -o "$RUNNER_TEMP/check-zlib"
           "$RUNNER_TEMP/check-zlib"
       - name: Build
         shell: bash

@@ -26,7 +26,7 @@ import sumo_check
 HERE = Path(__file__).resolve().parent
 XML_OUTPUTS = ("tripinfo-output", "fcd-output", "summary-output", "edgedata-output", "lanedata-output",
                "vehroute-output", "stop-output", "lanechange-output", "person-summary-output", "statistic-output")
-FILE_LISTS = ("route-files", "additional-files", "weight-files")
+FILE_LISTS = ("route-files", "additional-files", "weight-files", "save-state.files")
 
 
 class Option(NamedTuple):
@@ -448,7 +448,18 @@ def apply_output_prefix(v, prefix):
         if prefix and v.get(name) and not special_file(name, v[name]):
             path = Path(v[name])
             v[name] = os.path.normpath(str(path.parent) + os.sep + prefix + path.name)
+    if prefix and ("save-state.period" in v or "save-state.times" in v):
+        path = Path(v.get("save-state.prefix", "state"))
+        v["save-state.prefix"] = os.path.normpath(str(path.parent) + os.sep + prefix + path.name)
+        if v.get("save-state.files"):
+            files = (Path(f) for f in v["save-state.files"].split(","))
+            v["save-state.files"] = ",".join(os.path.normpath(str(p.parent) + os.sep + prefix + p.name)
+                                             for p in files)
     outputs = [v[k] for k in XML_OUTPUTS if v.get(k)]
+    if v.get("save-state.files"):
+        outputs.extend(v["save-state.files"].split(","))
+    if v.get("load-state") in outputs:
+        raise ValueError("A state input must be separate from explicitly named outputs.")
     if len(set(outputs)) != len(outputs):
         raise ValueError("Each SUMO XML output must have its own filename.")
 
@@ -542,6 +553,8 @@ def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
     for name in ("begin", "end"):
         if name in v:
             engine.extend(["--" + name, v[name]])
+            if name == "begin" and "load-state" in v:
+                continue  # The snapshot may contain vehicles that departed before begin.
             if float(v[name]) >= 0 and (name != "end" or not (embedded or int(v.get("remote-port", 0)))):
                 flags.extend(["--" + name, v[name]])
     seed = str(secrets.randbits(31)) if v.get("random") == "true" else v.get("seed", "23423")

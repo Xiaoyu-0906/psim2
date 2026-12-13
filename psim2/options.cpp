@@ -35,6 +35,11 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
             return std::string(argv[++i]);
         };
         if (a == "--sumo-mode") o.sumoMode = true;
+        else if (a == "--save-state.rng") o.state.rng = true;
+        else if (a == "--save-state.transportables") o.state.transportables = true;
+        else if (a == "--save-state.constraints") o.state.constraints = true;
+        else if (a.rfind("--save-state.", 0) == 0 || a == "--load-state" || a.rfind("--load-state.", 0) == 0)
+            o.state.parse(a, next());
         else if (a == "--no-warnings") o.noWarnings = true;
         else if (a == "--parallel-min-vehicles") {
             o.parallelMinVehicles = std::stoi(next());
@@ -86,7 +91,7 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         }
         else if (a == "--seed") o.seed = std::stoull(next());
         else if (a == "--threads") o.threads = std::stoi(next());
-        else if (a == "--begin") o.begin = std::stod(next());
+        else if (a == "--begin") { o.begin = std::stod(next()); o.state.beginSet = true; }
         else if (a == "--end") o.end = std::stod(next());
         else if (a == "--out") o.outPrefix = next();
         else if (a == "--time-to-teleport") o.timeToTeleport = std::stod(next());
@@ -107,6 +112,13 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         else if (a == "--sumo-order") o.sumoOrder = true;
         else if (a == "--step-method.ballistic") {
             ps::BALLISTIC = true;
+            if (i + 1 < argc) {
+                const std::string value = argv[i + 1];
+                if (value == "true" || value == "1" || value == "false" || value == "0") {
+                    ps::BALLISTIC = value == "true" || value == "1";
+                    ++i;
+                }
+            }
             o.ballisticSet = true;
         } else if (a == "--default.action-step-length") {
             o.defaultActionStepLength = std::stod(next());
@@ -200,6 +212,8 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
             throw std::runtime_error("unknown option " + a);
         }
     }
+    if (!o.state.files.empty() && o.state.times.size() != o.state.files.size())
+        throw std::runtime_error("Wrong number of state file names!");
     if (o.xmlFcdAcceleration && (o.lateralResolution > 0 || o.laneChangeDuration > 0))
         throw std::runtime_error("--fcd-output.acceleration currently requires discrete lane changes.");
     // MSDevice_Routing::checkOptions

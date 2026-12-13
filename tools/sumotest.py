@@ -49,7 +49,7 @@ OUTPUT_OPTIONS = {"--tripinfo-output", "--vehroutes", "--fcd-output", "--summary
                   "--edgedata-output", "--lanedata-output", "--link-output", "--person-summary-output", "--collision-output",
                   "--railsignal-block-output", "--railsignal-vehicle-output", "--deadlock-output", "--amitran-output", "--full-output", "--battery-output",
                   "--elechybrid-output", "--chargingstations-output", "--vtk-output", "--personinfo-output",
-                  "--log", "-l", "--message-log", "--error-log", "--save-state.times", "--save-state.files",
+                  "--log", "-l", "--message-log", "--error-log",
                   "--save-configuration", "-C", "--write-license", "--output-prefix", "--precision", "--human-readable-time",
                   "--fcd-output.attributes", "--fcd-output.geo", "--fcd-output.signals", "--fcd-output.distance",
                   "--device.fcd.explicit", "--device.fcd.begin", "--device.fcd.end", "--device.fcd.period",
@@ -371,6 +371,18 @@ def prepare(test, work, keep_sigma=True, derand=False):
         v = nxt if nxt is not None and (not nxt.startswith("-") or re.match(r"^-[0-9.]", nxt)) else None
         if a in SKIP and SKIP[a](v if v is not None else "true"):
             return "SKIP " + SKIP[a](v if v is not None else "true")
+        if a.startswith(("--save-state.", "--load-state")):
+            # Exercise the state machinery on both sides. This harness compares
+            # subsequent trajectories, not serialized bytes across engines.
+            pair = [a] if v is None else [a, v]
+            p.sumo += pair
+            if a in ("--save-state.rng", "--save-state.constraints", "--save-state.transportables"):
+                if v is None or v in ("true", "1"):
+                    p.psim.append(a)
+            else:
+                p.psim += pair
+            i += len(pair)
+            continue
         if a in OUTPUT_OPTIONS:
             if a == "--railsignal-block-output":
                 p.blocks = True  # (compared as well)
@@ -391,6 +403,11 @@ def prepare(test, work, keep_sigma=True, derand=False):
             else:
                 p.sumo.append(a)
                 i += 1
+            continue
+        if a == "--step-method.ballistic" and v in ("false", "0"):
+            p.sumo += [a, v]
+            p.psim += [a, v]
+            i += 2
             continue
         if a in PSIM_FLAGS and (v is None or v in ("true", "1")):
             p.sumo.append(a)
@@ -450,7 +467,7 @@ def prepare(test, work, keep_sigma=True, derand=False):
             p.psim += [PSIM_OPTIONS[a], v]
             if a == "--seed":
                 p.psim += ["--sumo-seed", v]  # SUMO's hash randomness (vehicle random seeds)
-            if PSIM_OPTIONS[a] == "--begin":
+            if PSIM_OPTIONS[a] == "--begin" and "--load-state" not in expanded:
                 p.conv += ["--begin", v]  # vehicles departing before the begin are dropped
         elif a in CONV_OPTIONS:
             p.conv += [CONV_OPTIONS[a], v]

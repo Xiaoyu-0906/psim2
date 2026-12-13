@@ -993,7 +993,7 @@ void Sim::loadRoutesStep() {
                          : std::max(nextBuildTime == -TIME_MAX ? -TIME_MAX : nextBuildTime + TIME2STEPS(opt.routeSteps), now);
     while (buildCursor < fileVehicles && routeLastDepart <= loadMax) {
         const int v = (int)buildCursor++;
-        if (veh[v].fromFlow()) {
+        if (veh[v].fromFlow() || veh[v].status == VehStatus::REMOVED) {
             continue;
         }
         // SUMORouteHandler::registerLastDepart: public transport (a line) is read in advance, its departure does

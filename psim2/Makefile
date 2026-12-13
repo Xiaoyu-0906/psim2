@@ -16,12 +16,18 @@ OBJ := $(SRC:%.cpp=build/%.o)
 
 all: psim2
 
+STATE := state.cpp state_public.cpp state_xml.cpp state_archive.cpp state_import.cpp state_adjust.cpp
+SRC += $(STATE)
+OBJ += $(STATE:%.cpp=build/%.o)
+$(foreach dir,build build/tsan build/pic,$(addprefix $(dir)/,$(STATE:.cpp=.o))): state.hpp
+build/state_archive.o build/tsan/state_archive.o build/pic/state_archive.o: state_fields.inc state_codec.hpp
+
 build/%.o: %.cpp $(HDR)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -pthread -c -o $@ $<
 
 psim2: $(OBJ)
-	$(CXX) $(CXXFLAGS) -pthread -o $@ $(OBJ) -lz
+	$(CXX) $(CXXFLAGS) -pthread -o $@ $(OBJ) -lz -lexpat
 
 # Optional local TraCI library. Mach-O already uses position-independent code.
 .PHONY: inprocess
@@ -40,7 +46,7 @@ build/pic/%.o: %.cpp $(HDR)
 endif
 inprocess: $(LIB)
 $(LIB): $(LIBOBJ)
-	$(CXX) $(CXXFLAGS) -pthread $(SHARED) -o $@ $^ -lz
+	$(CXX) $(CXXFLAGS) -pthread $(SHARED) -o $@ $^ -lz -lexpat
 
 TSANFLAGS := -O1 -g -std=c++17 -fsanitize=thread -pthread
 build/tsan/%.o: %.cpp $(HDR)
@@ -48,10 +54,10 @@ build/tsan/%.o: %.cpp $(HDR)
 	$(CXX) $(TSANFLAGS) -c -o $@ $<
 
 psim2-tsan: $(SRC:%.cpp=build/tsan/%.o)
-	$(CXX) $(TSANFLAGS) -o $@ $^ -lz
+	$(CXX) $(TSANFLAGS) -o $@ $^ -lz -lexpat
 
-psim2-debug: $(SRC) $(HDR)
-	$(CXX) -O0 -g -std=c++17 -fsanitize=address,undefined -pthread -o $@ $(SRC) -lz
+psim2-debug: $(SRC) $(HDR) state_codec.hpp state_fields.inc state.hpp
+	$(CXX) -O0 -g -std=c++17 -fsanitize=address,undefined -pthread -o $@ $(SRC) -lz -lexpat
 
 clean:
 	rm -rf build psim2 psim2-tsan psim2-debug *.dSYM

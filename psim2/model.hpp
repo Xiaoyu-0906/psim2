@@ -23,6 +23,7 @@
 #include <unordered_map>
 
 #include "cf.hpp"
+#include "traci_constants.hpp"
 #include "vehicle_control.hpp"
 #include "net.hpp"
 #include "xml_output.hpp"
@@ -683,7 +684,36 @@ int parseInsertionChecks(const std::string& s);
 void parseVehicleDefinitions(Veh& x, const std::string& dl, const std::string& ds, const std::string& dp,
                              const std::string& ap, const std::string& al, const std::string& as);
 
+struct TraciProgram {
+    std::string id;
+    int type = tc::TRAFFICLIGHT_TYPE_STATIC;
+    std::vector<Phase> phases;
+    std::vector<std::pair<std::string,std::string>> params;
+    TLSRT runtime;
+};
+
+struct Subscription { int domain; std::string id; double begin, end; std::vector<int> vars; };
+struct ClientState {
+    bool initialized = false;
+    std::vector<std::string> routeNames;
+    std::vector<Subscription> subscriptions;
+    std::map<std::pair<int,std::string>, TraciProgram> inactivePrograms;
+};
+
+struct StateOptions {
+    std::string load, prefix = "state", suffix = ".xml.gz";
+    std::vector<std::string> files, remove;
+    std::vector<Time> times;
+    Time period = -1, offset = 0;
+    int keep = 0, precision = 2;
+    bool rng = false, transportables = false, constraints = false;
+    bool offsetSet = false, beginSet = false;
+    bool scheduled() const { return !times.empty() || period > 0; }
+    void parse(const std::string& name, const std::string& value);
+};
+
 struct Options {
+    StateOptions state;
     uint64_t seed = 42;
     int threads = 1;
     double begin = 0;
@@ -967,6 +997,13 @@ public:
     void loadRecord(const std::vector<std::string>& tok, size_t line);
     void run();
     void beginRun();
+    void saveState(const std::string& path);
+    void loadState(const std::string& path);
+    void scheduledState();
+    std::deque<std::string> periodicFiles;
+    std::string stateScene;
+    uint32_t sceneCRC = 0;
+    ClientState client;
     bool advance();
     void finishRun();
     double runStarted = 0, vehicleSteps = 0;

@@ -12,9 +12,9 @@ route-files	FILE	r routes	launcher		input
 additional-files	FILE	a additional	launcher		input
 weight-files	FILE	w weights	convert		input
 weight-attribute	STR	measure x	unsupported	traveltime	input
-load-state	FILE		unsupported		input
-load-state.offset	TIME		unsupported	0	input
-load-state.remove-vehicles	STR[]		unsupported		input
+load-state	FILE		engine		input
+load-state.offset	TIME		engine	0	input
+load-state.remove-vehicles	STR[]		engine		input
 junction-taz	BOOL		convert	false	input
 write-license	BOOL		unsupported	false	output
 write-metadata	BOOL		unsupported	false	output
@@ -107,23 +107,23 @@ edgedata-output	FILE		launcher		output
 lanedata-output	FILE		launcher		output
 statistic-output	FILE	statistics-output	engine		output
 deadlock-output	FILE		unsupported		output
-save-state.times	STR[]		unsupported		output
-save-state.period	TIME		unsupported	-1	output
-save-state.period.keep	INT		unsupported	0	output
-save-state.prefix	FILE		unsupported	state	output
-save-state.suffix	STR		unsupported	.xml.gz	output
-save-state.files	FILE		unsupported		output
-save-state.rng	BOOL		unsupported	false	output
-save-state.transportables	BOOL		unsupported	false	output
-save-state.constraints	BOOL		unsupported	false	output
-save-state.precision	INT		unsupported	2	output
+save-state.times	STR[]		engine		output
+save-state.period	TIME		engine	-1	output
+save-state.period.keep	INT		engine	0	output
+save-state.prefix	FILE		engine	state	output
+save-state.suffix	STR		engine	.xml.gz	output
+save-state.files	FILE		engine		output
+save-state.rng	BOOL		engine	false	output
+save-state.transportables	BOOL		engine	false	output
+save-state.constraints	BOOL		engine	false	output
+save-state.precision	INT		engine	2	output
 pedestrian.jupedsim.wkt	FILE		unsupported		output
 pedestrian.jupedsim.wkt.geo	BOOL		unsupported	false	output
 pedestrian.jupedsim.py	FILE		unsupported		output
 begin	TIME	b	launcher	0	time
 end	TIME	e	launcher	-1	time
 step-length	TIME		convert	1	time	step
-step-method.ballistic	BOOL		engine	false	processing
+step-method.ballistic	BOOL		engine-value	false	processing
 extrapolate-departpos	BOOL		engine	false	processing
 threads	INT		engine	1	processing
 lateral-resolution	FLOAT		engine	-1	processing

@@ -273,7 +273,10 @@ class Launcher(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         r = self.launch("-n", self.net, "-e1", "--time-to-teleport.highways=-0.0", "--weights.tls-penalty=-0.0")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        for opt in ("--routing-algorithm=astar", "--time-to-teleport.highways=0.5", "--save-state.prefix=custom"):
+        r = self.launch("-n", self.net, "-e1", "--save-state.prefix=custom", "--save-state.times=0")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertTrue((self.cwd / "custom_0.00.xml.gz").is_file())
+        for opt in ("--routing-algorithm=astar", "--time-to-teleport.highways=0.5", "--weights.tls-penalty=1"):
             r = self.launch("-n", self.net, "-e1", opt)
             self.assertEqual(r.returncode, 1, r.stderr)
             self.assertIn("not implemented", r.stderr)

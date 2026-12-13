@@ -1,6 +1,6 @@
 # SUMO 1.28.0 command-line options
 
-An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. `--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
+An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. `--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes. See [checkpoints](STATE.md) for state option limits.
 
 Discrete lane changes produce only a change event. As in SUMO, `--lanechange-output.started` and `--lanechange-output.ended` add no events in that mode. Lane change output with sublane or continuous motion remains unsupported.
 
@@ -19,9 +19,9 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--additional-files` | a additional | FILE | Launcher |
 | `--weight-files` | w weights | FILE | Converter |
 | `--weight-attribute` | measure x | STR | Unsupported |
-| `--load-state` |  | FILE | Unsupported |
-| `--load-state.offset` |  | TIME | Unsupported |
-| `--load-state.remove-vehicles` |  | STR[] | Unsupported |
+| `--load-state` |  | FILE | Engine |
+| `--load-state.offset` |  | TIME | Engine |
+| `--load-state.remove-vehicles` |  | STR[] | Engine |
 | `--junction-taz` |  | BOOL | Converter |
 | `--write-license` |  | BOOL | Unsupported |
 | `--write-metadata` |  | BOOL | Unsupported |
@@ -114,16 +114,16 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--lanedata-output` |  | FILE | Launcher |
 | `--statistic-output` | statistics-output | FILE | Engine |
 | `--deadlock-output` |  | FILE | Unsupported |
-| `--save-state.times` |  | STR[] | Unsupported |
-| `--save-state.period` |  | TIME | Unsupported |
-| `--save-state.period.keep` |  | INT | Unsupported |
-| `--save-state.prefix` |  | FILE | Unsupported |
-| `--save-state.suffix` |  | STR | Unsupported |
-| `--save-state.files` |  | FILE | Unsupported |
-| `--save-state.rng` |  | BOOL | Unsupported |
-| `--save-state.transportables` |  | BOOL | Unsupported |
-| `--save-state.constraints` |  | BOOL | Unsupported |
-| `--save-state.precision` |  | INT | Unsupported |
+| `--save-state.times` |  | STR[] | Engine |
+| `--save-state.period` |  | TIME | Engine |
+| `--save-state.period.keep` |  | INT | Engine |
+| `--save-state.prefix` |  | FILE | Engine |
+| `--save-state.suffix` |  | STR | Engine |
+| `--save-state.files` |  | FILE | Engine |
+| `--save-state.rng` |  | BOOL | Engine |
+| `--save-state.transportables` |  | BOOL | Engine |
+| `--save-state.constraints` |  | BOOL | Engine |
+| `--save-state.precision` |  | INT | Engine |
 | `--pedestrian.jupedsim.wkt` |  | FILE | Unsupported |
 | `--pedestrian.jupedsim.wkt.geo` |  | BOOL | Unsupported |
 | `--pedestrian.jupedsim.py` |  | FILE | Unsupported |

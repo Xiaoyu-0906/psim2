@@ -113,3 +113,12 @@ sim.cpp follow Command_SaveTLSProgram, NLDiscreteEventBuilder,
 MSTrafficLightLogic::init and MSVehicleType in Eclipse SUMO 1.28.0
 (DLR and contributors, EPL-2.0). Traffic light program updates use the
 TraCI protocol and the static successor rule of MSSimpleTrafficLightLogic.
+
+The state interfaces and XML field semantics in state.cpp, state_xml.cpp,
+state_import.cpp, state_public.cpp, state_adjust.cpp and traci.cpp follow
+MSTransportable, MSPModel_Striping, MSRailSignalConstraint, MSDriveWay,
+MSLane, MSNet, NLBuilder,
+MSStateHandler, MSVehicle, MSTrafficLightLogic and libsumo::Simulation
+in Eclipse SUMO 1.28.0 (DLR and contributors, EPL-2.0). The native
+checkpoint records are specific to psim2. The build links system zlib
+and Expat. No copy of either library is bundled.

@@ -44,6 +44,7 @@ constexpr SVCPermissions VC_PRIVATE = 1LL << 0, VC_EMERGENCY = 1LL << 1, VC_AUTH
                          VC_CUSTOM2 = 1LL << 32;
 constexpr SVCPermissions VC_ALL = (1LL << 33) - 1;
 constexpr SVCPermissions VC_RAIL_CLASSES = VC_RAIL_ELECTRIC | VC_RAIL_FAST | VC_RAIL | VC_RAIL_URBAN | VC_TRAM | VC_SUBWAY | VC_CABLE_CAR;
+const char* vclassName(SVCPermissions value);
 SVCPermissions vclassFromName(const std::string& name);  // throws for unknown names
 bool isRailway(SVCPermissions p);          // rail classes only (and taxi)
 bool isRailwayOrShared(SVCPermissions p);  // rail classes, also shared with road classes

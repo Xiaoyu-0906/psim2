@@ -76,6 +76,8 @@ bool getDomain(int cmd) {
 }  // namespace
 
 TraciSession::TraciSession(Sim& sim) : s(sim) {
+    if (s.client.initialized) return;
+    s.client.initialized = true;
     routeNames.resize(s.routes.size());
     for (const auto& p : s.routeIdx) routeNames[p.second] = p.first;
     for (int i = 0; i < (int)s.net.tls.size(); ++i) {
@@ -172,6 +174,30 @@ void TraciSession::command(int cmd, Reader& in, Writer& out) {
         in.end();
         status(out, cmd);
         out.command(cmd + 0x10, w);
+    // @traci simulation saveState loadState
+    } else if (cmd == tc::CMD_SET_SIM_VARIABLE) {
+        const int var = in.byte();
+        const auto id = in.string();
+        if (!id.empty() || (var != tc::CMD_SAVE_SIMSTATE && var != tc::CMD_LOAD_SIMSTATE))
+            throw Error("Unsupported simulation command");
+        const auto path = in.typedString();
+        in.end();
+        try {
+            if (var == tc::CMD_SAVE_SIMSTATE) s.saveState(path);
+            else {
+                s.loadState(path);
+                // libsumo::Simulation::loadState clears the event and
+                // subscription views at this command boundary.
+                s.loadedEvents.clear();
+                s.departedEvents.clear();
+                s.arrivedEvents.clear();
+                s.teleportStarts = s.teleportEnds = 0;
+                subscriptions.clear();
+            }
+        } catch (const std::exception& e) {
+            throw Error(e.what());
+        }
+        status(out, cmd);
     } else if (cmd == tc::CMD_SET_TL_VARIABLE || cmd == tc::CMD_SET_LANE_VARIABLE ||
                cmd == tc::CMD_SET_ROUTE_VARIABLE || cmd == tc::CMD_SET_VEHICLE_VARIABLE) {
         int var = in.byte();

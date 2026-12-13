@@ -8,6 +8,11 @@
 - Report failed TraCI commands on the TCP server's standard error stream, including the command ID and client diagnostic. Match the distinct unknown vehicle messages for reads and writes.
 - Report the unavailable CC car-following model during configuration checks and conversion. Previously the check succeeded and the engine rejected the model at startup.
 
+### Checkpoints
+
+- Save and load microscopic state on the command line and through the simulation domain in both TraCI transports. See [checkpoints](docs/STATE.md) for the SUMO snapshot subset, required input identity and output boundaries.
+- Select ballistic integration for a declared long action interval even if that type has no vehicle yet. Respect an explicit false setting through the launcher.
+
 ### Running SUMO scenarios
 
 - Write the stop index for TraCI stops scheduled after departure when a route skips earlier visits to the same edge.
