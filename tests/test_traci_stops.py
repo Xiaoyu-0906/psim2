@@ -125,3 +125,46 @@ class TestStops(unittest.TestCase):
             ref = run(SUMO, None)
             for n in (1, 4):
                 self.assertEqual(ref, run(LAUNCHER, n))
+
+    def test_disconnected_stop_edits(self):
+        import subprocess
+        import traci
+
+        def observe(binary, threads, operation):
+            output = folder / "output.xml"
+            args = [str(binary), "-n", str(folder / "grid.xml"), "-r", str(folder / "routes.xml"),
+                    "--time-to-teleport.disconnected", "1", "--no-step-log", "--vehroute-output", str(output)]
+            if threads:
+                args.extend(["--threads", str(threads)])
+            traci.start(args, numRetries=5)
+            v = traci.vehicle
+            history = []
+            try:
+                traci.simulationStep()
+                getattr(v, operation)("car", 0, "A2B2", 70, duration=3, teleport=1)
+                history.append((v.getRoute("car"), repr(v.getStops("car"))))
+                for _ in range(140):
+                    if "car" not in v.getIDList():
+                        break
+                    history.append((v.getLaneID("car"), round(v.getLanePosition("car"), 6),
+                                    traci.simulation.getStartingTeleportNumber(),
+                                    traci.simulation.getEndingTeleportNumber()))
+                    traci.simulationStep()
+                self.assertNotIn("car", v.getIDList())
+            finally:
+                traci.close()
+            return history, [s.attrib for s in ET.parse(output).iter("stop")]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            subprocess.run([Path(SUMO).with_name("netgenerate"), "--grid", "--grid.number", "3",
+                            "-o", "grid.xml"], cwd=folder, check=True, capture_output=True, timeout=30)
+            (folder / "routes.xml").write_text(
+                '<routes><vType id="fixed" sigma="0" speedDev="0"/>'
+                '<vehicle id="car" type="fixed" depart="0"><route edges="A0A1 A1B1 B1C1 C1C2"/>'
+                '<stop lane="B1C1_0" endPos="70" duration="3"/></vehicle></routes>')
+            for command in ("insertStop", "replaceStop"):
+                ref = observe(SUMO, None, command)
+                self.assertEqual(len(ref[1]), 2)
+                for n in (1, 4):
+                    self.assertEqual(ref, observe(LAUNCHER, n, command))

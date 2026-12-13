@@ -54,8 +54,9 @@ void Sim::transferAdd(int v, bool parking) {
     if (parking) {
         x.status = VehStatus::PARKING;
     } else {
+        // SUMO reports jump events to TraCI but excludes them from gridlock totals.
+        if (opt.interactive()) ++teleportStarts;
         if (!x.jumping) {
-            if (opt.interactive()) ++teleportStarts;
             nTeleported++;
             x.nTeleports++;
         }
@@ -499,7 +500,7 @@ void Sim::checkTransfers() {
                 x.aliasLane = l;
                 x.aliasLoopLane = x.teleportLoopLane;
             }
-            if (opt.interactive() && !x.jumping) ++teleportEnds;
+            if (opt.interactive()) ++teleportEnds;
             x.teleportLoopLane = -1;
             continue;
         }

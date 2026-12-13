@@ -120,7 +120,7 @@ struct StopPlan {
     std::vector<Stop> stops;
 };
 
-StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st, Sim::RouteWS& query) {
+StopPlan planStop(Sim& s, int v, int i, bool replace, bool teleport, Stop st, Sim::RouteWS& query) {
     const Veh& x = s.veh[v];
     const auto& route = s.routes[x.route];
     const bool pending = x.status == VehStatus::PENDING;
@@ -140,7 +140,8 @@ StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st, Sim::RouteWS& que
     const bool repeat = !replace && i && from == target && startPos == st.endPos;
     const bool destination = last && replace && x.stops[i].routeIdx == end;
     std::vector<int> before, after;
-    if (!s.routeComputePos(from, startPos + (repeat ? POSITION_EPS : 0.), target, st.endPos, v, before, query))
+    if (teleport) before = {from, target};
+    else if (!s.routeComputePos(from, startPos + (repeat ? POSITION_EPS : 0.), target, st.endPos, v, before, query))
         throw stopFailure(x, replace, "no route found from edge '" + s.net.edges[from].id +
                           "' to stop edge '" + s.net.edges[target].id + "'");
     if (!destination && !s.routeComputePos(target, st.endPos, to, endPos, v, after, query))
@@ -158,6 +159,25 @@ StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st, Sim::RouteWS& que
     }
     const int shift = current + static_cast<int>(plan.edges.size()) - static_cast<int>(route.size());
     plan.stops.assign(x.stops.begin(), x.stops.begin() + i);
+    // MSBaseVehicle::insertJump is used by replacement only. Insertion
+    // leaves an ordinary route gap, subject to the disconnected timeout.
+    if (replace && teleport) {
+        Stop jump;
+        for (int lane : s.net.edges[from].lanes) {
+            if (s.net.lanes[lane].allows(x.vclass)) {
+                jump.lane = lane;
+                break;
+            }
+        }
+        if (jump.lane < 0) throw stopFailure(x, true, "unable to replace stop with teleporting");
+        jump.routeIdx = first;
+        jump.jumpWaypoint = true;
+        jump.endPos = s.net.lanes[jump.lane].length;
+        jump.duration = -1;
+        jump.speed = 1000;
+        jump.jump = 0;
+        plan.stops.push_back(std::move(jump));
+    }
     plan.stops.push_back(std::move(st));
     for (auto it = x.stops.begin() + next; it != x.stops.end(); ++it) {
         plan.stops.push_back(*it);
@@ -180,8 +200,8 @@ Writer TraciSession::getStops(int v, bool full, int limit) const {
     auto time = [&](Time t) { w.typedDouble(t < 0 ? tc::INVALID_DOUBLE_VALUE : STEPS2TIME(t)); };
     for (int i = 0; i < n; ++i) {
         const Stop& st = stops[i];
-        requireTimed(s, st);
-        w.typedString(s.net.lanes[st.lane].id);
+        if (!st.jumpWaypoint) requireTimed(s, st);
+        w.typedString(st.jumpWaypoint ? "" : s.net.lanes[st.lane].id);
         w.typedDouble(st.endPos);
         const int flags = st.busStop < 0 ? 0 : tc::STOP_BUS_STOP;
         w.typedString(st.busStop < 0 ? "" : s.busStops[st.busStop].id);
@@ -288,8 +308,8 @@ void TraciSession::setStop(int v, int var, Reader& in) {
     if (indexed && !remove && i == 0 && s.isStopped(v))
         throw stopFailure(x, replace, replace ? "cannot replace reached stop" :
                                                 "cannot insert stop before the currently reached stop");
-    if (teleport || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()))
-        throw Error("Expected a timed road stop without teleport");
+    if (teleport > 1 || (remove && teleport) || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()))
+        throw Error("Expected a timed road stop or a simple stop removal");
     for (const Stop& other : x.stops) {
         requireTimed(s, other);
         if (other.reached) throw Error("Cannot edit stops while stopped");
@@ -313,7 +333,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
         const bool beyond = i < n && (x.stops[i].routeIdx < st.routeIdx ||
             (x.stops[i].routeIdx == st.routeIdx && x.stops[i].endPos < st.endPos));
         const int origin = i ? x.stops[i-1].routeIdx : indexed ? s.rerouteOriginIdx(v) : x.routeIdx;
-        if (same) {
+        if (same && !teleport) {
             st.routeIdx = x.stops[i].routeIdx;
             x.stops[i] = std::move(st);
         } else if (!replace && !beyond && st.routeIdx >= origin) {
@@ -325,7 +345,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
             if (!indexed) throw Error("Stop outside the remaining route or too close to brake");
             Sim::RouteWS query;
             prepareRouter(s, v, query);
-            auto plan = planStop(s, v, i, replace, std::move(st), query);
+            auto plan = planStop(s, v, i, replace, teleport, std::move(st), query);
             const int old = x.route;
             const bool pending = x.status == VehStatus::PENDING;
             makePrivateRoute(v);
@@ -340,7 +360,12 @@ void TraciSession::setStop(int v, int var, Reader& in) {
             routeNames[x.route] = "!" + x.id + "!var#" + std::to_string(x.nReroutes);
             if (pending) s.resolveArrival(v);
         }
-        recordStop(s, v, x.stops.at(i));
+        if (replace && teleport && s.recordRoute(v)) {
+            auto& jump = x.stops.at(i);
+            stopFields(s, x, jump) = {{"edge", s.net.edges[s.net.lanes[jump.lane].edge].id},
+                                      {"speed", positionText(jump.speed)}, {"jump", formatTime(jump.jump)}};
+        }
+        recordStop(s, v, x.stops.at(i + (replace && teleport)));
     }
     if (x.status == VehStatus::RUNNING) s.updateBestLanes(v, true);
 }

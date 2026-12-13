@@ -10,6 +10,8 @@
 
 ### Running SUMO scenarios
 
+- Support disconnected insertion and replacement of timed TraCI stops. Report both ends of a scheduled jump to TraCI.
+
 - Use the separate waiting limit for disconnected successors and report gridlock and teleport completion warnings in SUMO mode.
 
 - Start measuring routing weights on an aggregated route query. TraCI mode 4 uses available weights without initializing them. Allow mode 8 for routing with original edge permissions.
