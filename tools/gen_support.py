@@ -19,6 +19,9 @@ def options_document():
             "`--psim2.allow-unsupported` to continue without them. "
             "See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic "
             "statistics, discrete lane changes and additional file includes.", "",
+            "Discrete lane changes produce only a change event. As in SUMO, "
+            "`--lanechange-output.started` and `--lanechange-output.ended` add no events in that mode. "
+            "Lane change output with sublane or continuous motion remains unsupported.", "",
             "For a route whose next edge cannot be reached from any lane permitted to the vehicle, "
             "`--time-to-teleport.disconnected` replaces the ordinary waiting limit. A negative value "
             "keeps the ordinary rule. Zero means the first step with positive waiting time. "

@@ -2,6 +2,8 @@
 
 An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. `--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
 
+Discrete lane changes produce only a change event. As in SUMO, `--lanechange-output.started` and `--lanechange-output.ended` add no events in that mode. Lane change output with sublane or continuous motion remains unsupported.
+
 For a route whose next edge cannot be reached from any lane permitted to the vehicle, `--time-to-teleport.disconnected` replaces the ordinary waiting limit. A negative value keeps the ordinary rule. Zero means the first step with positive waiting time. This option does not allow disconnected input by itself.
 
 | Option | Aliases | Type | Handling |
@@ -102,8 +104,8 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--railsignal-vehicle-output` |  | FILE | Unsupported |
 | `--bt-output` |  | FILE | Unsupported |
 | `--lanechange-output` |  | FILE | Engine |
-| `--lanechange-output.started` |  | BOOL | Unsupported |
-| `--lanechange-output.ended` |  | BOOL | Unsupported |
+| `--lanechange-output.started` |  | BOOL | Accepted, no effect |
+| `--lanechange-output.ended` |  | BOOL | Accepted, no effect |
 | `--lanechange-output.xy` |  | BOOL | Unsupported |
 | `--stop-output` |  | FILE | Engine |
 | `--stop-output.write-unfinished` |  | BOOL | Unsupported |

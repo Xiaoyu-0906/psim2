@@ -155,3 +155,17 @@ class TestVehicleOutput(unittest.TestCase):
         self.assertEqual(rows[0].get("routeLength"), "659.96")
         changes = ET.parse(self.root / "four/changes.xml").getroot()
         self.assertTrue(any(change.get("leaderGap") != "None" for change in changes))
+        # Only a sublane maneuver has distinct start and end events.
+        events = [ET.tostring(change) for change in changes]
+        toggled = self.root / "toggled"
+        toggled.mkdir()
+        compare(toggled, ["-n", net, "-r", self.root / "trips.xml", "-e", "150"], "<additional/>",
+                FULL + ["--lanechange-output.started", "--lanechange-output.ended"])
+        self.assertEqual(events, [ET.tostring(c) for c in ET.parse(toggled / "four/changes.xml").getroot()])
+        for flag in ("--lateral-resolution", "--lanechange.duration"):
+            proc = subprocess.run([LAUNCHER, "-n", net, "-r", self.root / "trips.xml", flag, "1",
+                                   "--lanechange-output", self.root / "unsupported.xml",
+                                   "--lanechange-output.started", "--lanechange-output.ended"],
+                                  text=True, capture_output=True, timeout=15)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("discrete lane changes", proc.stderr)

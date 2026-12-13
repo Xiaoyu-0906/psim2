@@ -97,8 +97,8 @@ railsignal-block-output	FILE		unsupported		output
 railsignal-vehicle-output	FILE		unsupported		output
 bt-output	FILE		unsupported		output
 lanechange-output	FILE		engine		output
-lanechange-output.started	BOOL		unsupported	false	output
-lanechange-output.ended	BOOL		unsupported	false	output
+lanechange-output.started	BOOL		quiet	false	output
+lanechange-output.ended	BOOL		quiet	false	output
 lanechange-output.xy	BOOL		unsupported	false	output
 stop-output	FILE		engine		output	sumo-stop-output
 stop-output.write-unfinished	BOOL		unsupported	false	output
