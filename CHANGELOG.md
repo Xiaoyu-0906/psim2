@@ -10,6 +10,8 @@
 
 ### Running SUMO scenarios
 
+- Accept timed on-route bus stops in TraCI, validate indexed stops and include dynamic lane and bus stops in vehicle route output.
+
 - Run `.sumocfg` files or network and demand files with `psim2-sumo`. The launcher handles configuration-relative paths, command-line overrides, additive lists, additional-file includes and a shared conversion cache.
 - Check a scenario before running it, or scan a directory of configurations. Diagnostics identify unsupported devices, output conflicts, duplicate loops, missing inputs and incompatible options. Time windows and conflicting lane-change settings are checked before conversion. Strict mode rejects taxi dispatch and demand controls that would change traffic if omitted.
 - Connect one local TraCI API 22 client. Read traffic and E1 loop variables, subscribe to changes and control fixed-time signals. An optional in-process Python adapter shares the same engine and command handlers.

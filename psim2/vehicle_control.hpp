@@ -21,6 +21,7 @@ struct VehicleControl {
     std::map<std::string,std::string> parameters;
     int privateType = -1;
     bool privateRoute = false;
+    bool privateStopFields = false;
 
     // MSVehicle::Influencer::considerSpeedLimit: clearing the safe speed bit
     // also lifts the speed limit, as does the explicit bit 6.

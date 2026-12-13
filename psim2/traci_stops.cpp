@@ -1,5 +1,5 @@
-// On-route vehicle stops. Adapted from Eclipse SUMO 1.28.0 libsumo/Vehicle.cpp,
-// Helper.cpp and TraCIServer::wrapNextStopDataVector (EPL-2.0).
+// Timed vehicle stops. Adapted from Eclipse SUMO 1.28.0 libsumo/Vehicle.cpp,
+// Helper.cpp, MSBaseVehicle::insertStop/replaceStop and TraCIServer::wrapNextStopDataVector (EPL-2.0).
 #include "traci.hpp"
 #include "scene.hpp"
 #include <iomanip>
@@ -11,8 +11,8 @@ using wire::Reader;
 using wire::Writer;
 
 namespace {
-void requireOrdinary(const Stop& st) {
-    if (st.parking || st.busStop >= 0 || st.parkingArea >= 0 || st.triggered || st.containerTriggered ||
+void requireTimed(const Sim& s, const Stop& st) {
+    if (st.parking || (st.busStop >= 0 && s.busStops[st.busStop].category != 'B') || st.parkingArea >= 0 || st.triggered || st.containerTriggered ||
         st.onDemand || st.jump >= 0 || st.speed != 0 || !st.split.empty() || !st.join.empty())
         throw Error("Only ordinary timed on-road stops are supported");
 }
@@ -27,9 +27,9 @@ int byteArgument(Reader& in) {
     return in.byte();
 }
 
-void checkIndex(const Veh& x, int i) {
+void checkIndex(const Sim& s, const Veh& x, int i) {
     if (i < 0 || i >= (int)x.stops.size()) throw Error("Expected an upcoming stop index");
-    requireOrdinary(x.stops[i]);
+    requireTimed(s, x.stops[i]);
     if (x.stops[i].reached) throw Error("Stop has already been reached");
 }
 
@@ -38,6 +38,80 @@ std::string formatTime(Time t) {
     std::ostringstream os;
     os << std::fixed << std::setprecision(t % 10 ? 3 : 2) << STEPS2TIME(t);
     return os.str();
+}
+// Flow members share input metadata. Copy it only for the vehicle whose
+// schedule changed. Keep the original duration even as the timer counts down.
+RouteFields& stopFields(Sim& s, Veh& x, Stop& st) {
+    auto& index = x.ex().routeMetadata;
+    auto& control = x.editControl();
+    if (!control.privateStopFields) {
+        auto fields = index < 0 ? RouteMetadata{} : s.routeMetadata.at(index);
+        index = static_cast<int>(s.routeMetadata.size());
+        s.routeMetadata.push_back(std::move(fields));
+        control.privateStopFields = true;
+    }
+    auto& stops = s.routeMetadata.at(index).stops;
+    if (st.sourceIndex < 0 || static_cast<size_t>(st.sourceIndex) >= stops.size()) {
+        st.sourceIndex = static_cast<int>(stops.size());
+        stops.emplace_back();
+    }
+    return stops.at(st.sourceIndex);
+}
+
+std::string positionText(double pos) {
+    std::ostringstream out;
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << pos;
+    return out.str();
+}
+
+void recordStop(Sim& s, int v, Stop& st) {
+    if (!s.recordRoute(v)) return;
+    auto& fields = stopFields(s, s.veh[v], st);
+    fields.clear();
+    if (st.busStop >= 0) {
+        fields.emplace_back("busStop", s.busStops[st.busStop].id);
+    } else {
+        fields.emplace_back("lane", s.net.lanes[st.lane].id);
+        fields.emplace_back("startPos", positionText(st.startPos));
+        fields.emplace_back("endPos", positionText(st.endPos));
+    }
+    if (st.arrival >= 0) fields.emplace_back("arrival", formatTime(st.arrival));
+    fields.emplace_back("duration", formatTime(st.duration));
+    if (st.until >= 0) fields.emplace_back("until", formatTime(st.until));
+}
+
+Error stopFailure(const Veh& x, bool replace, const std::string& why) {
+    return Error(std::string(replace ? "Stop replacement" : "Stop insertion") +
+                 " failed for vehicle '" + x.id + "' (" + why + ").");
+}
+
+Stop location(const Sim& s, const std::string& id, int flags, int lane, double pos, double start) {
+    Stop st;
+    if (flags == tc::STOP_BUS_STOP) {
+        const auto found = s.busStopIdx.find(id);
+        if (found == s.busStopIdx.end() || s.busStops[found->second].category != 'B')
+            throw Error("The busStop '" + id + "' is not known");
+        st.busStop = found->second;
+        const auto& station = s.busStops[st.busStop];
+        st.lane = station.lane;
+        st.startPos = station.startPos;
+        st.endPos = station.endPos;
+    } else {
+        if (flags) throw Error("Only timed lane and bus stops are supported");
+        st.startPos = start == tc::INVALID_DOUBLE_VALUE ? std::max(0., pos - POSITION_EPS) : start;
+        st.endPos = pos;
+        if (st.startPos < 0) throw Error("Position on lane must not be negative.");
+        if (pos < st.startPos) throw Error("End position on lane must be after start position.");
+        const auto e = s.net.edgeIdx.find(id);
+        if (e == s.net.edgeIdx.end()) throw Error("Edge '" + id + "' is not known.");
+        const auto& lanes = s.net.edges[e->second].lanes;
+        if (lane < 0 || lane >= static_cast<int>(lanes.size()))
+            throw Error("No lane with index '" + std::to_string(lane) + "' on edge '" + id + "'.");
+        st.lane = lanes[lane];
+    }
+    if (s.isInternal(st.lane) || st.endPos > s.net.lanes[st.lane].length)
+        throw Error("Expected a position on a normal lane");
+    return st;
 }
 }  // namespace
 
@@ -54,11 +128,12 @@ Writer TraciSession::getStops(int v, bool full, int limit) const {
     auto time = [&](Time t) { w.typedDouble(t < 0 ? tc::INVALID_DOUBLE_VALUE : STEPS2TIME(t)); };
     for (int i = 0; i < n; ++i) {
         const Stop& st = stops[i];
-        requireOrdinary(st);
+        requireTimed(s, st);
         w.typedString(s.net.lanes[st.lane].id);
         w.typedDouble(st.endPos);
-        w.typedString("");
-        w.typedInt(full ? 0 : (st.started >= 0));
+        const int flags = st.busStop < 0 ? 0 : tc::STOP_BUS_STOP;
+        w.typedString(st.busStop < 0 ? "" : s.busStops[st.busStop].id);
+        w.typedInt(full ? flags : 2 * flags + (st.started >= 0));
         w.typedDouble(STEPS2TIME(st.duration));
         time(st.until);
         if (full) {
@@ -83,7 +158,7 @@ Writer TraciSession::getStopParameter(int v, Reader& in) const {
     const int i = in.typedInt();
     const auto key = in.typedString();
     if (byteArgument(in)) throw Error("Custom stop parameters are unavailable");
-    checkIndex(s.veh[v], i);
+    checkIndex(s, s.veh[v], i);
     const Stop& st = s.veh[v].stops[i];
     Writer w;
     if (key == "duration") w.typedString(formatTime(st.duration));
@@ -91,6 +166,12 @@ Writer TraciSession::getStopParameter(int v, Reader& in) const {
     else if (key == "arrival") w.typedString(formatTime(st.arrival));
     else if (key == "edge") w.typedString(s.net.edges[s.net.lanes[st.lane].edge].id);
     else if (key == "lane") w.typedString(std::to_string(s.net.lanes[st.lane].index));
+    else if (key == "busStop" || key == "trainStop") w.typedString(st.busStop < 0 ? "" : s.busStops[st.busStop].id);
+    else if (key == "startPos" || key == "endPos") {
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(sumoPrecision()) << (key == "startPos" ? st.startPos : st.endPos);
+        w.typedString(os.str());
+    }
     else throw Error("Unsupported stop parameter '" + key + "'");
     return w;
 }
@@ -102,7 +183,7 @@ void TraciSession::setStopParameter(int v, Reader& in) {
     const auto key = in.typedString(), value = in.typedString();
     if (byteArgument(in)) throw Error("Custom stop parameters are unavailable");
     in.end();
-    checkIndex(s.veh[v], i);
+    checkIndex(s, s.veh[v], i);
     Stop& st = s.veh[v].stops[i];
     double sec;
     try {
@@ -110,11 +191,21 @@ void TraciSession::setStopParameter(int v, Reader& in) {
     } catch (const std::runtime_error& e) {
         throw Error(e.what());
     }
-    const Time t = stopTime(sec);
-    if (key == "duration") st.duration = t;
-    else if (key == "until") st.until = t;
-    else if (key == "arrival") st.arrival = t;
+    if (key == "startPos" && st.busStop < 0 && sec >= 0 && sec <= st.endPos) st.startPos = sec;
+    else if (key == "duration") st.duration = stopTime(sec);
+    else if (key == "until") st.until = stopTime(sec);
+    else if (key == "arrival") st.arrival = stopTime(sec);
     else throw Error("Unsupported stop parameter '" + key + "'");
+    if (s.recordRoute(v)) {
+        auto& fields = stopFields(s, s.veh[v], st);
+        if (fields.empty()) {
+            recordStop(s, v, st);
+            return;
+        }
+        auto attr = std::find_if(fields.begin(), fields.end(), [&](const auto& kv) { return kv.first == key; });
+        if (attr != fields.end()) attr->second = value;
+        else fields.emplace_back(key, value);
+    }
 }
 
 // @traci vehicle insertStop replaceStop
@@ -133,40 +224,44 @@ void TraciSession::setStop(int v, int var, Reader& in) {
     in.end();
 
     Veh& x = s.veh[v];
-    if (flags || teleport || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()) ||
-        i < 0 || i > (int)x.stops.size() || (replace && i == (int)x.stops.size()))
-        throw Error("Expected a valid on-route stop index without flags or teleport");
+    const bool remove = replace && id.empty();
+    Stop st;
+    if (!remove) st = location(s, id, flags, lane, pos, start);
+    const int n = static_cast<int>(x.stops.size());
+    if (i < 0 || i > n || (replace && i == n)) {
+        const auto reason = remove ? "invalid nextStopIndex" : "invalid nextStopIndex " +
+            std::to_string(i) + " for " + std::to_string(n) + " remaining stops";
+        throw stopFailure(x, replace, reason);
+    }
+    if (indexed && !remove && i == 0 && s.isStopped(v))
+        throw stopFailure(x, replace, replace ? "cannot replace reached stop" :
+                                                "cannot insert stop before the currently reached stop");
+    if (teleport || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()))
+        throw Error("Expected an on-route stop without teleport");
     for (const Stop& other : x.stops) {
-        requireOrdinary(other);
+        requireTimed(s, other);
         if (other.reached) throw Error("Cannot edit stops while stopped");
     }
-    if (replace && id.empty()) {
+    if (remove) {
         x.stops.erase(x.stops.begin() + i);
     } else {
-        const auto e = s.net.edgeIdx.find(id);
-        if (e == s.net.edgeIdx.end() || s.net.edges[e->second].internal ||
-            lane >= (int)s.net.edges[e->second].lanes.size() || duration == tc::INVALID_DOUBLE_VALUE)
-            throw Error("Expected an explicit duration and a normal lane");
-        Stop st;
-        st.lane = s.net.edges[e->second].lanes[lane];
-        st.endPos = pos;
-        st.startPos = start == tc::INVALID_DOUBLE_VALUE ? std::max(0., pos - POSITION_EPS) : start;
-        const Lane& l = s.net.lanes[st.lane];
-        if (st.startPos < 0 || pos < st.startPos || pos > l.length || !l.allows(x.vclass))
-            throw Error("Invalid stop location");
+        if (duration == tc::INVALID_DOUBLE_VALUE) throw Error("Expected an explicit duration");
+        const auto& l = s.net.lanes[st.lane];
+        if (!l.allows(x.vclass)) throw stopFailure(x, replace, "disallowed stop lane '" + l.id + "'");
+        if (replace) st.sourceIndex = x.stops[i].sourceIndex;
         st.duration = stopTime(duration);
         if (until != tc::INVALID_DOUBLE_VALUE) st.until = stopTime(until);
         st.routeIdx = s.stopRouteIndex(x, s.kin[v].type, s.routes[x.route], st, i ? &x.stops[i-1] : nullptr);
         if (st.routeIdx < x.routeIdx || (x.status == VehStatus::RUNNING && st.routeIdx == x.routeIdx &&
-            (s.isInternal(s.kin[v].lane) || pos < s.kin[v].pos + s.cfBrakeGap(v, s.kin[v].speed))))
+            (s.isInternal(s.kin[v].lane) || st.endPos < s.kin[v].pos + s.cfBrakeGap(v, s.kin[v].speed))))
             throw Error("Stop outside the remaining route or too close to brake");
         const int next = i + (replace ? 1 : 0);
         if (next < (int)x.stops.size() && (x.stops[next].routeIdx < st.routeIdx ||
-            (x.stops[next].routeIdx == st.routeIdx && x.stops[next].endPos < pos)))
+            (x.stops[next].routeIdx == st.routeIdx && x.stops[next].endPos < st.endPos)))
             throw Error("Stop would require a detour");
         if (!replace) {
             x.stops.insert(x.stops.begin() + i, std::move(st));
-        } else if (x.stops[i].lane == st.lane && x.stops[i].endPos == pos) {
+        } else if (x.stops[i].lane == st.lane && x.stops[i].endPos == st.endPos) {
             x.stops[i] = std::move(st);
         } else {
             // MSBaseVehicle::replaceStop invalidates the stop iterator even
@@ -192,6 +287,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
                 x.ex().replacedRoutes.back().reason = "traci:replaceStop";
             routeNames[x.route] = "!" + x.id + "!var#" + std::to_string(x.nReroutes);
         }
+        recordStop(s, v, x.stops.at(i));
     }
     if (x.status == VehStatus::RUNNING) s.updateBestLanes(v, true);
 }

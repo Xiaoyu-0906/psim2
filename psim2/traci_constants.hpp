@@ -49,6 +49,7 @@ inline constexpr int REMOVE_VAPORIZED = 3;
 inline constexpr int REQUEST_DRIVINGDIST = 1;
 inline constexpr int RTYPE_ERR = 255;
 inline constexpr int RTYPE_OK = 0;
+inline constexpr int STOP_BUS_STOP = 8;
 inline constexpr int TL_COMPLETE_DEFINITION_RYG = 43;
 inline constexpr int TL_COMPLETE_PROGRAM_RYG = 44;
 inline constexpr int TL_CONTROLLED_LANES = 38;

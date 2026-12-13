@@ -74,7 +74,7 @@ def traci_document():
                   "`add` and `setRouteID` inherit ordinary lane or edge stops with a duration, optional start/end "
                   "positions and departure-relative until. Other named stop schedules are rejected on use. "
                   "Dijkstra uses default or aggregated weights (modes 0, 1 and 4). |",
-                  "| Stops | Use setStop for the first stop with an explicit duration. Insert additional timed stops in route order, replace a stop on its edge or remove it with an empty edge ID. No flags, detours, jumps or parking. Query upcoming stops. Before reaching one, read its edge and lane, and read or set duration, until and arrival in seconds. Resume requires a reached stop. |",
+                  "| Stops | Use setStop for the first stop with an explicit duration. Insert additional timed stops in route order, replace a stop on its edge or remove it with an empty edge ID. Timed stops accept ordinary lanes and bus stops (STOP_BUS_STOP). Detours, jumps, other flags and parking are unsupported. Query upcoming stops, including station IDs. Before reaching one, read its edge, lane, station and positions, set a lane stop's startPos, and read or set duration, until and arrival in seconds. Resume requires a reached ordinary lane stop. |",
                   "| Types | Compatible geometry, class, model and action interval. A private speed or car-following override "
                   "does not modify other vehicles. Stateful car-following models restrict overrides. |",
                   "| Queries | Leader on the modeled continuation, driving distances to normal route edges, "
