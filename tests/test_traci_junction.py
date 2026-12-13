@@ -1,0 +1,60 @@
+"""Reference checks for controls on a two-lane signalized grid."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from test_measurements import LAUNCHER, SUMO
+
+
+@unittest.skipUnless(SUMO, "SUMO 1.28 is required")
+class TestJunction(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.net = self.folder / "grid.xml"
+        subprocess.run([Path(SUMO).with_name("netgenerate"), "--grid", "--grid.number", "4",
+                        "--grid.length", "250", "--default.lanenumber", "2", "--tls.guess",
+                        "--no-turnarounds", "-o", self.net], timeout=30, check=True, capture_output=True)
+
+    def observe(self, demand, check):
+        import traci
+        routes = self.folder / "routes.xml"
+        routes.write_text('<routes><vType id="fixed" sigma="0" speedFactor="1" speedDev="0"/>'
+                          + demand + '</routes>')
+
+        def run(binary, threads):
+            args = [str(binary), "-n", str(self.net), "-r", str(routes), "--no-step-log"]
+            if threads:
+                args.extend(["--threads", str(threads)])
+            traci.start(args, numRetries=5)
+            try:
+                return check(traci)
+            finally:
+                traci.close()
+
+        expected = run(SUMO, None)
+        for threads in (1, 4):
+            self.assertEqual(expected, run(LAUNCHER, threads))
+        return expected
+
+    def test_minor_link_priority(self):
+        # Enter the two-part left turn just before the visibility threshold.
+        # Clearing bit 3 changes only the minor-link priority check.
+        def turn(client):
+            v = client.vehicle
+            trace = []
+            for name, mode in (("override", 23), ("default", 31)):
+                while name not in v.getIDList() and client.simulation.getTime() < 20:
+                    client.simulationStep()
+                v.setSpeedMode(name, mode)
+                for _ in range(2):
+                    client.simulationStep()
+                    trace.append((v.getLaneID(name), round(v.getLanePosition(name), 6), round(v.getSpeed(name), 6)))
+            return trace
+        demand = ''.join(f'<vehicle id="{name}" type="fixed" depart="{time}" departLane="1" '
+                         'departPos="226.608" departSpeed="0"><route edges="C0C1 C1B1"/></vehicle>'
+                         for name, time in (("override", 0), ("default", 12)))
+        turns = self.observe(demand, turn)
+        self.assertNotEqual(turns[1][0], turns[3][0])

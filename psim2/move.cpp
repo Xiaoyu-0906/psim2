@@ -1021,7 +1021,7 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             }
             const double visibilityDistance = L.visibility;
             const bool determinedFoePresence = dpi.distance <= visibilityDistance;
-            if (opened2 && !L.havePriority() && !net.lastWasContMajor(link) && !L.isCont() && !ignoreRedLink) {
+            if (opened2 && !overridePriority && !L.havePriority() && !net.lastWasContMajor(link) && !L.isCont() && !ignoreRedLink) {
                 if (!determinedFoePresence && (canBrake || !yellow)) {
                     vSafe = dpi.vLinkWait;
                     x.haveToWaitOnNextLink = true;

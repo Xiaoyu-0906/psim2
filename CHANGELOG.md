@@ -10,6 +10,8 @@
 
 ### Running SUMO scenarios
 
+- Honor the TraCI speed mode priority override when approaching minor links inside a junction. Previously vehicles could still slow down at the visibility threshold.
+
 - Route to and from inserted or replacement stops. Reject unreachable stops before modifying the schedule or a shared route.
 
 - Accept timed on-route bus stops in TraCI, validate indexed stops and include dynamic lane and bus stops in vehicle route output.
