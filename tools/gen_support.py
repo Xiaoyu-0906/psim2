@@ -69,7 +69,8 @@ def traci_document():
                   "Bits 5–6 disable junction leader and speed-limit checks. As in SUMO, clearing bit 0 also lifts the speed limit. |",
                   "| Lanes | Absolute index or signed relative offset on a normal edge. The default mode is 1621. "
                   "Bit pairs 0–7 select strategic, cooperative, speed gain and keep-right behavior. Bits 8–9 set "
-                  "priority and gap checks. No continuous or sublane requests. |",
+                  "priority and gap checks. A relative target below lane 0 issues a warning and leaves the current "
+                  "request intact. No continuous or sublane requests. |",
                   "| Position | moveTo supports same-lane automatic moves preserving order and clearance, "
                   "with no overhangs, internal lanes, stops or induction loops. |",
                   "| Demand | Use a known road type and named route. Two disconnected endpoints request a trip. No TAZs, lines, "

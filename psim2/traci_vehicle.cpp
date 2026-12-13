@@ -585,11 +585,19 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
                 throw Error("Expected an active vehicle on a normal lane with instantaneous changes");
             int target = signedByte(in);
             const Time end = endTime(s.now, in.typedDouble());
-            if (n == 3) {
-                if (signedByte(in) != 1) throw Error("Expected a relative lane request");
-                target += s.net.lanes[k.lane].index;
-            }
+            if (n == 3 && signedByte(in) != 1) throw Error("Expected a relative lane request");
             in.end();
+            if (n == 3) {
+                const int current = s.net.lanes[k.lane].index;
+                // Vehicle::changeLaneRelative keeps the previous lane request active.
+                if (current + target < 0) {
+                    if (!s.opt.noWarnings && !s.opt.embedded)
+                        std::fprintf(stderr, "Warning: Ignoring indexOffset %d for vehicle '%s' on laneIndex %d.\n",
+                                     target, x.id.c_str(), current);
+                    break;
+                }
+                target += current;
+            }
             const auto& lanes = s.net.edges[s.curEdge(v)].lanes;
             if (target < 0 || target >= (int)lanes.size() || !s.net.lanes[lanes[target]].allows(x.vclass))
                 throw Error("Target lane unavailable");
