@@ -87,7 +87,9 @@ finally:
 PY
 ```
 
-Eight fixed-driver examples in [the vehicle tests](tests/test_traci_vehicle.py) check step-by-step observations against SUMO, including named routes with timed stops and setting a running vehicle's speed factor to zero and back. Of 144 additional SUMO 1.28.0 TraCI scripts selected by [the comparison tool](tools/traci_official.py) for the new calls, an initial run matched all expected streams for 7. A targeted rerun confirmed those 7 and `vehicle/setSpeedFactor_IDM`. The other 136 were not rerun. Many require unsupported stop options, other simulator features or specific random trajectories. Check the options and outputs your client needs before migrating.
+Eight fixed-driver examples in [the vehicle tests](tests/test_traci_vehicle.py) compare step-by-step observations with SUMO. The [stop tests](tests/test_traci_stops.py) also cover changes to a live schedule, repeated visits and route output. See [the command table](docs/TRACI.md) for restrictions on individual calls.
+
+Of 168 SUMO 1.28.0 TraCI scripts selected by [the comparison tool](tools/traci_official.py), 43 matched every expected output stream with the original driving parameters. Another 64 finished with differences, 46 exited with errors and 15 timed out. This measures complete scenarios in that selection. A supported command can still produce a different trace because of speed sampling, driver imperfection or lane-change order. The launcher retains the endpoint in port-conflict errors. State files, some output options and several stop and vehicle parameters remain unsupported.
 
 The optional [in-process adapter](docs/INPROCESS.md) runs the engine inside the Python process instead of behind a socket. It supports one session per process. Enable it only for the command that needs it:
 
