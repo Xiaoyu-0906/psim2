@@ -1218,13 +1218,24 @@ def main(argv=None, *, quiet=False):
     # A filter may refer to a distribution even if every vehicle names a concrete type.
     if a.interactive_demand:
         used_types.add("DEFAULT_VEHTYPE")
-        used_types.update(k for k, v in types.items() if v != builtins.get(k))
+        # Retain the other defined types for later client use, unless psim2 cannot model them.
+        for k, v in types.items():
+            if v != builtins.get(k) and k not in used_types:
+                try:
+                    type_line(v, a.sigma, a.speeddev)
+                except (KeyError, ValueError):
+                    continue
+                used_types.add(k)
     used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
     used_routes = sorted({v[4] for v in vehicles} | {f[4] for f in flows} | set(full_route_of.values())
                          | {r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "ROUTE"})
     if a.interactive_demand:
-        used_routes = sorted(set(used_routes) | {rid for rid in routes if not rid.startswith("!")})
+        # Zone connector edges exist only for trips. An unused named route through them cannot be represented.
+        def connector(edge):
+            return edge.endswith(("-source", "-sink")) and edge.rsplit("-", 1)[0] in tazs_def
+        used_routes = sorted(set(used_routes) | {rid for rid in routes if not rid.startswith("!")
+                                                 and not any(map(connector, routes[rid]))})
     used_edges = set()
     for r in used_routes:
         used_edges.update(routes[r])

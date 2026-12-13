@@ -233,6 +233,28 @@ class TestVehicles(unittest.TestCase):
                         for i, (ref, local) in enumerate(zip(expected, json.loads(outputs[0]), strict=True)):
                             self.assertEqual(rounded(ref), rounded(local), f"{scenario}, step {i+1}")
 
+    def test_unused_definitions(self):
+        # SUMO's TraCI test inputs define a named route through zone connectors that no vehicle uses.
+        # Unused types with models psim2 lacks must not stop the session either.
+        import traci
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "zones.add.xml").write_text('<additional><taz id="z" edges="A1B1 B1C1"/></additional>')
+            (folder / "zone.rou.xml").write_text('<routes><route id="zone" edges="z-source z-sink"/>'
+                                                 '<vType id="spare" laneChangeModel="DK2008"/>'
+                                                 '<vType id="kept" sigma="0" maxSpeed="12"/></routes>')
+            demand = f"{ROOT / 'examples/signal/demand.rou.xml'},{folder / 'zone.rou.xml'}"
+            traci.start([str(LAUNCHER), "-n", str(ROOT / "examples/signal/road.net.xml"), "-r", demand,
+                         "-a", str(folder / "zones.add.xml"), "--no-step-log"], numRetries=5)
+            try:
+                traci.simulationStep()
+                self.assertEqual(sorted(traci.route.getIDList()), ["east", "north"])
+                traci.vehicle.add("extra", "east", typeID="kept")
+                with self.assertRaises(traci.TraCIException):
+                    traci.vehicle.add("other", "east", typeID="spare")
+            finally:
+                traci.close()
+
     def test_state_preserved_on_rejection(self):
         import traci
         traci.start([str(LAUNCHER), "-c", str(EXAMPLE), "--no-step-log"], numRetries=5)
