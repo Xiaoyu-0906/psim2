@@ -31,5 +31,31 @@ SUMO matches SUMO's own seed-to-seed RMS:
 For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
 SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
 
-These three runs describe an older build. For current timings and the
-larger seed samples see [the validation results](../README.md#agreement-with-sumo).
+These three runs describe an older build. For the larger seed samples see
+[the validation results](../README.md#agreement-with-sumo).
+
+## Paired timings
+
+The same Mitte inputs were timed on 2026-12-12 on the shared Apple M4 Mac
+described under [performance](../README.md#performance). For each window and
+seed, SUMO 1.28.0 on one thread and psim2 on one and four threads ran back to
+back in rotating order, while other work kept the one-minute load average
+between 4 and 11. Times include loading the 170 MB network, about 10 s in
+either engine, and gzipped tripinfo and summary output. psim2 used a warm
+conversion cache; converting the network the first time took 10 to 20 s more.
+
+| Window (seeds 1–3) | SUMO / psim2, 1 thread | SUMO / psim2, 4 threads | Instructions, SUMO / psim2, 1 thread |
+|---|---:|---:|---:|
+| 7–9 a.m. (25,200–32,400 s) | 2.12 [2.04, 2.29] | 3.21 [3.14, 3.58] | 1.48 [1.47, 1.48] |
+| Full day (0–86,400 s) | 2.48 [2.44, 2.59] | 4.06 [2.84, 4.43] | 1.94 [1.93, 1.95] |
+
+Each cell gives the median [minimum, maximum] over the three seeds. Over the
+full day SUMO took 799–1,016 s, psim2 309–416 s on one thread and 180–357 s
+on four threads; the slowest four-thread run had the highest load. Completed
+trips differed by at most 8 of about 360,900 and the mean trip duration by at
+most 0.64 s. Peak resident memory was 1,450–1,474 MiB for SUMO, 971–1,084 MiB
+for psim2 on one thread and 1,276–1,712 MiB on four threads. With
+`--psim2.lc-color`, four threads took 1.22–1.71 times the default's wall time
+in the morning window and 0.60–1.08 times over the full day.
+
+These runs used `eb9f650` with the traffic-light identifier fix. A repeat of the morning window with the current version retired the same number of instructions to within 1% and gave the ratios in the [README](../README.md#performance).

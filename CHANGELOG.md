@@ -5,27 +5,18 @@
 ### Compatibility checks
 
 - Report an occupied TraCI port with the SUMO error description, the operating system's error text and the local address and port.
-
 - Report failed TraCI commands on the TCP server's standard error stream, including the command ID and client diagnostic. Match the distinct unknown vehicle messages for reads and writes.
-
 - Report the unavailable CC car-following model during configuration checks and conversion. Previously the check succeeded and the engine rejected the model at startup.
 
 ### Running SUMO scenarios
 
 - Write the stop index for TraCI stops scheduled after departure when a route skips earlier visits to the same edge.
-
 - Support disconnected insertion and replacement of timed TraCI stops. Report both ends of a scheduled jump to TraCI.
-
 - Use the separate waiting limit for disconnected successors and report gridlock and teleport completion warnings in SUMO mode.
-
 - Start measuring routing weights on an aggregated route query. TraCI mode 4 uses available weights without initializing them. Allow mode 8 for routing with original edge permissions.
-
 - Honor the TraCI speed mode priority override when approaching minor links inside a junction. Previously vehicles could still slow down at the visibility threshold.
-
 - Route to and from inserted or replacement stops. Reject unreachable stops before modifying the schedule or a shared route.
-
 - Accept timed on-route bus stops in TraCI, validate indexed stops and include dynamic lane and bus stops in vehicle route output.
-
 - Run `.sumocfg` files or network and demand files with `psim2-sumo`. The launcher handles configuration-relative paths, command-line overrides, additive lists, additional-file includes and a shared conversion cache.
 - Check a scenario before running it, or scan a directory of configurations. Diagnostics identify unsupported devices, output conflicts, duplicate loops, missing inputs and incompatible options. Time windows and conflicting lane-change settings are checked before conversion. Strict mode rejects taxi dispatch and demand controls that would change traffic if omitted.
 - Connect one local TraCI API 22 client. Read traffic and E1 loop variables, subscribe to changes and control fixed-time signals. An optional in-process Python adapter shares the same engine and command handlers.
@@ -46,7 +37,6 @@
 ### Changes that can affect results
 
 - Apply TraCI lane requests between driver action steps in discrete mode. Short commands could previously expire without taking effect.
-
 - Make a lane change visible to following vehicles on the same edge during merge checks. This can change individual lane choices, braking and trip times.
 - Track read-ahead separately for each route file, including files with flows. A later flow no longer changes the priority of earlier explicit departures. Count vehicles read beyond the simulation horizon in summary `loaded` and count flow vehicles when due. Report simultaneous ordinary arrivals in internal vehicle order in SUMO mode.
 - Retain absolute departures and signal offsets after a late start. Correct scaled flow counts, equal-time bursts, triggered riders and the final state of waiting passengers. Preserve stop metadata, route exit times and millisecond timestamps.

@@ -5,10 +5,10 @@
 
 psim2 is a multithreaded microscopic traffic simulator written in C++17. It reimplements a subset of the [Eclipse SUMO 1.28.0](https://github.com/eclipse-sumo/sumo/tree/v1_28_0) models, runs SUMO configuration, network and route files directly, and implements part of the TraCI protocol, so the standard Python client can control it.
 
-- **Runs SUMO scenarios.** `tools/psim2-sumo` takes a `.sumocfg` file and the usual SUMO options and writes SUMO XML output. It can run `duaIterate.py` and TraCI scripts that use the supported options and commands.
-- **City benchmarks.** See [performance](#performance) for paired timings on two specific workloads. Speedup varies with traffic, input processing and system load.
+- **Runs SUMO scenarios.** `tools/psim2-sumo` takes a `.sumocfg` file and the usual SUMO options and writes SUMO XML output. It can take the place of `sumo` in `duaIterate.py` and in TraCI scripts that use the [supported calls](docs/TRACI.md).
+- **Faster than SUMO.** In the [city scenarios measured below](#performance), psim2 finished 1.9 to 2.6 times sooner than SUMO on one thread and 2.1 to 4.1 times sooner on four. Extra threads help most on large scenarios and when cores are free.
 - **Independent of the thread count.** With the same build, inputs, seed and client commands, one thread and four threads produce byte-identical output.
-- **Network-level agreement on Bologna.** psim2 draws its own random numbers, so it does not reproduce SUMO's trajectories for a given seed. Compared over 30 seeds per engine on the Bologna scenario, every network-level measure was identical or within a predefined equivalence margin.
+- **Statistically consistent with SUMO.** psim2 draws its own random numbers, so it does not reproduce SUMO's trajectories for a given seed. Over 30 seeds per engine on Bologna and two 30-seed batches on a RESCO grid, every network-level measure was identical or within a predefined equivalence margin.
 
 psim2 is an independent, experimental project. It is not affiliated with the Eclipse SUMO project or the German Aerospace Center (DLR), and the `.psim2` scene format and native command-line options may still change. It suits headless experiments, repeated traffic assignment and signal-control training. Use SUMO itself for its GUI, for the devices and TraCI commands psim2 lacks, or to reproduce a specific SUMO trajectory.
 
@@ -138,9 +138,9 @@ The equivalence margin for the 95th percentile was 24.34 s. At finer resolution,
 
 On the RESCO grid4x4 network distributed with [sumo-rl](https://github.com/LucasAlegre/sumo-rl), with stochastic demand, each engine ran two batches of 30 seeds (701–730 and 901–930) for 3,600 s. All 16 network measures and 11 trip duration quantiles met the same criterion in both batches, with mean trip duration differences of −0.029 s and +0.120 s. In the first batch, after correction for multiple comparisons, speed at 1,800 s was 0.201 m/s lower and three more vehicles were halting. The second batch gave +0.009 m/s and −0.2 vehicles at the same time, and the overall time-series permutation test gave p = 0.0050 and p = 0.9882 for the two batches.
 
-SUMO ran on one thread and psim2 on four in both comparisons. On Bologna, mean lane changes per run were 23,076.30 for SUMO and 22,990.57 for psim2. The total, left and right counts and five reason counts were identical or within their margins. Neither engine reported a collision on these seeds.
+SUMO ran on one thread and psim2 on four in both comparisons. On Bologna, psim2 made 22,990.57 lane changes per run and SUMO 23,076.30. The total, the left and right counts and the counts for five lane-change reasons were all identical or within their margins. Neither engine reported a collision on these seeds.
 
-The launcher uses active-lane ordering with parallel stages by default. `--psim2.lc-color` selects protected static coloring, the native default. Coloring on the same Bologna seeds gave 22,961.83 lane changes per run and 564 inconclusive edge measures. A joint permutation test for the eight lane-change counts gave p = 0.0366 for coloring and 0.2376 for the default. On fresh seeds 1401–1430 these were 0.5982 and 0.7524. A different schedule can change individual trajectories. Use `--psim2.sumo-order` for a serial reference comparison.
+Lane changes on different edges run in parallel stages. By default the launcher orders the stages by active lanes, following SUMO's sequential sweep. `--psim2.lc-color` uses the static edge coloring of the native engine instead. It also met the network-level criterion on Bologna but gave no consistent speed advantage. `--psim2.sumo-order` runs the sequential sweep on one thread for reference comparisons. A different schedule can change individual trajectories.
 
 An older [full-day Berlin comparison](docs/HISTORICAL_BERLIN.md) with three seeds is kept for reference.
 
@@ -153,29 +153,26 @@ Two deterministic checks isolate differences under fixed demand:
 
 ## Performance
 
-The table gives **SUMO / psim2** ratios on a shared 10-core Apple Silicon Mac with Apple Clang and `-O2`. Each cell shows the median [minimum, maximum] of four same-seed pairs. SUMO 1.28.0 ran on one thread. Each block ran SUMO, then psim2 on one, two and four threads, reversing the order on alternate seeds (42–45). The one-minute load average ranged from 6.1 to 10.2 at launch and 6.0 to 10.2 across samples. The measurements include startup, a warm conversion cache for psim2, and gzipped tripinfo and summary output. The time windows are 57,600–58,800 s for Ingolstadt21 and 0–4,200 s for Bologna, with one-second steps and stochastic driving.
+All timings come from one shared Apple M4 Mac with 4 performance and 6 efficiency cores (macOS 27.2, Apple Clang 21, `-O2`). They include process startup and gzipped tripinfo and summary output, with a warm conversion cache for psim2. SUMO 1.28.0 ran on one thread. Both engines used one-second steps and stochastic driving.
 
-| Scenario | psim2 threads | Wall time | Total CPU time | Retired instructions |
-|---|---:|---:|---:|---:|
-| Ingolstadt21 | 1 | 1.99 [1.77, 2.05] | 1.99 [1.77, 2.05] | 2.05 [2.04, 2.08] |
-| Ingolstadt21 | 2 | 1.97 [1.74, 2.10] | 1.46 [1.31, 1.57] | 1.85 [1.83, 1.88] |
-| Ingolstadt21 | 4 | 2.13 [1.88, 2.20] | 0.83 [0.72, 0.85] | 1.33 [1.33, 1.35] |
-| Bologna | 1 | 2.58 [2.43, 3.70] | 2.58 [2.44, 3.65] | 2.15 [2.08, 2.20] |
-| Bologna | 2 | 2.93 [2.26, 3.42] | 1.76 [1.49, 2.17] | 1.89 [1.81, 1.92] |
-| Bologna | 4 | 2.89 [2.47, 3.86] | 0.91 [0.80, 1.22] | 1.41 [1.36, 1.44] |
-
-A wall-time ratio above 1 means psim2 finished sooner. A CPU ratio below 1 means it used more total CPU time. Compared with psim2 on one thread, four threads gave a median wall-time speedup of 1.07 [1.05, 1.09] on Ingolstadt21 and 1.05 [0.94, 1.27] on Bologna. Workload and system load both matter.
-
-### Historical timings
-
-The absolute timings below are the published `eb9f650` baseline from a shared 10-core Apple Silicon Mac (arm64, macOS 27.2.1, Apple Clang 21, `-O2`). Each value is the median wall time of three command-line runs with seeds 42, 43 and 44. One simulator ran at a time, the order of engines rotated between seeds, and every run started with a one-minute load average below 4. Both engines used the supplied route files, a one-second step and stochastic driving, and wrote gzipped tripinfo and summary XML. Times include process startup and output; psim2 used a warm conversion cache.
+**Idle machine.** Median wall time of seeds 42–44, with the engines in rotating order and a one-minute load average below 4 at every start:
 
 | Scenario (simulated seconds) | SUMO, 1 thread | psim2, 1 thread | psim2, 2 threads | psim2, 4 threads |
 |---|---:|---:|---:|---:|
 | RESCO Ingolstadt21 (57,600–58,800) | 1.164 s | 0.574 s | 0.500 s | 0.481 s |
 | Bologna joined (0–4,200) | 8.866 s | 3.650 s | 2.499 s | 2.255 s |
 
-In that baseline, on one thread psim2 retired about half as many instructions as SUMO (7.42 versus 15.42 billion on Ingolstadt21, 50.06 versus 107.78 billion on Bologna) and needed less memory (peak resident size 22.2 versus 82.2 MiB, and 29.0 versus 78.2 MiB).
+On one thread psim2 retired about half as many instructions as SUMO (7.42 versus 15.42 billion on Ingolstadt21, 50.06 versus 107.78 billion on Bologna) and needed less memory (peak resident size 22.2 versus 82.2 MiB, and 29.0 versus 78.2 MiB). These runs used `eb9f650`. On fixed inputs the current version retires the same number of instructions to within 1%.
+
+**Busy machine.** SUMO wall time divided by psim2 wall time, as the median [minimum, maximum] of same-seed pairs run back to back in alternating order, while other work kept the one-minute load average between 4 and 11:
+
+| Scenario (simulated seconds; seeds) | psim2, 1 thread | psim2, 4 threads |
+|---|---:|---:|
+| RESCO Ingolstadt21 (57,600–58,800; 42–45) | 1.99 [1.77, 2.05] | 2.13 [1.88, 2.20] |
+| Bologna joined (0–4,200; 42–45) | 2.58 [2.43, 3.70] | 2.89 [2.47, 3.86] |
+| [BeST](docs/HISTORICAL_BERLIN.md) Berlin Mitte, 7–9 a.m. (25,200–32,400; 1–3) | 1.90 [1.67, 2.46] | 4.07 [3.86, 4.84] |
+
+Every parallel stage waits for its slowest worker. On the busy machine four threads were only 5–7% faster than one on Ingolstadt21 and Bologna, against 1.2 and 1.6 times on the idle machine. The much larger Berlin scenario still gained 1.4 to 2.3 times. [Full-day Berlin timings](docs/HISTORICAL_BERLIN.md#paired-timings) are on a separate page.
 
 More threads help when enough lanes are active at the same time to offset synchronization. By default, steps with fewer than 256 running vehicles and fewer than 256 running people run serially. To run many seeds, start separate processes with their own output directories and keep the total number of workers within the available cores.
 
