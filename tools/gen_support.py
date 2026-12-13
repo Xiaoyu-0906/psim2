@@ -91,7 +91,7 @@ def traci_document():
                   "With teleport=1 an off-route insertion can leave a disconnected route. Replacement adds a jump "
                   "waypoint. Running trains also accept these two teleport=1 operations for named stations. "
                   "Wait for the waypoint to clear before further edits. Custom jumps, other flags and "
-                  "parking are unsupported. Finish a reached stop before editing the schedule. Query upcoming stops, "
+                  "parking are unsupported. While stopped, edit only later stops by index. Query upcoming stops, "
                   "including station IDs. Before reaching one, read its edge, lane, station and positions, set a "
                   "lane stop's startPos, and read or set duration, until and arrival in seconds. Resume requires a "
                   "reached ordinary lane stop. |",

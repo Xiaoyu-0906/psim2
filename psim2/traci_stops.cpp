@@ -314,7 +314,8 @@ void TraciSession::setStop(int v, int var, Reader& in) {
         throw Error("Expected a timed road stop or a simple stop removal");
     for (const Stop& other : x.stops) {
         requireTimed(s, other);
-        if (other.reached) throw Error("Cannot edit stops while stopped");
+        if (other.reached && (!indexed || i == 0 || &other != &x.stops.front()))
+            throw Error("Cannot edit the currently reached stop");
     }
     if (remove) {
         x.stops.erase(x.stops.begin() + i);

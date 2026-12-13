@@ -48,6 +48,11 @@ class TestStops(unittest.TestCase):
                         with self.assertRaises(traci.TraCIException) as err:
                             edit(method, 0, "bay")
                         obs.append(str(err.exception))
+                    before = repr(v.getStops("car", 1))
+                    v.replaceStop("car", 1, "")
+                    v.insertStop("car", 1, "road", 330, duration=4)
+                    self.assertEqual(repr(v.getStops("car", 1)), before)
+                    self.assertTrue(v.isStopped("car"))
                 traci.simulationStep()
             self.assertTrue(reached)
             self.assertNotIn("car", v.getIDList())
