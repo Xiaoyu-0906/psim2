@@ -16,7 +16,7 @@ OBJ := $(SRC:%.cpp=build/%.o)
 
 all: psim2
 
-STATE := state.cpp state_public.cpp state_xml.cpp state_archive.cpp state_import.cpp state_adjust.cpp
+STATE := state.cpp state_types.cpp state_public.cpp state_xml.cpp state_archive.cpp state_import.cpp state_adjust.cpp
 SRC += $(STATE)
 OBJ += $(STATE:%.cpp=build/%.o)
 $(foreach dir,build build/tsan build/pic,$(addprefix $(dir)/,$(STATE:.cpp=.o))): state.hpp

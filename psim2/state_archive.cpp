@@ -19,7 +19,7 @@ void record(Codec& a, Sim& s) {
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
     visitOptions([&](auto member) { a(s.opt.*member); });
-    visitSim([&](auto member) { a(s.*member); });
+    visitSim([&](auto member) { a(s.*member); }, &a);
     auto& m = s.sensors;
     a(m.signals, m.means, m.loops, m.loopIdx, m.loopsByLane);
     bool turns = bool(s.rtTurnTT);
@@ -102,6 +102,8 @@ void commit(Sim& s, Sim& x) noexcept {
     // Worker partition sizes can differ across sessions.
     s.approachParts = s.approachNLinks = 0;
     s.approachBuckets.clear();
+    s.approachTouchedOf.clear();
+    s.trackAccumulatedWaiting |= s.opt.state.scheduled() || s.opt.interactive();
     // changeLanes sizes the pending queues when rebuilding its edge index.
     // A reset to step zero may have no queues yet, even on the same graph.
     s.lcSched.clear();

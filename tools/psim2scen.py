@@ -290,7 +290,19 @@ def type_line(t, sigma_override, speeddev_override):
     for attr in ("boardingDuration", "loadingDuration", "boardingFactor"):
         if t.get(attr) is not None:
             params[attr] = parse_time(t[attr]) if attr != "boardingFactor" else float(t[attr])
-    line = "TYPE %s %s %s\n" % (t["id"], vclass, " ".join("%s=%r" % (k, v) for k, v in params.items()))
+    fields = ["%s=%r" % item for item in params.items()]
+    for key in ("guiShape", "parkingBadges", "probability", "scale"):
+        if key in t:
+            fields.append(key + "=" + psim2net.scene_token(t[key]))
+    # Preserve configuration that may affect a future vehicle of the same type.
+    for key, value in sorted(t.get("_params", {}).items()):
+        if key.startswith("parking.") or key in (
+                "carriageLength", "locomotiveLength", "carriageGap", "carriageDoors", "pedestrian.timegap-crossing",
+                "has.rerouting.device", "has.tripinfo.device", "device.rerouting.probability",
+                "device.rerouting.period", "device.rerouting.mode", "overtakingReroute.prio",
+                "overtakingReroute.maxDelay", "closingReroute.maxDelay"):
+            fields.append("param.%s=%s" % (key, psim2net.scene_token(value)))
+    line = "TYPE %s %s %s\n" % (t["id"], vclass, " ".join(fields))
     cf_attrs = {k: v for k, v in t.items() if k in CF_ATTRS}
     # SUMOVehicleParserHelper::validProfile reads whitespace-separated values.
     # A stream extraction in the engine would accept the numeric prefix of "1,2".
@@ -365,6 +377,18 @@ def load_schedule(sources, begin, step, ahead):
         trigger = min(following)
         now += (trigger - now + interval - 1) // interval * interval
         limit = max(now, trigger + advance)
+
+
+# Explicit attributes in SUMO 1.28 SUMOVehicleParameter.h. A resolved
+# departure value cannot distinguish an omitted default from an explicit one.
+VEHICLE_BITS = {
+    "color": 0, "type": 1, "departLane": 2, "departPos": 3, "departSpeed": 4,
+    "end": 5, "number": 6, "period": 7, "vehsPerHour": 8, "probability": 9,
+    "route": 11, "arrivalLane": 12, "arrivalPos": 13, "arrivalSpeed": 14,
+    "line": 15, "fromTaz": 16, "toTaz": 17, "personNumber": 20, "containerNumber": 21,
+    "departPosLat": 22, "arrivalPosLat": 23, "via": 24, "speedFactor": 25,
+    "departEdge": 26, "arrivalEdge": 27, "parkingBadges": 31, "insertionChecks": 32,
+}
 
 
 def route_metadata(el, stops):
@@ -524,6 +548,7 @@ def main(argv=None, *, quiet=False):
     persons = []         # (depart, order, id, type, departPos, speedFactor, stages)
     flow_of = {}         # vehicle id -> flow id (vehicles of deterministic flows)
     route_fields = {}   # only with --record-routes
+    parameter_bits = {}
     veh_params = {}      # vehicle / flow id -> generic parameters
     veh_badges = {}      # vehicle / flow id -> parkingBadges
     init_replaced = set()  # trips whose initial routing replaces the loaded route in any case
@@ -1045,6 +1070,9 @@ def main(argv=None, *, quiet=False):
                             allstops.insert(min(int(idx), len(allstops)), st)
                         else:
                             allstops.append(st)
+                    bits = sum(1 << VEHICLE_BITS[key] for key in el.attrib if key in VEHICLE_BITS)
+                    if bits:
+                        parameter_bits[el.get("id")] = bits
                     if a.record_routes:
                         route_fields[el.get("id")] = route_metadata(el, allstops)
                     if el.get("arrivalEdge") is not None:
@@ -1094,7 +1122,7 @@ def main(argv=None, *, quiet=False):
                                 for src in (trips, init_replaced):
                                     if el.get("id") in src:
                                         src.add(vid)
-                                for src in (vias, veh_params, veh_badges, veh_speed_factor, route_fields):
+                                for src in (vias, veh_params, veh_badges, veh_speed_factor, route_fields, parameter_bits):
                                     if el.get("id") in src:
                                         src[vid] = src[el.get("id")]
                             vehicles.append((depart, order, vid) + common + (allstops, 0.0) + arrival)
@@ -1226,13 +1254,14 @@ def main(argv=None, *, quiet=False):
     # A filter may refer to a distribution even if every vehicle names a concrete type.
     if a.interactive_demand:
         used_types.add("DEFAULT_VEHTYPE")
-        # Skip unavailable models only. Invalid parameters of a supported type
-        # must still reach type_line and produce the usual diagnostic.
-        for k, v in types.items():
-            if (v != builtins.get(k) and v.get("vClass", "passenger") in CLASS_DEFAULTS
-                    and v.get("carFollowModel", DEFAULT_CF_MODEL) in CF_MODELS
-                    and lane_change_model(v) not in UNSUPPORTED_LC_MODELS):
-                used_types.add(k)
+    # A redefined default remains a concrete type even before its first use.
+    # Keep the existing filter for unavailable models in unused declarations.
+    for k, v in types.items():
+        if ((a.interactive_demand or k in builtins) and v != builtins.get(k)
+                and v.get("vClass", "passenger") in CLASS_DEFAULTS
+                and v.get("carFollowModel", DEFAULT_CF_MODEL) in CF_MODELS
+                and lane_change_model(v) not in UNSUPPORTED_LC_MODELS):
+            used_types.add(k)
     used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
     used_routes = sorted({v[4] for v in vehicles} | {f[4] for f in flows} | set(full_route_of.values())
@@ -1537,6 +1566,9 @@ def main(argv=None, *, quiet=False):
             vp = veh_params.get(vid) or veh_params.get(flow_of.get(vid), {})
             tp = types[vtype].get("_params", {}) if vtype in types else {}
             res = list(route_fields.get(vid, route_fields.get(flow_of.get(vid), ())))
+            bits = parameter_bits.get(vid, parameter_bits.get(flow_of.get(vid), 0))
+            if bits:
+                res.append("parametersSet=%d" % bits)
             key = "has.rerouting.device"
             if key in vp or key in tp:
                 res.append("device=%d" % ((vp.get(key) if key in vp else tp.get(key)) in ("true", "1")))

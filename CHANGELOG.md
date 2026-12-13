@@ -10,6 +10,8 @@
 
 ### Checkpoints
 
+- Preserve redefined defaults, speed distributions, model settings, waiting and lane-change history, trip measurements and route flags in SUMO snapshots. Keep motion values at high precision unless rounding was requested. Exclude per-worker scratch lists from native saves.
+
 - Save and load microscopic state on the command line and through the simulation domain in both TraCI transports. See [checkpoints](docs/STATE.md) for the SUMO snapshot subset, required input identity and output boundaries.
 - Select ballistic integration for a declared long action interval even if that type has no vehicle yet. Respect an explicit false setting through the launcher.
 

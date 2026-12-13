@@ -77,7 +77,7 @@ void writePlan(std::ostream& out, const Sim& s, const PStage& stage) {
 }
 }  // namespace
 
-void writeWalkers(std::ostream& out, const Sim& s, std::set<std::string>& types) {
+void writeWalkers(std::ostream& out, const Sim& s) {
     if (!s.opt.state.transportables || s.persons.empty()) return;
     int waiting = 0;
     for (const auto& p : s.persons) {
@@ -92,11 +92,6 @@ void writeWalkers(std::ostream& out, const Sim& s, std::set<std::string>& types)
                  stage.kind != PStage::WAITING_FOR_DEPART) || stage.destinationStop >= 0)
                 throw std::runtime_error("save-state.transportables: ride, access, unresolved trip or station plan " + p.id);
         }
-        const auto& type = s.types.at(p.type);
-        if (type.id != "DEFAULT_PEDTYPE" && types.insert(type.id).second)
-            out << "    <vType id=\"" << xmlEscape(type.id) << "\" vClass=\"pedestrian\" maxSpeed=\""
-                << type.maxSpeed << "\" desiredMaxSpeed=\"" << type.desiredMaxSpeed
-                << "\" width=\"" << type.width << "\" length=\"" << type.length << "\"/>\n";
     }
     out << "    <transportables type=\"person\" state=\"" << s.nPersonsRunning << ' ' << s.persons.size()
         << ' ' << s.nPersonsEnded << ' ' << waiting << ' ' << s.nPersonsArrived << " 0 " << s.nPedsJammed

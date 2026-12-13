@@ -492,6 +492,11 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
                 routeMetadata.emplace_back();
             }
             routeMetadata[index].add(key, value);
+        } else if (key == "parametersSet") {
+            const auto bits = sceneInteger<long long>(value, "parametersSet");
+            if (bits < 0) throw std::runtime_error("negative vehicle parameter flags");
+            if (opt.interactive() || opt.state.scheduled() || !opt.state.load.empty())
+                stateVehicleFlags[tok[1]] = bits;
         } else if (key == "reroute") {
             x.forceReroute = value == "1";
         } else if (key == "fullroute") {

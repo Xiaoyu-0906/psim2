@@ -2,7 +2,8 @@
 #pragma once
 #include "model.hpp"
 namespace ps::state {
-void writeWalkers(std::ostream& out, const Sim& s, std::set<std::string>& types);
+void writeTypes(std::ostream& out, const Sim& s);
+void writeWalkers(std::ostream& out, const Sim& s);
 void writeLanes(std::ostream& out, const Sim& s);
 void writeDriveWays(std::ostream& out, const Sim& s);
 void writeConstraints(std::ostream& out, const Sim& s);

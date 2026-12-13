@@ -209,7 +209,15 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         for (size_t i = 3; i < tok.size(); ++i) {
             const size_t eq = tok[i].find('=');
             if (eq == std::string::npos) throw std::runtime_error("expected key=value, got " + tok[i]);
-            setTypeParam(t, tok[i].substr(0, eq), sceneNumber(tok[i].substr(eq + 1), tok[i].substr(0, eq).c_str()));
+            const auto key = tok[i].substr(0, eq);
+            const auto value = tok[i].substr(eq + 1);
+            if (key == "guiShape" || key == "parkingBadges" || key == "probability" || key == "scale"
+                || key.rfind("param.", 0) == 0) {
+                stateTypeFields[t.id][key] = sceneToken(value);
+            } else {
+                setTypeParam(t, key, sceneNumber(value, key.c_str()));
+                stateTypeFields[t.id][key] = value;
+            }
         }
         t.initDerived();
         initCarFollowModel(t);
@@ -218,6 +226,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         types.push_back(t);
     } else if (k == "CFTYPE") {
         setCarFollowModel(types[sceneId(typeIdx, tok[1], "type")], tok);
+        stateTypeFields[tok[1]]["carFollowModel"] = tok[2];
     } else if (k == "TAZ") {
         // TAZ id source,source...|- sink,sink...|-
         Taz z;
@@ -265,6 +274,14 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
     } else if (k == "RAILTYPE") {
         setRailType(types[sceneId(typeIdx, tok[1], "type")], tok);
+        auto& fields = stateTypeFields[tok[1]];
+        fields["carFollowModel"] = "Rail";
+        fields["trainType"] = tok[2];
+        for (size_t i = 3; i < tok.size(); ++i) {
+            const auto eq = tok[i].find('=');
+            if (eq == std::string::npos) throw std::runtime_error("expected rail key=value");
+            fields[tok[i].substr(0,eq)] = tok[i].substr(eq + 1);
+        }
     } else if (k == "BUSSTOP") {
         BusStop b;
         b.id = tok[1];
@@ -410,6 +427,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
 
 void Sim::load(const std::string& file) {
     stateScene = file;
+    trackAccumulatedWaiting |= opt.state.scheduled() || opt.interactive();
     const bool identify = opt.interactive() || opt.state.scheduled() || !opt.state.load.empty();
     LineReader in(file);
     std::string line;
@@ -1723,7 +1741,7 @@ std::string formatSumoTime(double seconds) {
 // unfinished: a vehicle still on the way at the end (--tripinfo-output.write-unfinished, arrival -1)
 // an arrived (or removed) vehicle keeps only what the outputs at the end need (memory of long simulations)
 void Sim::releaseVehicle(int v) {
-    if (!opt.xmlSummaryPath.empty()) {
+    if (!opt.xmlSummaryPath.empty() || opt.state.scheduled() || opt.interactive()) {
         if (veh[v].departTime < 0) ++xmlDiscarded;
         else xmlTravelTime += now - TIME2STEPS(veh[v].departTime);
     }

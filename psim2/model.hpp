@@ -707,6 +707,7 @@ struct StateOptions {
     Time period = -1, offset = 0;
     int keep = 0, precision = 2;
     bool rng = false, transportables = false, constraints = false;
+    bool precisionSet = false;
     bool offsetSet = false, beginSet = false;
     bool scheduled() const { return !times.empty() || period > 0; }
     void parse(const std::string& name, const std::string& value);
@@ -1002,6 +1003,11 @@ public:
     void scheduledState();
     std::deque<std::string> periodicFiles;
     std::string stateScene;
+    // Immutable declaration details supplied by the CRC-checked scene on each load.
+    // Derived defaults alone cannot recover which SUMO attributes were explicit.
+    using StateFields = std::map<std::string, std::string>;
+    std::map<std::string, StateFields> stateTypeFields;
+    std::unordered_map<std::string, long long> stateVehicleFlags;
     uint32_t sceneCRC = 0;
     ClientState client;
     bool advance();

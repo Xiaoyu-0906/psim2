@@ -115,7 +115,10 @@ MSTrafficLightLogic::init and MSVehicleType in Eclipse SUMO 1.28.0
 TraCI protocol and the static successor rule of MSSimpleTrafficLightLogic.
 
 The state interfaces and XML field semantics in state.cpp, state_xml.cpp,
-state_import.cpp, state_public.cpp, state_adjust.cpp and traci.cpp follow
+state_import.cpp, state_public.cpp, state_adjust.cpp, state_types.cpp,
+tools/psim2scen.py and traci.cpp follow SUMOVTypeParameter,
+SUMOVehicleParameter, MSVehicleControl, MSBaseVehicle, MSRoute,
+MSAbstractLaneChangeModel, MSDevice_Tripinfo,
 MSTransportable, MSPModel_Striping, MSRailSignalConstraint, MSDriveWay,
 MSLane, MSNet, NLBuilder,
 MSStateHandler, MSVehicle, MSTrafficLightLogic and libsumo::Simulation

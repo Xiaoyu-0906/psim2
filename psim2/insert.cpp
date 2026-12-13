@@ -281,7 +281,8 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
         x.departPosActual = pos;
         x.departLaneActual = net.lanes[lane].index;
         if (!opt.xmlTripPath.empty()) { x.departNetworkLane = lane; x.departLatActual = kin[v].posLat; }
-        if (!opt.xmlSummaryPath.empty()) xmlDepartDelay += now - (x.depart / DELTA_T) * DELTA_T;
+        if (!opt.xmlSummaryPath.empty() || opt.state.scheduled() || opt.interactive())
+            xmlDepartDelay += now - (x.depart / DELTA_T) * DELTA_T;
         x.routeLength = -pos;
         x.lc = LCState();
     } else if (x.status == VehStatus::TELEPORTING) {

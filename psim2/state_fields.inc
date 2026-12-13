@@ -427,7 +427,7 @@ inline void fields(Codec& a, RouterProhibition& x) {
 inline void fields(Codec& a, Taz& x) {
     a(x.id, x.sources, x.sinks);
 }
-template<class F> void visitSim(F field) {
+template<class F> void visitSim(F field, Codec* archive = nullptr) {
     field(&Sim::vehicleSteps);
     field(&Sim::peakRunning);
     field(&Sim::departedEvents);
@@ -456,7 +456,12 @@ template<class F> void visitSim(F field) {
     field(&Sim::edgesRT);
     field(&Sim::approaching);
     field(&Sim::approachMoved);
-    field(&Sim::approachTouchedOf);
+    // Older archives included link lists per worker partition. Keep only the
+    // empty length slot on disk and consume old lists without restoring them.
+    if (archive) {
+        std::vector<std::vector<int>> obsolete;
+        (*archive)(obsolete);
+    }
     field(&Sim::tlsRT);
     field(&Sim::loops);
     field(&Sim::laneLoops);

@@ -56,9 +56,35 @@ direction load a SUMO snapshot with its matching network and ordinary road
 types. The supported subset is explicit routes, lane occupancy, positions,
 speeds, pending vehicles already in the snapshot and fixed-time signals.
 Supply future demand separately when it is absent from a SUMO snapshot.
-Use `--save-state.precision` (0 to 17, default 2) for XML numeric fields.
-The native record keeps binary precision. `--save-state.rng` exposes the
+When continuing a psim2 snapshot in SUMO, supply the same network and demand
+for departures outside the route loader horizon. Request `--tripinfo-output`
+on both runs to carry the trip device history across the cut.
+
+The XML includes concrete type definitions, including redefined defaults.
+A type's speed-factor distribution governs later draws. A vehicle's sampled
+speed factor governs that vehicle. Both are needed. The converter retains
+type options and explicit vehicle attribute bits in TYPE and VOPT records.
+Reconvert old inputs to pick these up. Keep the original scene when opening
+an existing native checkpoint, since converting again can change its CRC.
+Older scenes and client-created vehicles cannot always distinguish an
+omitted attribute from an explicit default. Partition scratch lists are
+rebuilt locally and are excluded from new native records.
+
+An explicit `--save-state.precision` (0 to 17) rounds motion fields, with
+at least four decimal places for the sampled speed factor. Otherwise the
+writer keeps 17 decimal places for positions, speeds and cumulative motion
+values. Two places, the default for other formatted quantities, can change
+a later step or the rounded trip total. Type settings and trip device data
+use separate precision. The native record keeps binary precision.
+`--save-state.rng` exposes the
 counter seed. SUMO random generator streams are not interchangeable.
+
+Two SUMO 1.28 type options need special handling. Its lane-change reader
+accepts `lcExperimental1` even though the bundled schema omits it. Files
+using that attribute do not reference the schema and require a reader
+that accepts such documents. Its junction model parser ignores
+`jmStoplineCrossingGap`. The value is preserved as a generic parameter,
+but SUMO uses its 1 m default. The exporter warns for a different gap.
 
 The public projection cannot reproduce all model-specific fields, route
 history, controls, flows, transfers, arbitrary stops, distribution or device
@@ -70,3 +96,12 @@ rides, access, unresolved trips and station plans. Use `--save-state.constraints
 precedence rules. Occupied driveways, approaches at rail signals and passed-train tracker records do not require the flag.
 These optional fields do not imply complete public rail or pedestrian
 recovery. Omit both flags for native recovery.
+
+## Export checks
+
+Run `python3 tests/test_state_export.py -v` after building with SUMO 1.28 on
+PATH. For the external 6 by 6 regression, run
+`python3 tests/state_grid.py /path/to/repro -v` with `grid6.net.xml`,
+`det.rou.xml` and `car.rou.xml` in that directory. The tests compare every
+trip attribute and each time, vehicle ID, lane, position and speed from the
+cut, using the same deterministic driving parameters and update order.

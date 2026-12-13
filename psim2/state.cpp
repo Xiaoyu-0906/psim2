@@ -77,6 +77,7 @@ void StateOptions::parse(const std::string& name, const std::string& value) {
     else if (name == "--save-state.suffix") suffix = value;
     else if (name == "--save-state.precision") {
         precision = sceneInteger(value);
+        precisionSet = true;
         if (precision < 0 || precision > 17) throw std::runtime_error("state precision must be 0 to 17");
     } else if (name == "--load-state") load = value;
     else if (name == "--load-state.offset") { offset = seconds(value); offsetSet = true; }
