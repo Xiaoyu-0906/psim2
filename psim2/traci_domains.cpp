@@ -360,7 +360,10 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             addVehicle(id, in);
             return;
         }
-        setVehicle(lookup(s.loadedVehicles, id, "Vehicle"), var, in);
+        // TraCIServerAPI_Vehicle::processSet checks the ID before libsumo does.
+        const auto it = s.loadedVehicles.find(id);
+        if (it == s.loadedVehicles.end()) throw Error("Vehicle '" + id + "' is not known");
+        setVehicle(it->second, var, in);
         return;
     }
     // @traci lane setMaxSpeed

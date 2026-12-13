@@ -1,7 +1,9 @@
 // TraCI API 22 (Eclipse SUMO 1.28). Single-client POSIX loopback transport.
+// Server diagnostics follow TraCIServer::writeStatusCmd (EPL-2.0).
 #include "traci.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cstdio>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -217,6 +219,10 @@ Writer TraciSession::dispatch(Reader commands) {
         try {
             command(cmd, body, reply);
         } catch (const Error& e) {
+            if (!s.opt.embedded) {
+                std::fprintf(stderr, "Error: Answered with error to command 0x%02x: %s\n",
+                             static_cast<unsigned>(cmd), e.what());
+            }
             status(reply, cmd, tc::RTYPE_ERR, e.what());
         }
     }

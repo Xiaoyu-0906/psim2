@@ -15,6 +15,8 @@ Python entry points for one local client. The limits below apply to both transpo
 
 Subscriptions cover simple getters without extra arguments. Use direct queries for leader, driving distance, stops with a limit and parameter lookups. Traffic light installation accepts fixed-time programs. Context subscriptions, multiple clients and reload are outside this interface.
 
+The TCP server also writes rejected commands to standard error with their command ID. The local adapter returns the client error without a separate server log.
+
 ## Vehicle control
 
 Changes apply between steps. TCP and the in-process adapter use the same command handlers. Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options raise a TraCI error. The tests use fixed initial speed factors and zero driver noise.

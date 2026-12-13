@@ -4,6 +4,8 @@
 
 ### Compatibility checks
 
+- Report failed TraCI commands on the TCP server's standard error stream, including the command ID and client diagnostic. Match the distinct unknown vehicle messages for reads and writes.
+
 - Report the unavailable CC car-following model during configuration checks and conversion. Previously the check succeeded and the engine rejected the model at startup.
 
 ### Running SUMO scenarios

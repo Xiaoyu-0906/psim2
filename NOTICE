@@ -42,7 +42,7 @@ using the rules in MSFrame::checkOptions and MSDevice_Routing::checkOptions
 (Eclipse SUMO 1.28.0, DLR and contributors, EPL-2.0).
 Vehicle commands and stop queries in traci_vehicle.cpp, traci_stops.cpp,
 vehicle_control.hpp, move.cpp and lc.hpp follow libsumo/Vehicle.cpp,
-libsumo/Helper.cpp, TraCIServer, MSVehicle::Influencer, MSBaseVehicle::addStops,
+libsumo/Helper.cpp, TraCIServer, TraCIServerAPI_Vehicle, MSVehicle::Influencer, MSBaseVehicle::addStops,
 MSLane::getLeaderOnConsecutive and MSLCM_LC2013 in Eclipse SUMO 1.28.0
 (DLR and contributors, EPL-2.0).
 Upstream source and notices:
