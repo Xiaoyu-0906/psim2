@@ -79,7 +79,9 @@ def traci_document():
                   "`add` and `setRouteID` inherit ordinary lane or edge stops with a duration, optional start/end "
                   "positions and departure-relative until. Other named stop schedules are rejected on use. "
                   "Dijkstra supports modes 0, 1, 4 and 8. A mode 1 query initializes aggregated weights. Mode 4 uses any existing weights without starting updates. Mode 8 ignores transient restrictions when routing. |",
-                  "| Stops | Use setStop for the first stop with an explicit duration. Insert or replace timed stops "
+                  "| Stops | Use setStop for the first stop. An omitted duration means an indefinite stop. Before arrival, "
+                  "repeat the same location to update its duration or cancel it with zero and no until time. "
+                  "Clearing speed mode bit 2 permits an immediate stop. Insert or replace timed stops "
                   "by index. Detours use the previous and next stops as routing boundaries. Remove a stop with "
                   "an empty edge ID and teleport=0. Timed stops accept ordinary lanes and bus stops (STOP_BUS_STOP). "
                   "With teleport=1 an off-route insertion can leave a disconnected route. Replacement adds a jump "

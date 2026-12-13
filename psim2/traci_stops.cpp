@@ -308,7 +308,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
     if (indexed && !remove && i == 0 && s.isStopped(v))
         throw stopFailure(x, replace, replace ? "cannot replace reached stop" :
                                                 "cannot insert stop before the currently reached stop");
-    if (teleport > 1 || (remove && teleport) || s.sublane || isRailway(x.vclass) || (!indexed && !x.stops.empty()))
+    if (teleport > 1 || (remove && teleport) || s.sublane || isRailway(x.vclass))
         throw Error("Expected a timed road stop or a simple stop removal");
     for (const Stop& other : x.stops) {
         requireTimed(s, other);
@@ -317,12 +317,27 @@ void TraciSession::setStop(int v, int var, Reader& in) {
     if (remove) {
         x.stops.erase(x.stops.begin() + i);
     } else {
-        if (duration == tc::INVALID_DOUBLE_VALUE) throw Error("Expected an explicit duration");
         const auto& l = s.net.lanes[st.lane];
         if (!l.allows(x.vclass)) throw stopFailure(x, replace, "disallowed stop lane '" + l.id + "'");
         if (replace) st.sourceIndex = x.stops[i].sourceIndex;
-        st.duration = stopTime(duration);
+        st.duration = duration == tc::INVALID_DOUBLE_VALUE ? TIME_MAX : stopTime(duration);
         if (until != tc::INVALID_DOUBLE_VALUE) st.until = stopTime(until);
+        if (!indexed && n) {
+            // MSBaseVehicle::addTraciStop updates the live timer. The route
+            // output keeps the duration recorded when the stop was created.
+            auto it = std::find_if(x.stops.begin(), x.stops.end(), [&](const Stop& other) {
+                return other.lane == st.lane && std::abs(other.endPos - st.endPos) < POSITION_EPS;
+            });
+            if (it == x.stops.end()) throw Error("Use insertStop to add another stop");
+            if (st.duration == 0 && st.until < 0) {
+                x.stops.erase(it);
+                if (x.status == VehStatus::RUNNING) s.updateBestLanes(v, true);
+            } else {
+                if (it->until != st.until) throw Error("Use setStopParameter to change until");
+                it->duration = st.duration;
+            }
+            return;
+        }
         st.routeIdx = s.stopRouteIndex(x, s.kin[v].type, s.routes[x.route], st, i ? &x.stops[i-1] : nullptr);
         const bool same = replace && x.stops[i].lane == st.lane && x.stops[i].endPos == st.endPos;
         if (i && !replace && x.stops[i-1].routeIdx == st.routeIdx && x.stops[i-1].endPos == st.endPos) {
@@ -330,19 +345,30 @@ void TraciSession::setStop(int v, int var, Reader& in) {
             auto again = std::find(route.begin() + st.routeIdx + 1, route.end(), l.edge);
             st.routeIdx = again == route.end() ? -1 : static_cast<int>(again - route.begin());
         }
+        const int origin = i ? x.stops[i-1].routeIdx : indexed ? s.rerouteOriginIdx(v) : x.routeIdx;
+        const std::string context = "stop for vehicle '" + x.id + "' on lane '" + l.id + "'";
+        if (!replace && !i && st.routeIdx == x.routeIdx && x.status == VehStatus::RUNNING) {
+            const auto& k = s.kin[v];
+            const bool instant = x.control() && !(x.control()->speedMode & VehicleControl::MAX_DECEL);
+            const double gap = instant ? 0. : s.cfBrakeGap(v, k.speed, s.vt(v).decel, 0.);
+            const bool passed = s.isInternal(k.lane) || k.pos > st.endPos + POSITION_EPS;
+            if (passed || k.pos + gap > st.endPos + POSITION_EPS) {
+                const auto& route = s.routes[x.route];
+                const auto later = std::find(route.begin() + x.routeIdx + 1, route.end(), l.edge);
+                if (later != route.end()) st.routeIdx = static_cast<int>(later - route.begin());
+                else if (!indexed || origin == x.routeIdx)
+                    throw Error(context + (passed ? " is not downstream the current route." : " is too close to brake."));
+            }
+        }
         const bool beyond = i < n && (x.stops[i].routeIdx < st.routeIdx ||
             (x.stops[i].routeIdx == st.routeIdx && x.stops[i].endPos < st.endPos));
-        const int origin = i ? x.stops[i-1].routeIdx : indexed ? s.rerouteOriginIdx(v) : x.routeIdx;
         if (same && !teleport) {
             st.routeIdx = x.stops[i].routeIdx;
             x.stops[i] = std::move(st);
         } else if (!replace && !beyond && st.routeIdx >= origin) {
-            if (x.status == VehStatus::RUNNING && st.routeIdx == x.routeIdx &&
-                (s.isInternal(s.kin[v].lane) || st.endPos < s.kin[v].pos + s.cfBrakeGap(v, s.kin[v].speed)))
-                throw Error("Stop outside the remaining route or too close to brake");
             x.stops.insert(x.stops.begin() + i, std::move(st));
         } else {
-            if (!indexed) throw Error("Stop outside the remaining route or too close to brake");
+            if (!indexed) throw Error(context + " is not downstream the current route.");
             Sim::RouteWS query;
             prepareRouter(s, v, query);
             auto plan = planStop(s, v, i, replace, teleport, std::move(st), query);

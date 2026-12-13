@@ -538,8 +538,18 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
                         }
                     }
                 } else {
-                    // regular stops are not emergencies
-                    stopSpeed = std::max(cfStopSpeed(v, k.speed, stopDist), vMinComfortable);
+                    stopSpeed = cfStopSpeed(v, k.speed, stopDist);
+                    if (!control || (control->speedMode & VehicleControl::MAX_DECEL)) {
+                        stopSpeed = std::max(stopSpeed, vMinComfortable);
+                    } else if (control->speedBegin < now || control->speedEnd < now) {
+                        // MSVehicle::instantStopping can override the comfortable
+                        // deceleration, unless the client just set a speed command.
+                        auto& command = x.editControl();
+                        command.speedBegin = now;
+                        command.speedEnd = now + DELTA_T;
+                        command.speedFrom = k.speed;
+                        command.speedTo = stopSpeed;
+                    }
                     if (lastLink != nullptr) {
                         lastLink->adaptLeaveSpeed(cfStopSpeed(v, vLinkPass, endPos, -1, cf::CalcReason::FUTURE));
                     }

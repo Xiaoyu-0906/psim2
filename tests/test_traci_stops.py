@@ -168,3 +168,46 @@ class TestStops(unittest.TestCase):
                 self.assertEqual(len(ref[1]), 2)
                 for n in (1, 4):
                     self.assertEqual(ref, observe(LAUNCHER, n, command))
+
+    def test_cancel_and_brake(self):
+        import traci
+
+        def observe(binary, threads):
+            args = [str(binary), "-n", str(folder / "net.xml"), "-r", str(folder / "input.xml"),
+                    "--no-step-log", "--no-warnings"]
+            if threads:
+                args.extend(["--threads", str(threads)])
+            traci.start(args, numRetries=5)
+            v = traci.vehicle
+            frames = []
+            try:
+                traci.simulationStep()
+                v.setStop("car", "road", 350)
+                frames.append(repr(v.getStops("car")))
+                v.setStop("car", "road", 350, duration=12)
+                frames.append(repr(v.getStops("car")))
+                v.setStop("car", "road", 350, duration=0)
+                self.assertFalse(v.getStops("car"))
+                traci.simulationStep(10)
+                pos = v.getLanePosition("car")
+                with self.assertRaises(traci.TraCIException) as error:
+                    v.setStop("car", "road", pos + 1, duration=3)
+                frames.append(str(error.exception))
+                self.assertFalse(v.getStops("car"))
+                v.setSpeedMode("car", 27)
+                v.setStop("car", "road", pos + 1, duration=3)
+                for _ in range(10):
+                    traci.simulationStep()
+                    frames.append((round(v.getLanePosition("car"), 6), round(v.getSpeed("car"), 6),
+                                   v.getStopState("car")))
+            finally:
+                traci.close()
+            self.assertIn(1, [f[-1] for f in frames[3:]])
+            return frames
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            road(folder)
+            ref = observe(SUMO, None)
+            for threads in (1, 4):
+                self.assertEqual(ref, observe(LAUNCHER, threads))
