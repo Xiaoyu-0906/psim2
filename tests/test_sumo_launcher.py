@@ -38,6 +38,22 @@ class Launcher(unittest.TestCase):
         return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, text=True, timeout=15)
 
+    def test_port_already_in_use(self):
+        import errno
+        import socket
+
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            reserved.listen(1)
+            port = str(reserved.getsockname()[1])
+            result = self.launch("-n", self.net, "--remote-port", port)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [
+            "Error: tcpip::Socket::accept() Unable to create listening socket: "
+            f"{os.strerror(errno.EADDRINUSE)} (127.0.0.1:{port})",
+            "Quitting (on error).",
+        ])
+
     def test_unavailable_cc_model(self):
         import json
 

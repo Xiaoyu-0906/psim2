@@ -1,7 +1,11 @@
-"""Translate the SUMO 1.28 command line and cache its converted input scene."""
+"""Translate the SUMO 1.28 command line and cache its converted input scene.
+
+Port diagnostics follow SUMO 1.28.0 foreign/tcpip/socket.cpp and sumo_main.cpp.
+"""
 from contextlib import ExitStack
 from collections import Counter
 from datetime import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -557,6 +561,9 @@ def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
                 listener.bind(("127.0.0.1", port))
                 listener.listen(1)
         except OSError as err:
+            if err.errno == errno.EADDRINUSE:
+                raise ValueError("tcpip::Socket::accept() Unable to create listening socket: "
+                                 f"{err.strerror} (127.0.0.1:{port})\nQuitting (on error).") from err
             raise ValueError(f"TraCI listen on 127.0.0.1:{port}: {err}") from err
         listener.set_inheritable(True)
         engine += ["--listen-fd", str(listener.fileno())]
