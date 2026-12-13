@@ -22,6 +22,12 @@ struct VehicleControl {
     int privateType = -1;
     bool privateRoute = false;
 
+    // MSVehicle::Influencer::considerSpeedLimit: clearing the safe speed bit
+    // also lifts the speed limit, as does the explicit bit 6.
+    bool considerSpeedLimit() const {
+        return !(speedMode & IGNORE_SPEED_LIMIT) && (speedMode & SAFE_SPEED);
+    }
+
     double speed(Time now, double original, double safe, double minimum, double maximum) const {
         if (now < speedBegin || now > speedEnd) return original;
         // The command applies to the step about to run, including its end time.

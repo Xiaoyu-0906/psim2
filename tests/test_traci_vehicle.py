@@ -34,6 +34,9 @@ def commands(client, step):
         v.setParameter(car, "trial", "left")
     elif step == 2:
         v.setSpeed(car, 4)
+    elif step == 3:
+        # Without the safe speed bit SUMO also lifts the speed limit.
+        v.setSpeedMode("north.0", 6)
     elif step == 4:
         v.setSpeed(car, -1)
     elif step == 6:

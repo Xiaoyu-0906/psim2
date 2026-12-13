@@ -61,7 +61,7 @@ def traci_document():
                   "", "| Operation | Scope |", "|---|---|",
                   "| Speed | A nonnegative set point, -1 to release, or a timed ramp. The default speed mode is 31. "
                   "Bits 0–4 enable safe speed, acceleration, deceleration, priority and red light checks. "
-                  "Bits 5–6 disable junction leader and speed-limit checks. |",
+                  "Bits 5–6 disable junction leader and speed-limit checks. As in SUMO, clearing bit 0 also lifts the speed limit. |",
                   "| Lanes | Absolute index or signed relative offset on a normal edge. The default mode is 1621. "
                   "Bit pairs 0–7 select strategic, cooperative, speed gain and keep-right behavior. Bits 8–9 set "
                   "priority and gap checks. No continuous or sublane requests. |",

@@ -379,7 +379,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
     }
     laneMaxV = std::max(laneMaxV, vMinComfortable);
     const auto* control = x.control();
-    if (control && (control->speedMode & VehicleControl::IGNORE_SPEED_LIMIT)) laneMaxV = DMAX;
+    if (control && !control->considerSpeedLimit()) laneMaxV = DMAX;
     double vv = cfMaximumLaneSpeedCF(v, maxV, laneMaxV);
     if (control) vv = control->speed(now, vv, vv, std::max(0., vMinComfortable), maxV);
     const double dist = SPEED2DIST(maxV) + cfBrakeGap(v, maxV);
@@ -786,6 +786,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         }
         lane = L.viaOrLane();
         laneMaxV = laneVehMaxSpeedCapped(lane, v, maxVD);
+        if (control && !control->considerSpeedLimit()) laneMaxV = DMAX;
         const double va = std::max(cfFreeSpeed(v, k.speed, seen, laneMaxV), vMinComfortable - NUMERICAL_EPS);
         vv = std::min(va, vv);
         if (isInternal(lane)) {
