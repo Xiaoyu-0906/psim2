@@ -7,6 +7,7 @@
 - Run `.sumocfg` files or network and demand files with `psim2-sumo`. The launcher handles configuration-relative paths, command-line overrides, additive lists, additional-file includes and a shared conversion cache.
 - Check a scenario before running it, or scan a directory of configurations. Diagnostics identify unsupported devices, output conflicts, duplicate loops, missing inputs and incompatible options. Time windows and conflicting lane-change settings are checked before conversion. Strict mode rejects taxi dispatch and demand controls that would change traffic if omitted.
 - Connect one local TraCI API 22 client. Read traffic and E1 loop variables, subscribe to changes and control fixed-time signals. An optional in-process Python adapter shares the same engine and command handlers.
+- Preserve whitespace and literal percent signs in signal and program identifiers and signal parameters, including in rail constraints. Previously generated scenes retain their original token interpretation.
 - Use `make install PREFIX=...` to install the executable, converter and launcher. The signal example demonstrates both the client and the file interface.
 
 ### Measurements and comparisons

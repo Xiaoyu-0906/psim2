@@ -95,6 +95,9 @@ const Link* Network::linkTo(int from, int target) const {
 }
 
 void Network::loadLine(const std::vector<std::string>& t, size_t line) {
+    const auto tlsToken = [&](const std::string& value) {
+        return escapedTLS ? sceneToken(value) : value;
+    };
     const std::string& k = t[0];
     if (k == "EDGE") {
         Edge e;
@@ -225,7 +228,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         }
         const int idx = (int)links.size();
         if (t[6] != "-") {
-            pendingTL.push_back({line, idx, t[6], toI(t[7])});
+            pendingTL.push_back({line, idx, tlsToken(t[6]), toI(t[7])});
         }
         links.push_back(l);
         const int next = l.via >= 0 ? l.via : l.lane;
@@ -246,9 +249,9 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         lanes[l.laneBefore].links.push_back(idx);
     } else if (k == "TLS") {
         TLSDef d;
-        d.id = t[1];
+        d.id = tlsToken(t[1]);
         d.type = t[2];
-        d.programID = t[3];
+        d.programID = tlsToken(t[3]);
         d.offset = TIME2STEPS(toD(t[4]));
         if (d.type != "static" && d.type != "actuated" && d.type != "rail_signal" && d.type != "rail_crossing" && d.type != "off") {
             throw std::runtime_error("unsupported traffic light type " + d.type);
@@ -257,14 +260,14 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         tls.push_back(d);
         tlsLines.push_back(line);
     } else if (k == "TLPROGRAM") {
-        auto& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
+        auto& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
         SignalProgram p;
         p.type = t[2];
-        p.programID = t[3];
+        p.programID = tlsToken(t[3]);
         p.offset = TIME2STEPS(toD(t[4]));
         d.alternatives.push_back(std::move(p));
     } else if (k == "PHASE" || k == "ALTPHASE") {
-        TLSDef& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
+        TLSDef& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
         Phase p;
         p.duration = TIME2STEPS(toD(t[2]));
         if (p.duration <= 0) throw std::runtime_error("non-positive phase duration");
@@ -286,6 +289,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         if (k == "ALTPHASE" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
         (k == "PHASE" ? d.phases : d.alternatives.back().phases).push_back(std::move(p));
     } else if (k == "NETVERSION") {
+        escapedTLS = t.size() > 3 && t[3] == "TLS_ESCAPES";
         netVersion = toI(t[1]) * 1000 + toI(t[2]);
     } else if (k == "LEFTHAND") {
         lefthand = true;
@@ -294,9 +298,9 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
     } else if (k == "ROUNDABOUT") {
         edges[sceneId(edgeIdx, t[1], "edge")].roundabout = true;
     } else if (k == "TLPARAM" || k == "ALTPARAM") {
-        auto& d = tls[sceneId(tlsIdx, t[1], "traffic light")];
+        auto& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
         if (k == "ALTPARAM" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
-        (k == "TLPARAM" ? d.params : d.alternatives.back().params).emplace_back(t[2],t[3]);
+        (k == "TLPARAM" ? d.params : d.alternatives.back().params).emplace_back(tlsToken(t[2]), tlsToken(t[3]));
     }
 }
 

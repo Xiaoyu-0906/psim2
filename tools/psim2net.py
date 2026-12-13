@@ -38,6 +38,15 @@ ALL_SUMO_CLASSES = set(CLASS_ORDER)
 ALL_MASK = (1 << len(CLASS_ORDER)) - 1
 
 
+def scene_token(value):
+    """Percent-encode '%' and whitespace: traffic light ids and parameters may contain spaces."""
+    if not value:
+        return "%00"
+    if value == "-":
+        return "%2D"
+    return "".join("%%%02X" % ord(ch) if ch in "% \t\r\n" else ch for ch in value)
+
+
 def perm_mask(allow, disallow):
     # SUMO 1.28 parseVehicleClasses expects space-separated classes.
     for value in (allow, disallow):
@@ -259,7 +268,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
 
     bidi_edge, bidi_lane = bidi_lanes(edges, lanes_of, version)
     out = open(out_path, "w")
-    out.write("NETVERSION %d %d\n" % version)
+    out.write("NETVERSION %d %d TLS_ESCAPES\n" % version)
     if lefthand:
         out.write("LEFTHAND\n")  # MSGlobals::gLefthand
     if no_internal:
@@ -328,7 +337,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
         if c.get("tl"):
             used_tls.add(c["tl"])
         out.write("CONN %s %s %s %s %s %s %s %s %s %s\n" % (
-            fl, tl, via, c["dir"], c["state"], c.get("tl", "-"), c.get("linkIndex", "-1"),
+            fl, tl, via, c["dir"], c["state"], scene_token(c["tl"]) if c.get("tl") else "-", c.get("linkIndex", "-1"),
             c.get("visibility", "-"), c.get("keepClear", "1").replace("true", "1").replace("false", "0"),
             c.get("indirect", "0").replace("true", "1").replace("false", "0")))
         n_conns += 1
@@ -369,9 +378,9 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
         jtype = junctions.get(tid, {}).get("type", "")
         if jtype in ("rail_signal", "rail_crossing") and tid not in tls:
             # NLJunctionControlBuilder: MSRailSignal / MSRailCrossing without phases
-            out.write("TLS %s %s 0 0\n" % (tid, jtype))
+            out.write("TLS %s %s 0 0\n" % (scene_token(tid), jtype))
             for k, v in extra_params.get(tid, []):
-                out.write("TLPARAM %s %s %s\n" % (tid, k, v))
+                out.write("TLPARAM %s %s %s\n" % (scene_token(tid), scene_token(k), scene_token(v)))
             continue
         if tid not in tls:
             raise ValueError("junction %s (%s) controls links without a tlLogic" % (tid, jtype))
@@ -383,7 +392,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             offset = attrs.get("offset", "0")
             if offset == "begin":  # NLHandler::initTrafficLightLogic
                 offset = begin
-            out.write(f"{tag} {tid} {attrs.get('type', 'static')} {program_id} {offset}\n")
+            out.write(f"{tag} {scene_token(tid)} {attrs.get('type', 'static')} {scene_token(program_id)} {offset}\n")
             for p in phases:
                 d = p["duration"]
                 if conditional_phase(p, attrs.get("type")):
@@ -393,9 +402,9 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 if p.get("next") or p.get("name"):
                     suffix = " " + (",".join(p.get("next","").split()) or "-") + " " + (p.get("name","").encode().hex() or "-")
                 tag = "PHASE" if active else "ALTPHASE"
-                out.write(f"{tag} {tid} {d} {p.get('minDur',d)} {p.get('maxDur',max_default)} {p['state']}{suffix}\n")
+                out.write(f"{tag} {scene_token(tid)} {d} {p.get('minDur',d)} {p.get('maxDur',max_default)} {p['state']}{suffix}\n")
             for k, v in params:
-                out.write(f"{'TLPARAM' if active else 'ALTPARAM'} {tid} {k} {v}\n")
+                out.write(f"{'TLPARAM' if active else 'ALTPARAM'} {scene_token(tid)} {scene_token(k)} {scene_token(v)}\n")
     for eid in sorted(roundabout_edges & keep_edges):
         out.write("ROUNDABOUT %s\n" % eid)
     out.close()

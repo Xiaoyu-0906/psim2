@@ -31,6 +31,35 @@ T sceneInteger(const std::string& s, const char* field = "integer") {
     return value;
 }
 
+// Scene writers percent-encode '%' and whitespace in tokens that SUMO allows to
+// contain spaces, such as traffic light IDs and parameters.
+inline std::string sceneToken(const std::string& token) {
+    if (token == "%00") return {};
+    if (token.find('%') == std::string::npos) return token;
+    std::string out;
+    out.reserve(token.size());
+    for (size_t i = 0; i < token.size(); ++i) {
+        if (token[i] != '%') {
+            out.push_back(token[i]);
+            continue;
+        }
+        auto hex = [&](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+        };
+        const int hi = i + 2 < token.size() ? hex(token[i + 1]) : -1;
+        const int lo = hi >= 0 ? hex(token[i + 2]) : -1;
+        const int code = hi * 16 + lo;
+        if (lo < 0 || (code != 9 && code != 10 && code != 13 && code != 32 && code != 37 && code != 45))
+            throw std::runtime_error("invalid percent escape in '" + token + "'");
+        out.push_back(static_cast<char>(code));
+        i += 2;
+    }
+    return out;
+}
+
 template<class Map>
 const typename Map::mapped_type& sceneId(const Map& map, const std::string& id, const char* field) {
     const auto it = map.find(id);

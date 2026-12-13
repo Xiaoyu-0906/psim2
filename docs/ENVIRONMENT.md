@@ -36,3 +36,14 @@ The native engine reads these optional environment variables. Leave them unset f
 | PSIM_RS_SPEC | Allows speculative evaluation even with one thread or one active signal, subject to the normal exclusions | rail.cpp |
 
 The last two variables change the evaluation path. Ordinary runs use the default scheduling and do not enable these diagnostics.
+
+
+## Signal tokens in converted scenes
+
+The converter marks the NETVERSION record with `TLS_ESCAPES`. In these files,
+signal and program identifiers, signal parameter keys and values and signal
+references use percent escapes for spaces, tabs, CR, LF and percent signs.
+`%00` denotes an empty field and `%2D` a literal single hyphen. An unescaped
+hyphen can still denote a missing signal on a connection. Scenes without the
+marker keep literal percent signs. Regenerate converted files when exchanging
+them with an older engine.

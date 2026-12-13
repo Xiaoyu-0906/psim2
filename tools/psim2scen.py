@@ -1442,9 +1442,9 @@ def main(argv=None, *, quiet=False):
             if zid in used_zones:
                 out.write("TAZ %s %s %s\n" % (zid, ",".join(srcs) or "-", ",".join(sinks) or "-"))
         for d in deadlocks:
-            out.write("DEADLOCK %s\n" % " ".join(d))
+            out.write("DEADLOCK %s\n" % " ".join(map(psim2net.scene_token, d)))
         for sig, kind, trip, tl, limit, active, foes in constraints:
-            out.write("RSC %s %s %s %s %d %d %s\n" % (sig, kind, trip, tl, limit, int(active), " ".join(foes)))
+            out.write("RSC %s %s %s %s %d %d %s\n" % (psim2net.scene_token(sig), kind, trip, psim2net.scene_token(tl), limit, int(active), " ".join(foes)))
         load_order = {sid: i for i, sid in enumerate(busstops)}
         for sid in sorted(used_stops):
             b = busstops[sid]

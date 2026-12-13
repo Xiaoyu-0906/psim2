@@ -252,8 +252,16 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
     } else if (k == "RSC") {
         railConstraintLines.push_back(tok);
+        if (net.escapedTLS) {
+            auto& fields = railConstraintLines.back();
+            fields[1] = sceneToken(fields[1]);
+            fields[4] = sceneToken(fields[4]);
+        }
     } else if (k == "DEADLOCK") {
-        railDeadlockLines.push_back(std::vector<std::string>(tok.begin() + 1, tok.end()));
+        railDeadlockLines.emplace_back(tok.begin() + 1, tok.end());
+        if (net.escapedTLS) {
+            for (auto& id : railDeadlockLines.back()) id = sceneToken(id);
+        }
     } else if (k == "RAILTYPE") {
         setRailType(types[sceneId(typeIdx, tok[1], "type")], tok);
     } else if (k == "BUSSTOP") {

@@ -283,6 +283,7 @@ public:
     std::unordered_map<std::string, int> laneIdx, edgeIdx, junctionIdx, tlsIdx;
 
     long long version = 0;  // incremented by every runtime edit
+    bool escapedTLS = false; // opt-in so old identifiers containing literal percent signs survive
     int netVersion = 0;     // net file version, major * 1000 + minor (MSNet::getNetworkVersion)
     bool allEdgesChangeLanes = false;  // continuous lane changing: every edge has a lane changer
     double lateralResolution = 0;      // MSGlobals::gLateralResolution
