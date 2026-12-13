@@ -13,7 +13,9 @@ NLTriggerBuilder, NLJunctionControlBuilder, MSTrafficLightLogic, MSRouteHandler,
 MSVehicleType, MSDevice_Routing, MSEdge and MSBaseVehicle. The class-specific
 speed cap in model.hpp follows MSLane::getVehicleMaxSpeed. Stop handling in
 stops.cpp and routing.cpp follows MSStop and MSBaseVehicle::getStopEdges.
-Lane ordering in lc.cpp follows MSEdgeControl::changeLanes.
+Lane ordering in lc.cpp follows MSEdgeControl::changeLanes. Junction
+registration in lc.hpp, link.cpp and move.cpp follows
+MSAbstractLaneChangeModel::primaryLaneChanged and MSVehicle::updateDriveItems.
 Demand handling in psim2scen.py, sim.cpp, insert.cpp, model.hpp and
 demand.cpp follows SUMORouteLoaderControl, SUMORouteLoader, SUMORouteHandler,
 MSRouteHandler, MSInsertionControl, MSVehicleContainer and

@@ -20,8 +20,22 @@ Time Sim::leaveTime(int link, Time arrivalTime, double arrivalSpeed, double leav
            : arrivalTime + TIME2STEPS((net.links[link].length + vehLength) / std::max(0.5 * (arrivalSpeed + leaveSpeed), NUMERICAL_EPS));
 }
 
+const std::vector<Approach>& Sim::approachList(int link) const {
+    if (lcOwnEdge >= 0) {
+        const auto& local = lcApproaches[lcOwnEdge];
+        auto it = local.find(link);
+        if (it != local.end()) return it->second;
+    }
+    return approaching[link];
+}
+
+std::vector<Approach>& Sim::editApproaches(int link) {
+    if (lcOwnEdge < 0) return approaching[link];
+    return lcApproaches[lcOwnEdge].try_emplace(link, approaching[link]).first->second;
+}
+
 const Approach* Sim::approachOf(int link, int v) const {
-    const std::vector<Approach>& a = approaching[link];
+    const std::vector<Approach>& a = approachList(link);
     auto it = std::lower_bound(a.begin(), a.end(), v, [](const Approach& x, int id) { return x.veh < id; });
     return (it != a.end() && it->veh == v) ? &*it : nullptr;
 }
@@ -31,15 +45,15 @@ const Approach* Sim::approachOf(int link, int v) const {
 // (SUMO would register an invalid record if the old link had none, which only
 // happens on looped routes; psim2 registers nothing then.)
 void Sim::moveApproach(int v, int from, int to) {
-    std::vector<Approach>& a = approaching[from];
+    std::vector<Approach>& a = editApproaches(from);
     auto it = std::lower_bound(a.begin(), a.end(), v, [](const Approach& x, int id) { return x.veh < id; });
     if (it == a.end() || it->veh != v) {
         return;
     }
     const Approach ap = *it;
     a.erase(it);
-    std::vector<Approach>& b = approaching[to];
-    if (b.empty()) {
+    std::vector<Approach>& b = editApproaches(to);
+    if (lcOwnEdge < 0 && b.empty()) {
         approachMoved.push_back(to);  // cleared at the next registration
     }
     auto jt = std::lower_bound(b.begin(), b.end(), v, [](const Approach& x, int id) { return x.veh < id; });
@@ -80,7 +94,7 @@ bool Sim::opened(int link, Time arrivalTime, double arrivalSpeed, double leaveSp
         const int myIndex = net.lanes[k.lane].index;
         for (int foeLink : k.sublaneFoeLinks) {
             const int foeIndex = net.lanes[net.links[foeLink].lane].index;
-            for (const Approach& a : approaching[foeLink]) {
+            for (const Approach& a : approachList(foeLink)) {
                 const double foePosLat = KV(a.veh).posLat;
                 if (((posLat < foePosLat + a.latOffset && myIndex > foeIndex) || (posLat > foePosLat + a.latOffset && myIndex < foeIndex))
                         // the vehicle that arrives later must yield (at the same time: the one to the left)
@@ -97,7 +111,7 @@ bool Sim::opened(int link, Time arrivalTime, double arrivalSpeed, double leaveSp
         const int lhSign = net.lefthand ? -1 : 1;
         const double egoWidth = wt == nullptr ? 1.8 : wt->width;
         for (int foeLink : k.sublaneFoeLinks2) {
-            for (const Approach& a : approaching[foeLink]) {
+            for (const Approach& a : approachList(foeLink)) {
                 const double foeLat = KV(a.veh).posLat + a.latOffset;
                 if (!(std::fabs(foeLat - posLat) < (egoWidth + vt(a.veh).width) / 2)
                         && (((k.dir == 'r' || k.dir == 'R') && posLat * lhSign > foeLat * lhSign)
@@ -144,7 +158,7 @@ bool Sim::blockedAtTime(int link, Time arrivalTime, Time lt, double arrivalSpeed
         const uint64_t egoKey = ego >= 0 ? (uint64_t)ego : (1ULL << 40) + (uint64_t)egoPerson;
         return et->jmIgnoreFoeProb < rand01(opt.seed, egoKey * 1000003ULL + foeKey, (uint64_t)step, RP_JM_IGNORE);
     };
-    for (const Approach& a : approaching[link]) {
+    for (const Approach& a : approachList(link)) {
         // SUMO reads the foe's current speed, which during the (sequential) move
         // phase may already be updated; in parallel the speed of the registration
         // keeps the result independent of the processing order
@@ -416,7 +430,7 @@ std::pair<int, int> Sim::firstApproachingFoe(int link, int wrapAround) const {
     double closest = DMAX;
     int closestVeh = -1, foeLink = -1;
     for (int l : net.links[link].foeLinks) {
-        for (const Approach& a : approaching[l]) {
+        for (const Approach& a : approachList(l)) {
             if (net.links[l].laneBefore == net.links[wrapAround].laneBefore) {
                 return {-1, wrapAround};
             } else if (a.dist < closest) {

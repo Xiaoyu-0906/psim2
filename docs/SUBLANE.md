@@ -24,8 +24,9 @@ ordering for different thread counts within one schedule.
 SL2015 support is partial. Maneuver reservations, merges near a lane end
 and transitions between different lane widths can change both the timing
 of a lane change and the number of vehicles that finish. At a merge, a
-following vehicle can still see a junction approach registration from the
-leader's old lane for one step. Check local throughput and queues before
+follower on the same edge sees the leader's updated junction registration.
+Other edges in the same stage see the previous registrations until the
+stage completes. Check local throughput and queues before
 using these modes for capacity estimates. Passing in an opposing lane and
 two-way left-turn lanes are unsupported.
 

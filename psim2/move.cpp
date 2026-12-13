@@ -1529,6 +1529,9 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
 
 // MSVehicle::updateDriveItems (right after a lane change, moves the link registrations)
 void Sim::updateDriveItems(int v) {
+    // During a sweep only the local link lists change. Leave the plan
+    // intact for other readers and replay it once on the owner thread.
+    const bool preview = lcOwnEdge >= 0;
     Veh& x = veh[v];
     if (x.lf.empty()) {
         return;
@@ -1566,12 +1569,13 @@ void Sim::updateDriveItems(int v) {
                 if (x.lf[j].link < 0) {
                     ++j;
                 } else {
-                    std::vector<Approach>& a = approaching[x.lf[j].link];
+                    std::vector<Approach>& a = editApproaches(x.lf[j].link);
                     auto it = std::lower_bound(a.begin(), a.end(), v, [](const Approach& y, int id) { return y.veh < id; });
                     if (it != a.end() && it->veh == v) {
                         a.erase(it);
                     }
-                    x.lf.erase(x.lf.begin() + j);
+                    if (preview) ++j;
+                    else x.lf.erase(x.lf.begin() + j);
                 }
             }
             break;
@@ -1591,7 +1595,7 @@ void Sim::updateDriveItems(int v) {
             break;
         }
         moveApproach(v, d.link, newLink);
-        d.link = newLink;
+        if (!preview) d.link = newLink;
         cur = net.links[newLink].viaOrLane();
         ++i;
         if (!isInternal(cur)) {

@@ -141,7 +141,7 @@ Two deterministic checks isolate differences under fixed demand:
 - 200 generated grids (7,817 trips) matched SUMO on every trip attribute by vehicle ID, in SUMO-ordered, one-thread and four-thread runs. The one-thread and four-thread files were byte-identical.
 - In 12 SUMO 1.28.0 test suites, 2,050 of 2,507 cases matched by normalized trajectory or expected error. The matches include 52 cases that both simulators reject as expected and 256 cases without vehicle states. Two skipped cases count as mismatches. Results range from 321/323 rail cases to 160/315 traffic light cases and 14/79 opposite-direction cases.
 
-**Known differences.** A follower may react one step later after its leader changes lanes. In a fixed-demand LuST comparison this made one trip 39 s longer, while the mean over 6,983 arrivals differed by 0.007 s. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
+**Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
 
 ## Performance
 

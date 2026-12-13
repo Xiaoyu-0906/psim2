@@ -60,6 +60,43 @@ class TestEvents(unittest.TestCase):
         self.check(CAR + f'<vehicle id="x" depart="0" type="c">{AB}{stops}</vehicle>', [*ROUTES, "--stop-output", "s.xml"])
         self.assertEqual([v["duration"] for tag, v in rows(self.out / "routes.xml") if tag == "stop"], ["3.00", "7.00"])
 
+    def test_merge_after_leader_changes_lane(self):
+        # Two approach lanes share one exit. Lane 1 has priority over lane 2.
+        nodes = """<nodes>
+            <node id="a" x="0" y="0"/><node id="b" x="120" y="0" type="priority"/>
+            <node id="c" x="350" y="0" type="priority"/><node id="d" x="350" y="-240"/>
+            <node id="e" x="600" y="0"/></nodes>"""
+        edges = """<edges>
+            <edge id="merge" from="a" to="b" numLanes="4" speed="36.11" length="120"/>
+            <edge id="next" from="b" to="c" numLanes="3" speed="36.11" length="230"/>
+            <edge id="exit" from="c" to="d" speed="30"/>
+            <edge id="main" from="c" to="e" numLanes="2" speed="36.11"/></edges>"""
+        links = ET.Element("connections")
+        for source, target, pairs in (("merge", "next", enumerate([0, 1, 1, 2])),
+                                      ("next", "exit", [(0, 0)]), ("next", "main", [(1, 0), (2, 1)])):
+            for i, j in pairs:
+                ET.SubElement(links, "connection", {"from": source, "to": target, "fromLane": str(i), "toLane": str(j)})
+        (self.d / "nodes.xml").write_text(nodes)
+        (self.d / "edges.xml").write_text(edges)
+        ET.ElementTree(links).write(self.d / "links.xml")
+        subprocess.run([Path(SUMO).with_name("netconvert"), "-n", "nodes.xml", "-e", "edges.xml",
+                        "-x", "links.xml", "--no-turnarounds", "-o", "net.xml"],
+                       cwd=self.d, capture_output=True, check=True, timeout=30)
+        net = ET.parse(self.d / "net.xml")
+        for i, state, response in [(1, "M", "0000"), (2, "m", "0010")]:
+            net.find(f'connection[@from="merge"][@fromLane="{i}"]').set("state", state)
+            net.find(f'junction[@id="b"]/request[@index="{i}"]').set("response", response)
+        net.write(self.d / "net.xml")
+        demand = """<vType id="c" sigma="0" speedDev="0" length="4.5" minGap="1" accel="2.8"/>
+            <route id="turn" edges="merge next exit"/>
+            <vehicle id="lead" type="c" route="turn" depart="0" departLane="1" departPos="35" departSpeed="30" speedFactor="1"/>
+            <vehicle id="rear" type="c" route="turn" depart="0" departLane="3" departPos="15" departSpeed="30" speedFactor="1"/>"""
+        self.check(demand, [*TRIPS, "--lanechange-output", "changes.xml", "--fcd-output", "f.xml",
+                            "--statistic-output", "stat.xml"], net=self.d / "net.xml", end=50)
+        changes = rows(self.out / "changes.xml")
+        self.assertEqual([(a["id"], a["time"]) for _, a in changes[:2]], [("lead", "1.00"), ("rear", "1.00")])
+        self.assertEqual(ET.parse(self.out / "stat.xml").find("safety").get("emergencyBraking"), "0")
+
     def test_tail_spans_many_short_lanes(self):
         # Retain every lane reminder until the rear of the truck has passed.
         self.check_short_lanes(18, 2, 32, 7)

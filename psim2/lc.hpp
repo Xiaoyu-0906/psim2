@@ -573,6 +573,9 @@ struct LaneChanger {
         } else {
             lcChanged(v);
         }
+        // MSAbstractLaneChangeModel::primaryLaneChanged moves the
+        // registration before the next candidate checks a merge.
+        s.updateDriveItems(v);
         changedVehs.push_back(v);
         markDirty(v);
         registerHop(target, v);

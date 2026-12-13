@@ -597,6 +597,7 @@ void Sim::load(const std::string& file) {
     lcStateSnap.assign(veh.size(), 0);
     lcLeftSpaceSnap.assign(veh.size(), 0);
     lcMessages.assign(net.edges.size(), {});
+    lcApproaches.resize(net.edges.size());
     lcEventsPerEdge.assign(net.edges.size(), {});
     lcShadowPerEdge.assign(net.edges.size(), {});
     // MSFrame::setMSGlobals, MSVehicleType::check: action steps longer than the step length switch to the ballistic

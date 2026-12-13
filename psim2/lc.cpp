@@ -598,6 +598,7 @@ void Sim::changeLanes() {
         pool.setTag(ThreadPool::T_LC);
         pool.parallel_for((int)todo.size(), [&](int i) {
             const int e = todo[i];
+            lcApproaches[e].clear();
             lcMessages[e].clear();
             lcEventsPerEdge[e].clear();
             if (sublane) {
@@ -686,9 +687,8 @@ void Sim::changeLanes() {
             det.insert(det.end(), stageDet[i].begin(), stageDet[i].end());
         }
         applyDetEvents(det);
-        // MSAbstractLaneChangeModel::primaryLaneChanged -> updateDriveItems: with
-        // --sumo-order right after the edge, otherwise at the end of the stage
-        // (lane changers of one stage read the registrations of the stage before)
+        // Replay each move, never replace whole link lists. Two edges
+        // may have moved different registrations on the same link.
         for (int v : changed) {
             updateDriveItems(v);
         }

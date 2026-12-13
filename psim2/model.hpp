@@ -1351,6 +1351,12 @@ public:
     bool blockedByFoe(int link, const Approach& a, Time arrivalTime, Time leaveTime, double arrivalSpeed, double leaveSpeed,
                       bool sameTargetLane, double impatience, double decel, Time waitingTime, const VType* egoType) const;
     bool hasApproachingFoe(int link, Time arrivalTime, Time leaveTime, double speed, double decel) const;
+    // One writer per edge. A sweep only copies the link lists it changes.
+    // The owner thread publishes the drive items after the stage barrier.
+    using ApproachView = std::map<int, std::vector<Approach>>;
+    std::vector<ApproachView> lcApproaches;
+    const std::vector<Approach>& approachList(int link) const;
+    std::vector<Approach>& editApproaches(int link);
     const Approach* approachOf(int link, int v) const;
     void moveApproach(int v, int from, int to);
     void removeApproaches(int v);
