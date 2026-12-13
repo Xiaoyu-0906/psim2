@@ -344,11 +344,25 @@ void enableRouting(Sim& s) {
 
 void removeVehicle(Sim& s, int v) {
     Veh& x = s.veh[v];
-    if (x.departTriggered || s.isStopped(v) || s.sublane || s.railActive || !s.persons.empty() ||
+    if (x.departTriggered || s.sublane || s.railActive || !s.persons.empty() ||
         (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING))
         throw Error("Can only remove active or pending ordinary road vehicles");
     auto erase = [v](std::vector<int>& ids) { ids.erase(std::remove(ids.begin(), ids.end(), v), ids.end()); };
     if (x.status == VehStatus::RUNNING) {
+        if (s.isStopped(v)) {
+            const auto& stop = x.stops.front();
+            if (stop.parking || stop.parkingArea >= 0 || stop.triggered || stop.containerTriggered ||
+                stop.jump >= 0 || stop.onDemand || stop.speed != 0 || !stop.join.empty() || !stop.split.empty())
+                throw Error("Removal during a stop requires a timed on-road stop");
+            // MSVehicle::leaveLane aborts the stop before writing the trip.
+            // Publish the bay release here, outside the movement workers.
+            std::vector<StopEvent> events;
+            x.stopTime += TS;  // include the arrival step, as for an unfinished stop
+            s.resumeFromStopping(v, events);
+            for (const StopEvent& event : events) s.busStopLeave(event.busStop, event.veh);
+            if (!s.opt.noWarnings && !s.opt.embedded)
+                std::fprintf(stderr, "Warning: Vehicle '%s' aborts stop.\n", x.id.c_str());
+        }
         s.removeFromNet(v, DWR_TELEPORT);
         auto& lane = s.lanes[s.kin[v].lane];
         erase(lane.vehs);

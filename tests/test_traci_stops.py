@@ -234,3 +234,51 @@ class TestStops(unittest.TestCase):
             ref = observe(SUMO, None)
             for threads in (1, 4):
                 self.assertEqual(ref, observe(LAUNCHER, threads))
+
+    def test_remove_while_stopped(self):
+        import traci
+
+        def run(binary, threads):
+            args = [str(binary), "-n", str(folder / "net.xml"), "-r", str(folder / "input.xml"),
+                    "-a", str(folder / "station.xml"), "--no-step-log",
+                    "--stop-output", str(folder / "stops.xml"),
+                    "--tripinfo-output", str(folder / "trips.xml")]
+            if threads:
+                args.extend(["--threads", str(threads)])
+            traci.start(args, numRetries=5)
+            positions = []
+            removed = False
+            v = traci.vehicle
+            try:
+                for _ in range(100):
+                    traci.simulationStep()
+                    if "car" in v.getIDList() and v.isStopped("car"):
+                        v.remove("car")
+                        removed = True
+                        self.assertNotIn("car", v.getIDList())
+                    if "next" in v.getIDList() and v.isStopped("next"):
+                        positions.append(round(v.getLanePosition("next"), 6))
+                    if not traci.simulation.getMinExpectedNumber():
+                        break
+            finally:
+                traci.close()
+            self.assertTrue(removed)
+            self.assertTrue(positions)
+            return (positions, [e.attrib for e in ET.parse(folder / "stops.xml").iter("stopinfo")],
+                    [e.attrib for e in ET.parse(folder / "trips.xml").iter("tripinfo")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            road(folder)
+            (folder / "station.xml").write_text('<additional><busStop id="bay" lane="road_0" '
+                                               'startPos="100" endPos="120"/></additional>')
+            (folder / "input.xml").write_text(
+                '<routes><vType id="fixed" sigma="0" speedDev="0"/><route id="r" edges="road"/>'
+                '<vehicle id="car" type="fixed" route="r" depart="0"><stop busStop="bay" duration="60"/></vehicle>'
+                '<vehicle id="next" type="fixed" route="r" depart="20"><stop busStop="bay" duration="2"/></vehicle>'
+                '</routes>')
+            ref = run(SUMO, None)
+            self.assertEqual(len(ref[1]), 2)
+            self.assertEqual(ref[2][0]["vaporized"], "traci")
+            for threads in (1, 4):
+                self.assertEqual(ref, run(LAUNCHER, threads))

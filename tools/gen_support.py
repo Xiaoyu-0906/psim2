@@ -78,7 +78,8 @@ def traci_document():
                   "| Position | moveTo supports same-lane automatic moves preserving order and clearance, "
                   "with no overhangs, internal lanes, stops or induction loops. |",
                   "| Demand | Use a known road type and named route. Two disconnected endpoints request a trip. No TAZs, lines, "
-                  "passengers, random origins or triggered departures. Removal uses REMOVE_VAPORIZED. |",
+                  "passengers, random origins or triggered departures. Removal uses REMOVE_VAPORIZED, including "
+                  "during timed on-road stops. No removal with sublane traffic, active rail simulation or persons. |",
                   "| Routes | Start an explicit replacement on the current edge with no existing stops. "
                   "`add` and `setRouteID` inherit ordinary lane or edge stops with a duration, optional start/end "
                   "positions and departure-relative until. Other named stop schedules are rejected on use. "
