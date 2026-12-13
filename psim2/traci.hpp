@@ -43,6 +43,7 @@ private:
     void addVehicle(const std::string& id, wire::Reader& in);
     void makePrivateRoute(int v);
     void changeRoute(int v, int var, wire::Reader& in);
+    static void prepareRouter(Sim& sim, int v, Sim::RouteWS& query);
     std::vector<Sub> subscriptions;
     std::map<std::pair<int,std::string>, TraciProgram> inactivePrograms;
     wire::Writer get(int domain, int var, const std::string& id) const;

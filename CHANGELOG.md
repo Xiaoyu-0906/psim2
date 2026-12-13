@@ -10,6 +10,8 @@
 
 ### Running SUMO scenarios
 
+- Start measuring routing weights on an aggregated route query. TraCI mode 4 uses available weights without initializing them. Allow mode 8 for routing with original edge permissions.
+
 - Honor the TraCI speed mode priority override when approaching minor links inside a junction. Previously vehicles could still slow down at the visibility threshold.
 
 - Route to and from inserted or replacement stops. Reject unreachable stops before modifying the schedule or a shared route.

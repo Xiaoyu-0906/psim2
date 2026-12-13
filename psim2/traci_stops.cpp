@@ -120,7 +120,7 @@ struct StopPlan {
     std::vector<Stop> stops;
 };
 
-StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st) {
+StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st, Sim::RouteWS& query) {
     const Veh& x = s.veh[v];
     const auto& route = s.routes[x.route];
     const bool pending = x.status == VehStatus::PENDING;
@@ -139,11 +139,6 @@ StopPlan planStop(Sim& s, int v, int i, bool replace, Stop st) {
     const double endPos = last ? x.arrivalPos : x.stops[next].endPos;
     const bool repeat = !replace && i && from == target && startPos == st.endPos;
     const bool destination = last && replace && x.stops[i].routeIdx == end;
-    Sim::RouteWS query;
-    if (s.rtViaSucc.empty()) s.buildRoutingGraph();
-    query.queryTime = STEPS2TIME(s.now);
-    query.staticEffort = x.routingMode != 1;
-    if (!query.staticEffort) s.routingInitWeights();
     std::vector<int> before, after;
     if (!s.routeComputePos(from, startPos + (repeat ? POSITION_EPS : 0.), target, st.endPos, v, before, query))
         throw stopFailure(x, replace, "no route found from edge '" + s.net.edges[from].id +
@@ -328,7 +323,9 @@ void TraciSession::setStop(int v, int var, Reader& in) {
             x.stops.insert(x.stops.begin() + i, std::move(st));
         } else {
             if (!indexed) throw Error("Stop outside the remaining route or too close to brake");
-            auto plan = planStop(s, v, i, replace, std::move(st));
+            Sim::RouteWS query;
+            prepareRouter(s, v, query);
+            auto plan = planStop(s, v, i, replace, std::move(st), query);
             const int old = x.route;
             const bool pending = x.status == VehStatus::PENDING;
             makePrivateRoute(v);

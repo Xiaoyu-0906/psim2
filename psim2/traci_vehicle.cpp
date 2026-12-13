@@ -457,6 +457,20 @@ void TraciSession::makePrivateRoute(int v) {
     routeNames.back() = routeNames[old];
 }
 
+// MSBaseVehicle::getRouterTT selects the device router only for mode 1.
+// Mode 4 uses MSNet::getTravelTime with any existing aggregated weights.
+// Changing a mode via TraCI alone does not start measuring traffic.
+void TraciSession::prepareRouter(Sim& sim, int v, Sim::RouteWS& query) {
+    query.queryTime = STEPS2TIME(sim.now);
+    query.staticEffort = sim.veh[v].routingMode != 1;
+    if (!query.staticEffort) {
+        enableRouting(sim);
+        sim.routingInitWeights();
+    } else if (sim.rtViaSucc.empty()) {
+        sim.buildRoutingGraph();
+    }
+}
+
 // @traci vehicle setRoute setRouteID changeTarget rerouteTraveltime
 void TraciSession::changeRoute(int v, int var, Reader& in) {
     Veh& x = s.veh[v];
@@ -483,10 +497,7 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
         if (var == tc::CMD_CHANGETARGET) target = edge(s, in.typedString());
         else in.compound(0);
         in.end();
-        if (s.rtViaSucc.empty()) s.buildRoutingGraph();
-        query.queryTime = STEPS2TIME(s.now);
-        query.staticEffort = x.routingMode == 0;
-        if (!query.staticEffort) s.routingInitWeights();
+        prepareRouter(s, v, query);
         if (pending && !s.routeCompute(s.curEdge(v), target, v, edges, query)) throw Error("No route to target");
     }
     if (!compute || pending) {
@@ -684,8 +695,7 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
         case tc::VAR_ROUTING_MODE: {
             const int mode = in.typedInt();
             in.end();
-            if (mode != 0 && mode != 1 && mode != 4) throw Error("Unsupported routing mode");
-            if (mode) enableRouting(s);
+            if (mode != 0 && mode != 1 && mode != 4 && mode != 8) throw Error("Unsupported routing mode");
             x.routingMode = static_cast<int8_t>(mode);
             break;
         }

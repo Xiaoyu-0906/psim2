@@ -58,3 +58,26 @@ class TestJunction(unittest.TestCase):
                          for name, time in (("override", 0), ("default", 12)))
         turns = self.observe(demand, turn)
         self.assertNotEqual(turns[1][0], turns[3][0])
+
+    def test_routing_weight_activation(self):
+        # A slow vehicle makes the western branch more expensive only when
+        # routing weights have actually been initialized by an aggregate query.
+        def routes(client):
+            client.simulationStep(8)
+            v = client.vehicle
+            choices = []
+            for mode in (0, 4, 8, 1, 4):
+                v.setRoutingMode("ego", mode)
+                self.assertEqual(v.getRoutingMode("ego"), mode)
+                v.rerouteTraveltime("ego", currentTravelTimes=False)
+                choices.append(v.getRoute("ego"))
+            return choices
+        choices = self.observe(
+            '<vType id="slow" sigma="0" speedDev="0" maxSpeed="9"/>'
+            '<vehicle id="ego" type="fixed" depart="2" departLane="best" departSpeed="max">'
+            '<route edges="D3C3 C3B3 B3B2 B2A2 A2A1 A1A0 A0B0"/></vehicle>'
+            '<vehicle id="slow" type="slow" depart="4" departSpeed="max"><route edges="C3B3 B3B2"/></vehicle>',
+            routes)
+        self.assertEqual(choices[0], choices[1])
+        self.assertNotEqual(choices[1], choices[3])
+        self.assertEqual(choices[3], choices[4])
