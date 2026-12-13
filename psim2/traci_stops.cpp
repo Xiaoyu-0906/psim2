@@ -1,5 +1,5 @@
 // Timed vehicle stops. Adapted from Eclipse SUMO 1.28.0 libsumo/Vehicle.cpp,
-// Helper.cpp, MSBaseVehicle::insertStop/replaceStop and TraCIServer::wrapNextStopDataVector (EPL-2.0).
+// Helper.cpp, MSBaseVehicle::insertStop/replaceStop/setSkips and TraCIServer::wrapNextStopDataVector (EPL-2.0).
 #include "traci.hpp"
 #include "scene.hpp"
 #include <iomanip>
@@ -64,8 +64,32 @@ std::string positionText(double pos) {
     return out.str();
 }
 
-void recordStop(Sim& s, int v, Stop& st) {
+// MSBaseVehicle::setSkips disambiguates stops on repeated edges. A stop
+// behind the preceding position already implies a later visit to that edge.
+int outputIndex(const Sim& s, const Veh& x, int i) {
+    const Stop& st = x.stops.at(i);
+    if (x.status != VehStatus::RUNNING || st.routeIdx <= 0) return -1;
+    const auto& history = x.exr().stopLog;
+    const auto& route = s.routes[x.route];
+    int first = x.departEdge;
+    double pos = x.departPosActual;
+    if (i > 0) {
+        first = x.stops[i - 1].routeIdx;
+        pos = x.stops[i - 1].endPos;
+    } else if (!history.empty()) {
+        first = history.back().routeIdx;
+        pos = history.back().endPos;
+    }
+    if (first < 0 || first >= st.routeIdx) return -1;
+    const int edge = route.at(st.routeIdx);
+    if (route[first] == edge && pos > st.endPos) ++first;
+    const int skips = std::count(route.begin() + first, route.begin() + st.routeIdx, edge);
+    return skips ? static_cast<int>(history.size()) + i + skips : -1;
+}
+
+void recordStop(Sim& s, int v, int i) {
     if (!s.recordRoute(v)) return;
+    Stop& st = s.veh[v].stops.at(i);
     auto& fields = stopFields(s, s.veh[v], st);
     fields.clear();
     if (st.busStop >= 0) {
@@ -75,6 +99,8 @@ void recordStop(Sim& s, int v, Stop& st) {
         fields.emplace_back("startPos", positionText(st.startPos));
         fields.emplace_back("endPos", positionText(st.endPos));
     }
+    const int index = outputIndex(s, s.veh[v], i);
+    if (index > 0) fields.emplace_back("index", std::to_string(index));
     if (st.arrival >= 0) fields.emplace_back("arrival", formatTime(st.arrival));
     fields.emplace_back("duration", formatTime(st.duration));
     if (st.until >= 0) fields.emplace_back("until", formatTime(st.until));
@@ -271,7 +297,7 @@ void TraciSession::setStopParameter(int v, Reader& in) {
     if (s.recordRoute(v)) {
         auto& fields = stopFields(s, s.veh[v], st);
         if (fields.empty()) {
-            recordStop(s, v, st);
+            recordStop(s, v, i);
             return;
         }
         auto attr = std::find_if(fields.begin(), fields.end(), [&](const auto& kv) { return kv.first == key; });
@@ -394,7 +420,7 @@ void TraciSession::setStop(int v, int var, Reader& in) {
             stopFields(s, x, jump) = {{"edge", s.net.edges[s.net.lanes[jump.lane].edge].id},
                                       {"speed", positionText(jump.speed)}, {"jump", formatTime(jump.jump)}};
         }
-        recordStop(s, v, x.stops.at(i + (replace && teleport)));
+        recordStop(s, v, i + (replace && teleport));
     }
     if (x.status == VehStatus::RUNNING) s.updateBestLanes(v, true);
 }

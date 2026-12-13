@@ -159,7 +159,7 @@ void Sim::resumeFromStopping(int v, std::vector<StopEvent>& ev) {
         const int loaded = static_cast<int>(x.exr().cargo.size()) - counts.containers + counts.unloadedContainers;
         x.ex().stopLog.push_back({stop.busStop, stop.lane, kin[v].pos, stop.parking, stop.started, now,
                                 stop.parkingArea, stop.until, stop.arrival, counts, boarded, loaded, stop.tripId, stop.split,
-                                stop.sourceIndex});
+                                stop.sourceIndex, stop.routeIdx, stop.endPos});
     }
     if (stop.jump >= 0) {
         // MSVehicleTransfer::add: the vehicle leaves the network after the move and reappears on the next route edge

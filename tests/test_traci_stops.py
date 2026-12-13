@@ -71,6 +71,52 @@ class TestStops(unittest.TestCase):
             for n in (1, 4):
                 self.assertEqual(expected, self.trace(folder, LAUNCHER, n))
 
+    def test_repeat_stop_index(self):
+        import subprocess
+        import traci
+        from traci.constants import STOP_BUS_STOP
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            subprocess.run([Path(SUMO).with_name("netgenerate"), "--grid", "--grid.number", "3",
+                            "-o", "net.xml"], cwd=folder, capture_output=True, check=True, timeout=30)
+            (folder / "routes.xml").write_text(
+                '<routes><vType id="fixed" sigma="0" speedDev="0"/>'
+                '<route id="r" edges="A0A1 A1B1 B1C1 C1C2"/></routes>')
+            (folder / "stops.xml").write_text(
+                '<additional><busStop id="bay" lane="A1B1_0" startPos="40" endPos="60"/></additional>')
+
+            def run(binary, threads, running):
+                output = folder / "output.xml"
+                args = [str(binary), "-n", str(folder / "net.xml"), "-r", str(folder / "routes.xml"),
+                        "-a", str(folder / "stops.xml"), "--no-step-log", "--vehroute-output", str(output)]
+                if threads:
+                    args.extend(["--threads", str(threads)])
+                traci.start(args, numRetries=5)
+                try:
+                    v = traci.vehicle
+                    v.add("car", "r", typeID="fixed")
+                    if running:
+                        traci.simulationStep()
+                    for i in range(3):
+                        v.insertStop("car", i, "bay", flags=STOP_BUS_STOP, duration=3)
+                    for _ in range(300):
+                        traci.simulationStep()
+                        if "car" in traci.simulation.getArrivedIDList():
+                            break
+                    else:
+                        self.fail("Vehicle did not finish the repeated visits")
+                finally:
+                    traci.close()
+                return [s.attrib for s in ET.parse(output).iter("stop")]
+
+            for running in (False, True):
+                expected = run(SUMO, None, running)
+                self.assertEqual([s.get("index") for s in expected],
+                                 [None, "2", "3"] if running else [None] * 3)
+                for n in (1, 4):
+                    self.assertEqual(expected, run(LAUNCHER, n, running))
+
     def test_stop_detour(self):
         import subprocess
         import traci

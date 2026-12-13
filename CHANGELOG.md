@@ -12,6 +12,8 @@
 
 ### Running SUMO scenarios
 
+- Write the stop index for TraCI stops scheduled after departure when a route skips earlier visits to the same edge.
+
 - Support disconnected insertion and replacement of timed TraCI stops. Report both ends of a scheduled jump to TraCI.
 
 - Use the separate waiting limit for disconnected successors and report gridlock and teleport completion warnings in SUMO mode.

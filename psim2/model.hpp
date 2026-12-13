@@ -255,6 +255,8 @@ struct StopRecord {
     int loaded = 0, loadedContainers = 0;
     std::string tripId, split;
     int sourceIndex = -1;
+    int routeIdx = -1;  // prior visit for looped TraCI stop output
+    double endPos = 0;  // scheduled end, distinct from the actual stopping position
 };
 
 // Explicit attributes shared by the vehicles generated from a flow.
