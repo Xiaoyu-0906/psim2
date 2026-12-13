@@ -502,7 +502,7 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
             in.end();
             const Time end = constant ? TIME_MAX : endTime(s.now, duration);
             const double target = var == tc::VAR_ACCELERATION ? std::max(0., k.speed + duration * value) : value;
-            if (!std::isfinite(target) || (target < 0 && !(constant && target == -1)))
+            if (!std::isfinite(target) || target > MAX_CLIENT_SPEED || (target < 0 && !(constant && target == -1)))
                 throw Error("Invalid speed target");
             auto& c = x.editControl();
             c.speedBegin = s.now;
@@ -580,7 +580,10 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
         case tc::VAR_MAXSPEED: {
             const double value = in.typedDouble();
             in.end();
-            if (value < 0 || (value == 0 && var != tc::VAR_ACCEL) || !s.rtPref.empty() || isRailway(x.vclass) ||
+            const bool inRange = var == tc::VAR_TAU ? value > 0 && value <= MAX_CLIENT_TAU
+                : var == tc::VAR_MAXSPEED ? value >= MIN_CLIENT_SPEED && value <= MAX_CLIENT_SPEED
+                : (value == 0 && var == tc::VAR_ACCEL) || (value >= MIN_CLIENT_ACCEL && value <= MAX_CLIENT_ACCEL);
+            if (!inRange || !s.rtPref.empty() || isRailway(x.vclass) ||
                 (var == tc::VAR_EMERGENCY_DECEL && value < s.vt(v).decel) ||
                 (var == tc::VAR_DECEL && value > s.vt(v).emergencyDecel) ||
                 (var != tc::VAR_MAXSPEED && s.cfNeedsVars(s.vt(v))))
@@ -609,7 +612,8 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
         case tc::VAR_SPEED_FACTOR: {
             const double value = in.typedDouble();
             in.end();
-            if (value <= 0) throw Error("Expected a positive speed factor");
+            if (value < MIN_CLIENT_SPEED_FACTOR || value > MAX_CLIENT_SPEED_FACTOR)
+                throw Error("Expected a speed factor from 0.01 to 1000");
             x.speedFactor = value;
             x.speedFactorGiven = true;
             if (x.status == VehStatus::RUNNING) s.vehicleDeparted(v);

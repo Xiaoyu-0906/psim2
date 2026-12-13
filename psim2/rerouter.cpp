@@ -614,7 +614,7 @@ void Sim::initOvertakeLocations() {
 
 // MSEdge::getMinimumTravelTime
 double Sim::edgeMinTravelTime(int e, int v) const {
-    return net.edges[e].length / laneVehMaxSpeed(net.edges[e].lanes[0], v) + (rtPenalty.empty() ? 0. : rtPenalty[e]);
+    return net.edges[e].length / laneTravelSpeed(net.edges[e].lanes[0], v) + (rtPenalty.empty() ? 0. : rtPenalty[e]);
 }
 
 // MSVehicle::estimateTimeToNextStop (INVALID_DOUBLE without stops)
@@ -828,12 +828,12 @@ std::pair<int, int> Sim::overtakingTrain(int v, int mainStart, const RerouteInte
             itOnMain++;
             itOnMain2++;
         }
-        const double vMaxLast = laneVehMaxSpeed(net.edges[common].lanes[0], v);
-        const double vMaxLast2 = laneVehMaxSpeed(net.edges[common].lanes[0], u);
+        const double vMaxLast = laneTravelSpeed(net.edges[common].lanes[0], v);
+        const double vMaxLast2 = laneTravelSpeed(net.edges[common].lanes[0], u);
         commonTime += vt(v).length / vMaxLast;
         exitMainBlockTime2 += vt(u).length / vMaxLast2;
         exitMain2 += std::min(nCommon, (int)main.size() - mainIndex);
-        const double timeLoss2 = std::max(0.0, timeToMain + vt(v).length / laneVehMaxSpeed(net.edges[oloc.siding.front()].lanes[0], v)
+        const double timeLoss2 = std::max(0.0, timeToMain + vt(v).length / laneTravelSpeed(net.edges[oloc.siding.front()].lanes[0], v)
                                           - timeToLastSignal2);
         const double saving = timeToMain + commonTime - (timeToMain2 + commonTime2) - timeLoss2;
         const double loss = exitMainBlockTime2 - exitMainTime;

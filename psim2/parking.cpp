@@ -631,8 +631,8 @@ bool Sim::parkingEvaluate(int v, ParkingSearch& S, double brakeGap, bool newDest
     if (distToEnd < brakeGap) {
         return false;  // too close
     }
-    const double correctionLastEdge = (net.lanes[pa.lane].length - pa.endPos) / laneVehMaxSpeed(pa.lane, v);
-    const double correctionFirstEdge = k.pos / laneVehMaxSpeed(net.edges[edgesToStop.front()].lanes[0], v);
+    const double correctionLastEdge = (net.lanes[pa.lane].length - pa.endPos) / laneTravelSpeed(pa.lane, v);
+    const double correctionFirstEdge = k.pos / laneTravelSpeed(net.edges[edgesToStop.front()].lanes[0], v);
     val[P_TIMETO] = routeCosts(edgesToStop, v, ws) - correctionLastEdge - correctionFirstEdge;
     std::vector<int> newEdges = edgesToStop;
     if (!newDestination) {
@@ -986,8 +986,8 @@ bool Sim::stationEvaluate(int v, ParkingSearch& S, double brakeGap, int bs, doub
     if (distToEnd < brakeGap) {
         return false;  // too close
     }
-    const double correctionLastEdge = (net.lanes[b.lane].length - b.endPos) / laneVehMaxSpeed(b.lane, v);
-    const double correctionFirstEdge = k.pos / laneVehMaxSpeed(net.edges[edgesToStop.front()].lanes[0], v);
+    const double correctionLastEdge = (net.lanes[b.lane].length - b.endPos) / laneTravelSpeed(b.lane, v);
+    const double correctionFirstEdge = k.pos / laneTravelSpeed(net.edges[edgesToStop.front()].lanes[0], v);
     val[P_TIMETO] = routeCosts(edgesToStop, v, ws) - correctionLastEdge - correctionFirstEdge;
     std::vector<int> newEdges = edgesToStop;
     val[P_DISTFROM] = routeDistanceBetween(edgesFromStop, b.startPos, net.edges[edgesFromStop.back()].length);

@@ -251,7 +251,9 @@ inline double brakeGap(double speed, double decel, double headwayTime) {
         return speed <= 0 ? 0. : speed * (headwayTime + 0.5 * speed / decel);
     }
     const double speedReduction = ACCEL2SPEED(decel);
-    const int steps = int(speed / speedReduction);
+    // MSCFModel::brakeGapEuler truncates to int. Truncating in double gives the
+    // same result without overflow for tiny decelerations or step lengths.
+    const double steps = std::trunc(speed / speedReduction);
     return SPEED2DIST(steps * speed - speedReduction * steps * (steps + 1) / 2) + speed * headwayTime;
 }
 

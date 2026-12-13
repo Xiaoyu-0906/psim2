@@ -243,7 +243,11 @@ class TestVehicles(unittest.TestCase):
             for method, args in [(v.changeLane, (3, 1)), (v.setSpeedMode, (128,)), (v.setSpeed, (-2,)),
                                  (v.setRoute, (["B1B2"],)), (v.setType, ("missing",)),
                                  (v.setParameter, ("device.unsupported", "value")),
-                                 (v.insertStop, (1, "A1B1", 70, 0, 2)), (v.getStops, (-1,))]:
+                                 (v.insertStop, (1, "A1B1", 70, 0, 2)), (v.getStops, (-1,)),
+                                 # Values that would overflow the time and step arithmetic.
+                                 (v.setAccel, (5e-312,)), (v.setDecel, (1e-300,)), (v.setTau, (1e300,)),
+                                 (v.setMaxSpeed, (1e300,)), (v.setMaxSpeed, (1e-200,)), (v.setSpeedFactor, (1e300,)),
+                                 (v.setSpeedFactor, (1e-300,)), (v.setSpeed, (1e300,))]:
                 with self.assertRaises(traci.TraCIException):
                     method("east.0", *args)
                 self.assertEqual(sample(traci, "east.0"), initial)

@@ -6,6 +6,16 @@
 #include "traci_codec.hpp"
 
 namespace ps {
+// Client values beyond these limits have no physical meaning. They would
+// overflow the integer time and step arithmetic of the car-following models.
+constexpr double MIN_CLIENT_SPEED = 1e-2;        // m/s, a lane speed of exactly 0 is allowed
+constexpr double MAX_CLIENT_SPEED = 1e4;         // m/s
+constexpr double MIN_CLIENT_ACCEL = 1e-3;        // m/s^2, an acceleration of exactly 0 is allowed
+constexpr double MAX_CLIENT_ACCEL = 1e4;         // m/s^2
+constexpr double MAX_CLIENT_TAU = 1e4;           // s
+constexpr double MIN_CLIENT_SPEED_FACTOR = 1e-2;
+constexpr double MAX_CLIENT_SPEED_FACTOR = 1e3;
+
 struct TraciProgram {
     std::string id;
     int type = tc::TRAFFICLIGHT_TYPE_STATIC;

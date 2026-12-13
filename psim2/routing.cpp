@@ -385,7 +385,7 @@ double Sim::routingEffort(int e, int v, const RouteWS& ws, double t) const {
         return loaded;  // MSNet::getTravelTime: the loaded weights come first
     }
     const Edge& ed = net.edges[e];
-    const double minTT = ed.length / laneVehMaxSpeed(ed.lanes[0], v) + rtPenalty[e];
+    const double minTT = ed.length / laneTravelSpeed(ed.lanes[0], v) + rtPenalty[e];
     // MSRoutingEngine's router (the routing device): smoothed weights; MSNet::getTravelTime: by routing mode
     const int mode = std::max(0, (int)veh[v].routingMode);
     const bool smoothed = !ws.staticEffort || (mode & (1 | 4)) != 0;

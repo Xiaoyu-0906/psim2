@@ -1194,6 +1194,11 @@ public:
     double laneVehMaxSpeed(int lane, int v) const {
         return laneVehMaxSpeedCapped(lane, v, vehMaxSpeed(v));
     }
+    // Travel time estimates divide by this speed. The floor lies below every
+    // speed a client can set and only keeps a lane speed of 0 finite.
+    double laneTravelSpeed(int lane, int v) const {
+        return std::max(laneVehMaxSpeed(lane, v), 1e-6);
+    }
     double laneVehMaxSpeedCapped(int lane, int v, double maxSpeed) const {
         // MSLane::getVehicleMaxSpeed: a class restriction replaces the base
         // limit. A subsequent dynamic speed change also caps the chosen speed.

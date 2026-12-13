@@ -369,6 +369,8 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         if (var != tc::VAR_MAXSPEED) throw unsupported(domain, var);
         const double speed = in.typedDouble();
         in.end();
+        if (speed != 0 && (speed < MIN_CLIENT_SPEED || speed > MAX_CLIENT_SPEED))
+            throw Error("Lane speed outside the supported range");
         Sim::EditRequest e{};
         e.kind = Sim::EditRequest::LANE_SPEED; e.target = l; e.value = speed;
         s.pendingEdits.push_back(e);

@@ -17,7 +17,7 @@ Subscriptions cover simple getters without extra arguments. Use direct queries f
 
 ## Vehicle control
 
-Changes apply between steps. TCP and the in-process adapter use the same command handlers. Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options raise a TraCI error. The tested cases use fixed speed factors and zero driver noise.
+Changes apply between steps. TCP and the in-process adapter use the same command handlers. Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options raise a TraCI error. So do values without physical meaning: speeds above 10,000 m/s, maximum and lane speeds below 0.01 m/s (a lane speed of 0 is allowed), accelerations and decelerations below 0.001 or above 10,000 m/s² (an acceleration of 0 is allowed), headways above 10,000 s and speed factors outside 0.01–1,000. The tested cases use fixed speed factors and zero driver noise.
 
 | Operation | Scope |
 |---|---|
