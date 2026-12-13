@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Compatibility checks
+
+- Report the unavailable CC car-following model during configuration checks and conversion. Previously the check succeeded and the engine rejected the model at startup.
+
 ### Running SUMO scenarios
 
 - Run `.sumocfg` files or network and demand files with `psim2-sumo`. The launcher handles configuration-relative paths, command-line overrides, additive lists, additional-file includes and a shared conversion cache.

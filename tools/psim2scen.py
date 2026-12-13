@@ -143,7 +143,7 @@ CF_ATTRS = {"sigmaStep", "startupDelay", "tmp1", "tmp2", "tmp3", "tmp4", "tmp5",
             "cc1", "cc2", "cc3", "cc4", "cc5", "cc6", "cc7", "cc8", "cc9", "collisionMinGapFactor", "maxAccelProfile",
             "desAccelProfile", "jmSigmaMinor", "speedTable"}
 CF_MODELS = ("Krauss", "KraussOrig1", "KraussPS", "KraussX", "SmartSK", "Daniel1", "PWagner2009", "IDM", "IDMM", "EIDM",
-             "BKerner", "Wiedemann", "W99", "Rail", "ACC", "CACC", "CC", "NaSch")
+             "BKerner", "Wiedemann", "W99", "Rail", "ACC", "CACC", "NaSch")
 DEFAULT_CF_MODEL = "Krauss"  # --carfollow.model
 LC_ATTRS = ("lcStrategic", "lcCooperative", "lcSpeedGain", "lcKeepRight", "lcAssertive", "lcLookaheadLeft", "lcSpeedGainRight",
             "lcSpeedGainLookahead", "lcSpeedGainRemainTime", "lcSpeedGainUrgency", "lcCooperativeSpeed",

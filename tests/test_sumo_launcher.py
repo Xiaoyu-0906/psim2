@@ -38,6 +38,20 @@ class Launcher(unittest.TestCase):
         return subprocess.run([LAUNCHER, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, text=True, timeout=15)
 
+    def test_unavailable_cc_model(self):
+        import json
+
+        route = self.input / "cc.xml"
+        route.write_text('<routes><vType id="cc" carFollowModel="CC"/>'
+                         '<vehicle id="v" depart="0" type="cc"><route edges="ab"/></vehicle></routes>')
+        args = ["-n", self.net, "-r", route]
+        check = self.launch(*args, "--psim2.check-json")
+        self.assertEqual(check.returncode, 1, check.stdout)
+        self.assertIn("CC", {issue["name"] for issue in json.loads(check.stdout)["issues"]})
+        started = self.launch(*args)
+        self.assertNotEqual(started.returncode, 0)
+        self.assertIn("car-following model CC not supported", started.stderr)
+
     def test_microscopic_lane_queue(self):
         route = self.input / "car.xml"
         route.write_text('<routes><vehicle id="v" depart="0"><route edges="ab"/></vehicle></routes>')
