@@ -63,6 +63,14 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         else if (a == "--vehroute-output.skip-ptlines") o.routeSkipPT = true;
         else if (a == "--sumo-stop-output") o.xmlStopPath = next();
         else if (a == "--lanechange-output") o.xmlChangePath = next();
+        else if (a == "--time-to-teleport.disconnected") {
+            const auto value = next();
+            size_t end;
+            const double seconds = std::stod(value, &end);
+            if (end != value.size() || !std::isfinite(seconds) || std::abs(seconds) > 9e15)
+                throw std::runtime_error("invalid --time-to-teleport.disconnected");
+            o.disconnectedTimeout = TIME2STEPS(seconds);
+        }
         else if (a == "--time-to-teleport.bidi") o.timeToTeleportBidi = std::stod(next());
         else if (a == "--fcd-output") o.xmlFcdPath = next();
         else if (a == "--fcd-output.acceleration") o.xmlFcdAcceleration = true;

@@ -502,6 +502,8 @@ struct LaneRT {
     std::vector<int> incoming;  // vehicles entering from other lanes (MSLane::myVehBuffer)
     int teleportVeh = -1;       // vehicle to teleport (decided in the move phase)
     int nEmergency = 0;         // vehicles with an emergency stop (counted in parallel)
+    bool teleportBlocked = false;
+    char teleportLimit = 0;    // disconnected, bidi or rail deadlock
     char teleportReason = 0;    // 'w' wrong lane, 'y' yield, 'j' jam
 };
 
@@ -685,6 +687,7 @@ struct Options {
     double end = -1;
     double timeToTeleport = 300;
     double timeToTeleportBidi = -1;
+    Time disconnectedTimeout = -1;  // zero is active, negative uses the ordinary timeout
     double timeToTeleportHighways = 0;
     double ignoreJunctionBlocker = -1;  // seconds, -1 = never
     bool checkJunctions = false;         // --collision.check-junctions

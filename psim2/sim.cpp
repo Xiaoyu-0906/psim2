@@ -1,4 +1,5 @@
 // Loading, the per-step phase sequence and outputs.
+// Teleport thresholds follow Eclipse SUMO 1.28.0 MSLane::executeMovements (EPL-2.0).
 // Departure buckets follow Eclipse SUMO 1.28.0 MSVehicleContainer and MSInsertionControl (EPL-2.0).
 //
 // Step order follows MSNet::simulationStep: traffic-light switches, plan
@@ -920,12 +921,18 @@ void Sim::executeMovements() {
         std::reverse(L.stay.begin(), L.stay.end());
         // teleport check (MSLane::executeMovements)
         const Time ttt = TIME2STEPS(opt.timeToTeleport);
-        const bool r1 = firstNotStopped >= 0 && opt.timeToTeleport > 0 && veh[firstNotStopped].waitingTime > ttt;
-        const bool r4 = !r1 && firstNotStopped >= 0 && opt.timeToTeleportBidi > 0 && net.lanes[lane].bidi >= 0
+        // MSLane::executeMovements checks all lanes on the route edge.
+        // A disconnected successor replaces the normal timeout, even when
+        // the disconnected limit is longer, or explicitly zero.
+        const int next = opt.disconnectedTimeout >= 0 && firstNotStopped >= 0 ? routeEdge(firstNotStopped, 1) : -1;
+        const bool disconnected = next >= 0 && !net.allowedLanes(curEdge(firstNotStopped), next, veh[firstNotStopped].vclass);
+        const bool r1 = !disconnected && firstNotStopped >= 0 && opt.timeToTeleport > 0 && veh[firstNotStopped].waitingTime > ttt;
+        const bool r3 = disconnected && veh[firstNotStopped].waitingTime > opt.disconnectedTimeout;
+        const bool r4 = !r1 && !disconnected && firstNotStopped >= 0 && opt.timeToTeleportBidi > 0 && net.lanes[lane].bidi >= 0
                         && veh[firstNotStopped].waitingTime > TIME2STEPS(opt.timeToTeleportBidi);
         // trains in a rail signal deadlock
         bool r5 = false;
-        if (!r1 && !r4 && firstNotStopped >= 0 && opt.timeToTeleportRSDeadlock > 0 && !railSignals.empty()
+        if (!r1 && !r3 && !r4 && firstNotStopped >= 0 && opt.timeToTeleportRSDeadlock > 0 && !railSignals.empty()
                 && veh[firstNotStopped].waitingTime > TIME2STEPS(opt.timeToTeleportRSDeadlock)) {
             int constraint;
             std::set<int> seen;
@@ -936,12 +943,14 @@ void Sim::executeMovements() {
                 r5 = constraint < 0 || !opt.removeConstraint;
             }
         }
-        if (r1 || r4 || r5) {
+        if (r1 || r3 || r4 || r5) {
             const int v = firstNotStopped;
             const bool wrongLane = !appropriate(lane, v);
             const int link = succLinkSec(v, 1, lane, bestContinuation(v));
             const bool minorLink = !wrongLane && link >= 0 && !net.links[link].havePriority();
             L.teleportVeh = v;
+            L.teleportBlocked = L.stay.back() != v;
+            L.teleportLimit = r3 ? 'd' : r4 ? 'b' : r5 ? 'r' : 0;
             L.teleportReason = wrongLane ? 'w' : (minorLink ? 'y' : 'j');
         }
     };
@@ -1184,6 +1193,14 @@ void Sim::integrate() {
         if (L.teleportVeh >= 0) {
             const int v = L.teleportVeh;
             if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Teleport);
+            if (opt.sumoMode && !opt.noWarnings) {
+                const char* cause = L.teleportBlocked ? "blocked" : L.teleportReason == 'w' ? "wrong lane"
+                                    : L.teleportReason == 'y' ? "yield" : "jam";
+                const char* limit = L.teleportLimit == 'd' ? ", disconnected" : L.teleportLimit == 'b' ? ", bidi"
+                                    : L.teleportLimit == 'r' ? ", railSignal" : "";
+                std::fprintf(stderr, "Warning: Teleporting vehicle '%s'; waited too long (%s%s), lane='%s', time=%s.\n",
+                             veh[v].id.c_str(), cause, limit, net.lanes[lane].id.c_str(), formatSumoTime(STEPS2TIME(now)).c_str());
+            }
             if (L.teleportReason == 'w') {
                 nTeleWrongLane++;
             } else if (L.teleportReason == 'y') {

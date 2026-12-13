@@ -148,7 +148,7 @@ scale-suffix	STR		unsupported	.	processing
 time-to-teleport	TIME		engine	300	processing
 time-to-teleport.highways	TIME		unsupported	0	processing
 time-to-teleport.highways.min-speed	FLOAT		unsupported	19.1667	processing
-time-to-teleport.disconnected	TIME		unsupported	-1	processing
+time-to-teleport.disconnected	TIME		engine	-1	processing
 time-to-teleport.remove	BOOL		engine	false	processing
 time-to-teleport.remove-constraint	BOOL		engine	false	processing
 time-to-teleport.ride	TIME		unsupported	-1	processing

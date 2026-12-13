@@ -2,6 +2,8 @@
 
 An unknown name fails. Explicit nonempty template defaults for unsupported options are accepted silently. Other unsupported values fail unless explicitly allowed with `--psim2.allow-unsupported`. GUI-only options, options that only quiet or format the console log, and `--device.rerouting.threads` are accepted silently, as `sumo` accepts them. `--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` is set. Additional files that request unsupported detector, probe or timed-event output, or that contain calibrators, WAUTs or vaporizers, require `--psim2.allow-unsupported` to continue without them. See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic statistics, discrete lane changes and additional file includes.
 
+For a route whose next edge cannot be reached from any lane permitted to the vehicle, `--time-to-teleport.disconnected` replaces the ordinary waiting limit. A negative value keeps the ordinary rule. Zero means the first step with positive waiting time. This option does not allow disconnected input by itself.
+
 | Option | Aliases | Type | Handling |
 |---|---|---|---|
 | `--configuration-file` | c configuration | FILE | Launcher |
@@ -151,7 +153,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--time-to-teleport` |  | TIME | Engine |
 | `--time-to-teleport.highways` |  | TIME | Unsupported |
 | `--time-to-teleport.highways.min-speed` |  | FLOAT | Unsupported |
-| `--time-to-teleport.disconnected` |  | TIME | Unsupported |
+| `--time-to-teleport.disconnected` |  | TIME | Engine |
 | `--time-to-teleport.remove` |  | BOOL | Engine |
 | `--time-to-teleport.remove-constraint` |  | BOOL | Engine |
 | `--time-to-teleport.ride` |  | TIME | Unsupported |

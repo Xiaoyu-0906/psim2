@@ -490,6 +490,10 @@ void Sim::checkTransfers() {
         const bool busyBidi = l >= 0 && net.lanes[l].bidi >= 0 && laneVehicleNumberWithPartials(net.lanes[l].bidi) > 0;
         if (l >= 0 && !busyBidi && freeInsertion(v, l, std::min(net.lanes[l].speed, vehMaxSpeed(v)))) {
             running.push_back(v);
+            if (!x.jumping && opt.sumoMode && !opt.noWarnings) {
+                std::fprintf(stderr, "Warning: Vehicle '%s' ends teleporting on edge '%s', time=%s.\n",
+                             x.id.c_str(), net.edges[e].id.c_str(), formatSumoTime(STEPS2TIME(now)).c_str());
+            }
             x.jumping = false;
             if (l != x.teleportLoopLane) {
                 x.aliasLane = l;
