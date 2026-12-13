@@ -180,6 +180,21 @@ class Launcher(unittest.TestCase):
         times = [step.get("time") for step in ET.parse(output).iter("timestep")]
         self.assertEqual(times, ["0.00" + str(i) for i in range(5)])
 
+    def test_fcd_acceleration(self):
+        routes = self.input / "route.xml"
+        routes.write_text('<routes><vType id="c" sigma="0" speedDev="0" accel="2"/>'
+                          '<vehicle id="v" type="c" depart="0" departSpeed="0"><route edges="ab"/></vehicle></routes>')
+        output = self.root / "out.xml"
+        args = ["-n", self.net, "-r", routes, "-e2", "--fcd-output", output]
+        for option, expected in [([], [None, None]), (["--fcd-output.acceleration"], ["0.00", "2.00"])]:
+            result = self.launch(*args, *option)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([v.get("acceleration") for v in ET.parse(output).iter("vehicle")], expected)
+        for mode in ("--lateral-resolution", "--lanechange.duration"):
+            result = self.launch(*args, "--fcd-output.acceleration", mode, "1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("discrete lane changes", result.stderr)
+
     def test_invalid_additional(self):
         net = ROOT / "examples/signal/road.net.xml"
         valid = '<phase duration="2" state="rrrrrrrrrrrr"/>'

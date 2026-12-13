@@ -5,8 +5,8 @@
 // executeMove, updateFurtherLanes, updateDriveItems, adaptToOncomingLeader).
 // Shared bidirectional lanes do not imply support for overtaking against traffic.
 //
-// Every function here writes only the state of vehicle `v`; everything else
-// is read from the state frozen at the start of the phase.
+// Workers update their own vehicles, reading other vehicles from the phase snapshot.
+// Shared statistics use atomics and braking warnings are queued under a lock.
 #include <cstdio>
 #include <cstdlib>
 
@@ -1201,11 +1201,18 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     vNext = std::max(vNext, 0.);
     k.accel = SPEED2ACCEL(vNext - k.speed);
     // MSVehicle::updateState counts only the start of a hard braking manoeuvre.
-    if (xmlStatistics.file && -k.accel > t.decel + NUMERICAL_EPS
+    const bool warnBraking = opt.interactive() && !opt.noWarnings;
+    if ((xmlStatistics.file || warnBraking) && -k.accel > t.decel + NUMERICAL_EPS
         && k.accel + NUMERICAL_EPS < SPEED2ACCEL(k.speed - x.prevSpeed)) {
         const double reserve = std::max(NUMERICAL_EPS, t.emergencyDecel - t.decel);
-        if ((-k.accel - t.decel + NUMERICAL_EPS) / reserve >= opt.brakingThreshold)
-            emergencyBraking.fetch_add(1, std::memory_order_relaxed);
+        const double severity = (-k.accel - t.decel + NUMERICAL_EPS) / reserve;
+        if (severity >= opt.brakingThreshold) {
+            if (xmlStatistics.file) emergencyBraking.fetch_add(1, std::memory_order_relaxed);
+            if (warnBraking) {
+                std::lock_guard<std::mutex> lock(brakeWarningMutex);
+                brakeWarnings.push_back({v, k.lane, -k.accel, t.decel, severity});
+            }
+        }
     }
     x.prevSpeed = k.speed;
     k.speed = vNext;

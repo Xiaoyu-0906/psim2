@@ -174,7 +174,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
         {"TYPEDIST",4}, {"RSC",7}, {"DEADLOCK",2}, {"RAILTYPE",3}, {"BUSSTOP",6},
         {"BSACCESS",6}, {"VDEFAULTS",3}, {"PTSCHED",8}, {"PARKINGAREA",14}, {"PASPACE",4},
-        {"ROUTE",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
+        {"ROUTE",3}, {"ROUTESTOP",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
         {"RRINTERVAL",4}, {"RRCLOSE",4}, {"RRCLOSELANE",4}, {"RRDEST",4}, {"RRVIA",4},
         {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"XMLLOAD",4}, {"PERSON",6}, {"PFLOW",10},
         {"CONTAINER",6}, {"CFLOW",10}, {"PWALK",9}, {"PSTOP",5}, {"PTRIP",10},
@@ -373,6 +373,12 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
         routeIdx[tok[1]] = (int)routes.size();
         routes.push_back(r);
+    } else if (k == "ROUTESTOP") {
+        // Timed lane/edge stop in STOP format, or an explicit unsupported marker.
+        if (!(tok.size() == 3 && tok[2] == "unsupported") &&
+            !(tok.size() == 6 && tok[2][0] == '@' && tok[5] == "0"))
+            throw std::runtime_error("invalid named route stop");
+        routeStops[sceneId(routeIdx, tok[1], "route")].push_back(tok);
     } else if (k == "VEH") {
         parseVehicleLine(tok);
     } else if (k == "FLOW") {
@@ -970,6 +976,19 @@ void Sim::executeMovements() {
         }
     } else {
         pool.parallel_for(n, execLane, 2);
+    }
+    // Collect rare TraCI warnings on workers, but emit in stable order after the join.
+    if (!brakeWarnings.empty()) {
+        std::sort(brakeWarnings.begin(), brakeWarnings.end(), [](const BrakeWarning& a, const BrakeWarning& b) {
+            return a.vehicle < b.vehicle;
+        });
+        const auto time = formatSumoTime(STEPS2TIME(now));
+        for (const auto& w : brakeWarnings) {
+            std::fprintf(stderr, "Warning: Vehicle '%s' performs emergency braking on lane '%s' with "
+                         "decel=%.2f, wished=%.2f, severity=%.2f, time=%s.\n", veh[w.vehicle].id.c_str(),
+                         net.lanes[w.lane].id.c_str(), w.decel, w.wished, w.severity, time.c_str());
+        }
+        brakeWarnings.clear();
     }
     deferReroutes = false;
     execTaskOrder = -1;  // (the main thread also runs tasks)

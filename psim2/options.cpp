@@ -65,6 +65,7 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         else if (a == "--lanechange-output") o.xmlChangePath = next();
         else if (a == "--time-to-teleport.bidi") o.timeToTeleportBidi = std::stod(next());
         else if (a == "--fcd-output") o.xmlFcdPath = next();
+        else if (a == "--fcd-output.acceleration") o.xmlFcdAcceleration = true;
         else if (a == "--summary-output") o.xmlSummaryPath = next();
         else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));
         else if (a == "--listen-fd") o.listenFd = std::stoi(next());
@@ -191,6 +192,8 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
             throw std::runtime_error("unknown option " + a);
         }
     }
+    if (o.xmlFcdAcceleration && (o.lateralResolution > 0 || o.laneChangeDuration > 0))
+        throw std::runtime_error("--fcd-output.acceleration currently requires discrete lane changes.");
     // MSDevice_Routing::checkOptions
     if (o.adaptInterval < 0) {
         throw std::runtime_error("Negative value for device.rerouting.adaptation-interval!");

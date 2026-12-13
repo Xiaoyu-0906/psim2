@@ -17,7 +17,11 @@ Subscriptions cover simple getters without extra arguments. Use direct queries f
 
 ## Vehicle control
 
-Changes apply between steps. TCP and the in-process adapter use the same command handlers. Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options raise a TraCI error. So do values without physical meaning: speeds above 10,000 m/s, maximum and lane speeds below 0.01 m/s (a lane speed of 0 is allowed), accelerations and decelerations below 0.001 or above 10,000 m/s² (an acceleration of 0 is allowed), headways above 10,000 s and speed factors outside 0.01–1,000. The tested cases use fixed speed factors and zero driver noise.
+Changes apply between steps. TCP and the in-process adapter use the same command handlers. Use instantaneous lane changes and ordinary road vehicles. Commands with unsupported options raise a TraCI error. The tests use fixed initial speed factors and zero driver noise.
+
+Speed targets must be at most 10,000 m/s. Vehicle and lane maximum speeds range from 0.01 to 10,000 m/s. A lane can also have a limit of zero. Positive speed factors range from 0.01 to 1,000. A running vehicle also accepts `setSpeedFactor(0)`. Restore a positive factor to resume driving. A sudden reduction can trigger an emergency braking warning. Use `--no-warnings` to suppress it.
+
+The vehicle parameters `setAccel`, `setDecel` and `setEmergencyDecel` take 0.001–10,000 m/s². `setAccel` also accepts zero. The separate timed command `setAcceleration` bounds the resulting speed target and allows negative acceleration. The headway must be positive and at most 10,000 s.
 
 | Operation | Scope |
 |---|---|
@@ -25,7 +29,7 @@ Changes apply between steps. TCP and the in-process adapter use the same command
 | Lanes | Absolute index or signed relative offset on a normal edge. The default mode is 1621. Bit pairs 0–7 select strategic, cooperative, speed gain and keep-right behavior. Bits 8–9 set priority and gap checks. No continuous or sublane requests. |
 | Position | moveTo supports same-lane automatic moves preserving order and clearance, with no overhangs, internal lanes, stops or induction loops. |
 | Demand | Use a known road type and named route. Two disconnected endpoints request a trip. No TAZs, lines, passengers, random origins or triggered departures. Removal uses REMOVE_VAPORIZED. |
-| Routes | For explicit replacement start on the current edge and omit stops. Dijkstra uses the default or aggregated weights (modes 0, 1 and 4). The route domain lists named definitions. |
+| Routes | Start an explicit replacement on the current edge with no existing stops. `add` and `setRouteID` inherit ordinary lane or edge stops with a duration, optional start/end positions and departure-relative until. Other named stop schedules are rejected on use. Dijkstra uses default or aggregated weights (modes 0, 1 and 4). |
 | Stops | Use setStop for the first stop with an explicit duration. Insert additional timed stops in route order, replace a stop on its edge or remove it with an empty edge ID. No flags, detours, jumps or parking. Query upcoming stops. Before reaching one, read its edge and lane, and read or set duration, until and arrival in seconds. Resume requires a reached stop. |
 | Types | Compatible geometry, class, model and action interval. A private speed or car-following override does not modify other vehicles. Stateful car-following models restrict overrides. |
 | Queries | Leader on the modeled continuation, driving distances to normal route edges, upcoming lights along the best continuation then the first allowed connection. |

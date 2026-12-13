@@ -89,6 +89,17 @@ def stop_list(client, step):
         v.replaceStop("car", 1, "")
 
 
+def named_stops(client, step):
+    if step == 1:
+        client.vehicle.setRouteID("car", "scheduled")
+        client.vehicle.add("later", "scheduled", "first", depart="5", departLane="0")
+
+
+def speed_factor(client, step):
+    if step in (5, 20):
+        client.vehicle.setSpeedFactor("car", 0 if step == 5 else 2)
+
+
 def lanes(client, step):
     v = client.vehicle
     if step == 1:
@@ -120,13 +131,16 @@ def parallel(client, step):
             v.setSpeed(f"v{edge}.0", -1)
 
 
-SCENARIOS = {f.__name__: f for f in (commands, turn, stop, lanes, stop_list, parallel)}
+SCENARIOS = {f.__name__: f for f in (commands, turn, stop, lanes, stop_list, parallel, named_stops, speed_factor)}
 
 
 def record(folder, kind, binary, threads):
     import traci
     path = folder / kind
-    inputs = ["-n", str(folder / "net.xml"), "-r", str(folder / "input.xml")] if kind in ("lanes", "stop_list") else ["-c", str(EXAMPLE)]
+    inputs = ["-c", str(EXAMPLE)]
+    if kind in ("lanes", "stop_list", "named_stops", "speed_factor"):
+        demand = "idm.xml" if kind == "speed_factor" else "input.xml"
+        inputs = ["-n", str(folder / "net.xml"), "-r", str(folder / demand)]
     if kind == "parallel":
         inputs = ["-n", str(folder / "large.net.xml"), "-r", str(folder / "large.rou.xml")]
     args = [binary, *inputs, "--no-step-log", "--duration-log.disable", "--no-warnings",
@@ -157,6 +171,8 @@ def record(folder, kind, binary, threads):
                     row.extend([[vars(st) for st in v.getStops(car)], v.getNextStops(car)])
                     if kind == "stop_list" and step == 2:
                         row.extend([v.getStopParameter(car, 0, "duration"), v.getStopParameter(car, 1, "until")])
+            if kind == "named_stops":
+                row.append({car: [vars(st) for st in v.getStops(car)] for car in ids})
             frames.append(row)
     finally:
         traci.close()
@@ -170,7 +186,13 @@ def road(folder):
         <vType id="first" sigma="0" speedFactor="1" speedDev="0"/>
         <vType id="second" sigma="0" speedFactor="1" speedDev="0" maxSpeed="12"/>
         <route id="route" edges="road"/>
+        <route id="scheduled" edges="road"><stop lane="road_0" endPos="110" duration="4" until="17"/></route>
         <vehicle id="car" type="first" route="route" depart="0" departLane="0"/>
+    </routes>""")
+    (folder / "idm.xml").write_text("""<routes>
+        <vType id="idm" carFollowModel="IDM" sigma="0" speedFactor="1" speedDev="0"/>
+        <route id="route" edges="road"/>
+        <vehicle id="car" type="idm" route="route" depart="0" departLane="0" departSpeed="max"/>
     </routes>""")
     subprocess.run([Path(SUMO).with_name("netconvert"), "-n", "nodes.xml", "-e", "edges.xml", "-o", "net.xml"],
                    cwd=folder, capture_output=True, check=True, timeout=30)
@@ -242,18 +264,70 @@ class TestVehicles(unittest.TestCase):
             (folder / "zones.add.xml").write_text('<additional><taz id="z" edges="A1B1 B1C1"/></additional>')
             (folder / "zone.rou.xml").write_text('<routes><route id="zone" edges="z-source z-sink"/>'
                                                  '<vType id="spare" laneChangeModel="DK2008"/>'
+                                                 '<vType id="cc" carFollowModel="CC" lanesCount="2"/>'
+                                                 '<vType id="class" vClass="unknown_class"/>'
+                                                 '<route id="park" edges="A1B1 B1C1">'
+                                                 '<stop lane="A1B1_0" endPos="50" parking="true" duration="3"/>'
+                                                 '</route>'
                                                  '<vType id="kept" sigma="0" maxSpeed="12"/></routes>')
             demand = f"{ROOT / 'examples/signal/demand.rou.xml'},{folder / 'zone.rou.xml'}"
             traci.start([str(LAUNCHER), "-n", str(ROOT / "examples/signal/road.net.xml"), "-r", demand,
                          "-a", str(folder / "zones.add.xml"), "--no-step-log"], numRetries=5)
             try:
                 traci.simulationStep()
-                self.assertEqual(sorted(traci.route.getIDList()), ["east", "north"])
-                traci.vehicle.add("extra", "east", typeID="kept")
+                self.assertEqual(sorted(traci.route.getIDList()), ["east", "north", "park"])
+                initial = sample(traci, "east.0")
                 with self.assertRaises(traci.TraCIException):
-                    traci.vehicle.add("other", "east", typeID="spare")
+                    traci.vehicle.setRouteID("east.0", "park")
+                self.assertEqual(sample(traci, "east.0"), initial)
+                with self.assertRaises(traci.TraCIException):
+                    traci.vehicle.add("extra", "park", typeID="kept")
+                traci.vehicle.add("extra", "east", typeID="kept")
+                for type_id in ("spare", "cc", "class"):
+                    with self.assertRaises(traci.TraCIException):
+                        traci.vehicle.add("other", "east", typeID=type_id)
             finally:
                 traci.close()
+
+    def test_interactive_declaration_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            demand = folder / "input.xml"
+            for record, message in (
+                ('<vType id="t" tau="invalid"/>', "invalid"),
+                ('<vType id="t" maxAccelProfile="1,2,3" speedTable="1,2"/>', "1,2,3"),
+                ('<route id="r" edges="A1B1"><stop busStop="ghost" duration="2"/></route>', "ghost"),
+                ('<vType id="t" laneChangeModel="DK2008"/><vehicle id="a" depart="0" type="t">'
+                 '<route edges="A1B1"/></vehicle>', "DK2008"),
+            ):
+                with self.subTest(record=record):
+                    demand.write_text(f"<routes>{record}</routes>")
+                    result = subprocess.run([sys.executable, ROOT / "tools/psim2scen.py",
+                                             ROOT / "examples/signal/road.net.xml", demand, folder / "scene.psim2",
+                                             "--full-net", "--interactive-demand"],
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+
+    def test_reroute_stop_time_budget(self):
+        # Both downstream waits fit in milliseconds individually, their sum does not.
+        import traci
+        traci.start([str(LAUNCHER), "-c", str(EXAMPLE), "--no-step-log"], numRetries=5)
+        try:
+            traci.simulationStep()
+            v, car = traci.vehicle, "east.0"
+            v.setRoute(car, ["A1B1", "B1C1", "C1C2"])
+            v.setStop(car, "B1C1", 30, duration=5e15)
+            v.insertStop(car, 1, "C1C2", 30, duration=5e15)
+            before = sample(traci, car)
+            with self.assertRaisesRegex(traci.TraCIException, "time range"):
+                v.changeTarget(car, "C1C2")
+            self.assertEqual(sample(traci, car), before)
+            self.assertEqual([st.duration for st in v.getStops(car)], [5e15, 5e15])
+            v.setStopParameter(car, 1, "duration", "5")
+            v.changeTarget(car, "C1C2")
+        finally:
+            traci.close()
 
     def test_state_preserved_on_rejection(self):
         import traci

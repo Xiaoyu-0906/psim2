@@ -1295,7 +1295,10 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
     switch (t.cfm) {
         case CFM::IDMM: {
             CFVars* vars = cfv(v);
-            vars->levelOfService += (vNext / laneVehMaxSpeed(k.lane, v) - vars->levelOfService) / t.cfp[IDM_ADAPT_TIME] * TS;
+            // A closed lane or zero speed factor supplies no meaningful speed ratio.
+            const double limit = laneVehMaxSpeed(k.lane, v);
+            if (limit > 0)
+                vars->levelOfService += (vNext / limit - vars->levelOfService) / t.cfp[IDM_ADAPT_TIME] * TS;
             break;
         }
         case CFM::WIEDEMANN:

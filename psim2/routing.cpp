@@ -950,6 +950,7 @@ int Sim::rerouteOriginIdx(int v) const {
 // device: info "device.rerouting" (savings check), sinkEdge: a new destination (rerouters), silent: no
 // replacement when the destination cannot be reached
 bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bool silent, int rerouter) {
+    ws.timeOverflow = false;
     Veh& x = veh[v];
     const std::vector<int>& route = routes[x.route];
     const int originIdx = onInit ? 0 : rerouteOriginIdx(v);
@@ -1066,6 +1067,17 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
     int stopIndex = -1;
     int stopIt = 0;  // the vehicle's stop of the current target
     Time startTime = now;
+    // A sequence of individually valid waits can exceed the millisecond
+    // clock. Fail before replacing the route, including on the following leg.
+    auto advanceTime = [&](Time delta) {
+        if ((delta > 0 && startTime > TIME_MAX - delta) ||
+            (delta < 0 && startTime < std::numeric_limits<Time>::min() - delta)) {
+            ws.timeOverflow = true;
+            return false;
+        }
+        startTime += delta;
+        return true;
+    };
     bool hasSkipped = false;
     const double origSourcePos = sourcePos;
     const int origSource = source;
@@ -1084,7 +1096,12 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
             while (stopIt < (int)x.stops.size() && net.lanes[x.stops[stopIt].lane].edge != se.edge) {
                 stopIt++;
             }
-            startTime += TIME2STEPS(routeCostsPos(into, v, ws, sourcePos, se.pos, STEPS2TIME(startTime)));
+            const double travel = routeCostsPos(into, v, ws, sourcePos, se.pos, STEPS2TIME(startTime));
+            if (!std::isfinite(travel) || std::abs(travel) >= STEPS2TIME(TIME_MAX)) {
+                ws.timeOverflow = true;
+                return false;
+            }
+            if (!advanceTime(TIME2STEPS(travel))) return false;
             if (stopIt < (int)x.stops.size()) {
                 const Stop& s = x.stops[stopIt];
                 if (s.priority >= 0 && !device && se.arrival > 0) {
@@ -1099,7 +1116,8 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
                 }
                 sourcePos = se.pos;
                 // MSStop::getMinDuration
-                startTime += s.until >= 0 ? std::max(s.duration, s.until - startTime) : s.duration;
+                if (!advanceTime(s.duration)) return false;
+                if (s.until >= 0) startTime = std::max(startTime, s.until);
             }
             if (!edges.empty()) {
                 edges.pop_back();

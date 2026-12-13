@@ -32,7 +32,7 @@ Vehicle induction loops in induction.cpp and measurements.cpp follow
 MSInductLoop, MSDetectorControl and NLDetectorBuilder (SUMO 1.28.0, EPL-2.0).
 Vehicle, person and statistics output in vehicle_output.cpp, xml_output.cpp,
 sim.cpp, move.cpp, peds.cpp, transport.cpp, lc.cpp and stops.cpp follows
-MSDevice_Vehroutes, MSDevice_Tripinfo, MSStopOut, MSNet, MSVehicle,
+MSDevice_Vehroutes, MSDevice_Tripinfo, MSDevice_FCD, MSFCDExport, MSStopOut, MSNet, MSVehicle,
 MSAbstractLaneChangeModel, MSLaneChanger, MSRoute, MSStageDriving and
 MSStageWalking. Flow and output metadata in psim2scen.py follow
 SUMOVehicleParserHelper, SUMOVehicleParameter and SUMOVTypeParameter
@@ -42,7 +42,7 @@ using the rules in MSFrame::checkOptions and MSDevice_Routing::checkOptions
 (Eclipse SUMO 1.28.0, DLR and contributors, EPL-2.0).
 Vehicle commands and stop queries in traci_vehicle.cpp, traci_stops.cpp,
 vehicle_control.hpp, move.cpp and lc.hpp follow libsumo/Vehicle.cpp,
-libsumo/Helper.cpp, TraCIServer, MSVehicle::Influencer,
+libsumo/Helper.cpp, TraCIServer, MSVehicle::Influencer, MSBaseVehicle::addStops,
 MSLane::getLeaderOnConsecutive and MSLCM_LC2013 in Eclipse SUMO 1.28.0
 (DLR and contributors, EPL-2.0).
 Upstream source and notices:

@@ -429,6 +429,8 @@ def option_errors(v):
         yield "Only one of --lanechange.duration and --lateral-resolution may be positive."
     if v.get("lanechange-output") and (sublanes or continuous):
         yield "--lanechange-output currently requires discrete lane changes."
+    if v.get("fcd-output.acceleration") == "true" and (sublanes or continuous):
+        yield "--fcd-output.acceleration currently requires discrete lane changes."
     emergency = v.get("default.emergencydecel", "default")
     if emergency not in ("decel", "default"):
         try:

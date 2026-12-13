@@ -51,7 +51,7 @@ fcd-output.geo	BOOL		unsupported	false	output
 fcd-output.utm	BOOL		unsupported	false	output
 fcd-output.signals	BOOL		unsupported	false	output
 fcd-output.distance	BOOL		unsupported	false	output
-fcd-output.acceleration	BOOL		unsupported	false	output
+fcd-output.acceleration	BOOL		engine	false	output
 fcd-output.speed-relative	BOOL		unsupported	false	output
 fcd-output.max-leader-distance	FLOAT		unsupported	-1	output
 fcd-output.params	STR[]		unsupported		output

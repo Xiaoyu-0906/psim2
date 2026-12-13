@@ -1,4 +1,4 @@
-// SUMO 1.28 default attributes (MSFCDExport, MSNet::writeSummaryOutput, MSDevice_Tripinfo).
+// SUMO 1.28 attributes (MSFCDExport, MSDevice_FCD, MSNet::writeSummaryOutput, MSDevice_Tripinfo).
 #include "model.hpp"
 #include <stdexcept>
 #include <iomanip>
@@ -58,8 +58,15 @@ void XmlOutput::close() {
 void Sim::writeXmlFcd() {
     FILE* out = xmlFcd.file;
     const int digits = sumoPrecision();
+    const auto vehicles = fcdVehicles();
+    // Match SUMO's compact empty steps in acceleration traces. Keep the
+    // original byte representation of default traces.
+    if (opt.xmlFcdAcceleration && vehicles.empty() && persons.empty()) {
+        std::fprintf(out, "    <timestep time=\"%s\"/>\n", formatSumoTime(STEPS2TIME(now)).c_str());
+        return;
+    }
     std::fprintf(out, "    <timestep time=\"%s\">\n", formatSumoTime(STEPS2TIME(now)).c_str());
-    for (int v : fcdVehicles()) {
+    for (int v : vehicles) {
         const Veh& x = veh[v];
         const Kin& k = kin[v];
         // MSVehicle::getPosition switches at the stop, before transfer.
@@ -74,8 +81,10 @@ void Sim::writeXmlFcd() {
             std::fprintf(out, " z=\"%.*f\"", digits, z);
         }
         const double angle = geom::naviDegree(parked ? vehAngleParked(v) : vehAngle(v));
-        std::fprintf(out, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" lane=\"%s\" slope=\"%.*f\"/>\n",
-                     digits, angle, xmlEscape(vt(v).id).c_str(), digits, k.speed, digits, k.pos, xmlEscape(lane.id).c_str(), digits, cfSlope(v));
+        std::fprintf(out, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" lane=\"%s\" slope=\"%.*f\"%s",
+                     digits, angle, xmlEscape(vt(v).id).c_str(), digits, k.speed, digits, k.pos, xmlEscape(lane.id).c_str(),
+                     digits, cfSlope(v), opt.xmlFcdAcceleration ? "" : "/>\n");
+        if (opt.xmlFcdAcceleration) std::fprintf(out, " acceleration=\"%.*f\"/>\n", digits, k.accel);
     }
     if (!persons.empty()) writePersonFcd(true);
     std::fputs("    </timestep>\n", out);

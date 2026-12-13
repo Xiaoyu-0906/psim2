@@ -698,6 +698,7 @@ struct Options {
     Time waitingMemory = 100000;
     std::vector<std::string> measurements;
     std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
+    bool xmlFcdAcceleration = false;
     std::string xmlStatisticsPath;
     bool tripStatistics = false;
     double brakingThreshold = 1;
@@ -976,6 +977,8 @@ public:
     Network net;
     std::vector<VType> types;
     std::vector<std::vector<int>> routes;  // edge sequences
+    // Like flow stops, these need the vehicle class and departure time at insertion.
+    std::unordered_map<int, std::vector<std::vector<std::string>>> routeStops;
     std::vector<BusStop> busStops;
     std::unordered_map<std::string, int> busStopIdx;
     // MSNet::myNamedStoppingPlaces: (category, name) -> stopping places in load order
@@ -1194,8 +1197,8 @@ public:
     double laneVehMaxSpeed(int lane, int v) const {
         return laneVehMaxSpeedCapped(lane, v, vehMaxSpeed(v));
     }
-    // Travel time estimates divide by this speed. The floor lies below every
-    // speed a client can set and only keeps a lane speed of 0 finite.
+    // Estimate finite travel times for a closed lane or a zero speed factor.
+    // The floor is below the smallest product of two positive client limits.
     double laneTravelSpeed(int lane, int v) const {
         return std::max(laneVehMaxSpeed(lane, v), 1e-6);
     }
@@ -1489,6 +1492,7 @@ public:
     // vehicle routing (routing.cpp)
     struct RouteWS {  // per-thread Dijkstra state and the query settings
         bool staticEffort = false;  // MSNet's router (minimum travel times) instead of the routing device's
+        bool timeOverflow = false;
         const std::vector<RouterProhibition>* prohibited = nullptr;  // closed edges (SUMOAbstractRouter::prohibit)
         double queryTime = 0;  // the time of the query in seconds (prohibitions with an end)
         std::vector<double> effort;
@@ -2047,6 +2051,9 @@ public:
         Time duration = 0, waiting = 0;
     } rideStats[2];
     std::atomic<int> emergencyBraking{0};
+    struct BrakeWarning { int vehicle, lane; double decel, wished, severity; };
+    std::mutex brakeWarningMutex;
+    std::vector<BrakeWarning> brakeWarnings;
     bool tripStatsEnabled() const { return xmlStatistics.file && (xmlTrip.file || opt.tripStatistics); }
     void writeXmlStatistics(Time end);
     std::set<int> reportedPersons;

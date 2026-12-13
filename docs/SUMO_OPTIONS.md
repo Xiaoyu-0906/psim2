@@ -54,7 +54,7 @@ An unknown name fails. Explicit nonempty template defaults for unsupported optio
 | `--fcd-output.utm` |  | BOOL | Unsupported |
 | `--fcd-output.signals` |  | BOOL | Unsupported |
 | `--fcd-output.distance` |  | BOOL | Unsupported |
-| `--fcd-output.acceleration` |  | BOOL | Unsupported |
+| `--fcd-output.acceleration` |  | BOOL | Engine |
 | `--fcd-output.speed-relative` |  | BOOL | Unsupported |
 | `--fcd-output.max-leader-distance` |  | FLOAT | Unsupported |
 | `--fcd-output.params` |  | STR[] | Unsupported |

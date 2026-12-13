@@ -1,5 +1,5 @@
 // Vehicle queries and controls adapted from Eclipse SUMO 1.28.0
-// libsumo/Vehicle.cpp and MSVehicle::Influencer (EPL-2.0).
+// libsumo/Vehicle.cpp, MSVehicle::Influencer and MSBaseVehicle::addStops (EPL-2.0).
 #include "traci.hpp"
 #include "scene.hpp"
 
@@ -296,6 +296,37 @@ int named(const std::unordered_map<std::string,int>& ids, const std::string& id)
     return it->second;
 }
 
+// Resolve the stops on the named route before publishing a vehicle or replacing
+// its path. File vehicles already got their stops when the demand was converted.
+std::vector<Stop> namedStops(Sim& s, int route, const Veh& x, int type, int running = -1) {
+    const auto it = s.routeStops.find(route);
+    if (it == s.routeStops.end()) return {};
+    Veh candidate;
+    candidate.id = x.id;
+    candidate.route = route;
+    candidate.vclass = s.types[type].vclass;
+    candidate.departPosMode = running < 0 ? x.departPosMode : DP_GIVEN;
+    candidate.departPos = running < 0 ? x.departPos : s.kin[running].pos + s.cfBrakeGap(running, s.kin[running].speed);
+    for (const auto& fields : it->second) {
+        if (fields[2] == "unsupported")
+            throw Error("Named routes require ordinary timed lane or edge stops");
+        try {
+            endTime(0, sceneNumber(fields[3]));
+            if (fields[4] != "-") endTime(x.depart, sceneNumber(fields[4].substr(1)));
+            s.addStop(candidate, type, fields, x.depart);
+        } catch (const std::runtime_error& e) {
+            throw Error(e.what());
+        }
+        const Stop& st = candidate.stops.back();
+        const auto& lane = s.net.lanes[st.lane];
+        if (lane.internal || !lane.allows(candidate.vclass) || st.startPos < 0 ||
+            st.endPos < st.startPos || st.endPos > lane.length ||
+            (running >= 0 && st.routeIdx == 0 && s.isInternal(s.kin[running].lane)))
+            throw Error("Invalid stop on the named route");
+    }
+    return std::move(candidate.stops);
+}
+
 void checkId(const std::string& id) {
     if (id.empty() || id.find_first_of(" \r\n\t|\\\"'<> &") != std::string::npos)
         throw Error("Expected a nonempty identifier without whitespace or reserved characters");
@@ -392,6 +423,8 @@ void TraciSession::addVehicle(const std::string& id, Reader& in) {
         x.arrivalLane >= (int)s.net.edges[route.back()].lanes.size() || x.departSpeed < 0 ||
         x.departSpeed > t.maxSpeed || dp == "stop" || dp == "splitFront" || dl.front() == '-' || al.front() == '-')
         throw Error("Invalid lane, speed or position for vehicle insertion");
+    if (trip && s.routeStops.count(x.route)) throw Error("Cannot route a disconnected trip with stops");
+    x.stops = namedStops(s, x.route, x, type);
     x.speedFactor = s.opt.deterministicSpeedFactor ? t.speedFactorMean :
         sampleSpeedFactor(t, s.opt.seed, static_cast<int>(s.veh.size()), RP_SPEEDFACTOR);
     if (trip || s.hasRerouters()) {
@@ -433,13 +466,16 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
         x.departTriggered || x.departEdge || x.exr().fullRoute >= 0 || isRailway(x.vclass))
         throw Error("Unsupported stops or partial route for this vehicle");
     std::vector<int> edges;
+    std::vector<Stop> stops;
     std::string name;
     int target = -1;
     Sim::RouteWS query;
     if (var == tc::VAR_ROUTE_ID) {
         name = in.typedString();
         in.end();
-        edges = s.routes[named(s.routeIdx, name)];
+        const int route = named(s.routeIdx, name);
+        edges = s.routes[route];
+        stops = namedStops(s, route, x, s.kin[v].type, pending ? -1 : v);
     } else if (var == tc::VAR_ROUTE) {
         edges = readEdges(s, in);
     } else {
@@ -469,6 +505,7 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
                                             : s.replaceRouteEdges(v, edges, pending, x.routeIdx);
     if (!success) {
         if (x.route != old) { s.routes.pop_back(); routeNames.pop_back(); x.route = old; }
+        if (query.timeOverflow) throw Error("Route travel and stop times exceed the supported time range");
         throw Error("Route conflicts with the current junction");
     }
     x.editControl().privateRoute = true;
@@ -477,6 +514,12 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
             var == tc::CMD_CHANGETARGET ? "traci:changeTarget" :
             var == tc::CMD_REROUTE_TRAVELTIME ? "traci:rerouteTraveltime" :
             var == tc::VAR_ROUTE_ID ? "traci:setRouteID" : "traci:setRoute";
+    }
+    if (!stops.empty()) {
+        // replaceRouteEdges keeps the portion driven before the current edge.
+        for (auto& st : stops) st.routeIdx += x.routeIdx;
+        x.stops = std::move(stops);
+        if (!pending) s.updateBestLanes(v, true);
     }
     if (pending) s.resolveArrival(v);
     if (!name.empty()) routeNames[x.route] = name;
@@ -612,8 +655,11 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
         case tc::VAR_SPEED_FACTOR: {
             const double value = in.typedDouble();
             in.end();
-            if (value < MIN_CLIENT_SPEED_FACTOR || value > MAX_CLIENT_SPEED_FACTOR)
-                throw Error("Expected a speed factor from 0.01 to 1000");
+            // SUMO clients use zero to stop and a positive factor to resume.
+            // Before insertion departSpeed="limit" still divides by the factor.
+            if (value == 0 ? x.status != VehStatus::RUNNING :
+                value < MIN_CLIENT_SPEED_FACTOR || value > MAX_CLIENT_SPEED_FACTOR)
+                throw Error("Expected a speed factor from 0.01 to 1000, or zero for a running vehicle");
             x.speedFactor = value;
             x.speedFactorGiven = true;
             if (x.status == VehStatus::RUNNING) s.vehicleDeparted(v);

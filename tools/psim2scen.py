@@ -145,6 +145,7 @@ CF_ATTRS = {"sigmaStep", "startupDelay", "tmp1", "tmp2", "tmp3", "tmp4", "tmp5",
 CF_MODELS = ("Krauss", "KraussOrig1", "KraussPS", "KraussX", "SmartSK", "Daniel1", "PWagner2009", "IDM", "IDMM", "EIDM",
              "BKerner", "Wiedemann", "W99", "Rail", "ACC", "CACC", "NaSch")
 DEFAULT_CF_MODEL = "Krauss"  # --carfollow.model
+UNSUPPORTED_LC_MODELS = ("DK2008", "LC2013_CC")
 LC_ATTRS = ("lcStrategic", "lcCooperative", "lcSpeedGain", "lcKeepRight", "lcAssertive", "lcLookaheadLeft", "lcSpeedGainRight",
             "lcSpeedGainLookahead", "lcSpeedGainRemainTime", "lcSpeedGainUrgency", "lcCooperativeSpeed",
             "lcKeepRightAcceptanceTime", "lcOvertakeDeltaSpeedFactor", "lcCooperativeHelpTime", "lcCooperativeHelpThreshold",
@@ -216,7 +217,7 @@ def type_line(t, sigma_override, speeddev_override):
     if cfm not in CF_MODELS:
         raise ValueError("car-following model %s not supported (type %s)" % (cfm, t["id"]))
     lcm = lane_change_model(t)
-    if lcm in ("DK2008", "LC2013_CC"):
+    if lcm in UNSUPPORTED_LC_MODELS:
         raise ValueError("lane-change model %s not supported (type %s)" % (lcm, t["id"]))
     params = dict(vals, emergencyDecel=emerg, apparentDecel=apparent, speedFactorMean=mean, speedFactorDev=dev,
                   speedFactorMin=mn, speedFactorMax=mx)
@@ -291,6 +292,13 @@ def type_line(t, sigma_override, speeddev_override):
             params[attr] = parse_time(t[attr]) if attr != "boardingFactor" else float(t[attr])
     line = "TYPE %s %s %s\n" % (t["id"], vclass, " ".join("%s=%r" % (k, v) for k, v in params.items()))
     cf_attrs = {k: v for k, v in t.items() if k in CF_ATTRS}
+    # SUMOVehicleParserHelper::validProfile reads whitespace-separated values.
+    # A stream extraction in the engine would accept the numeric prefix of "1,2".
+    for key in ("maxAccelProfile", "desAccelProfile"):
+        for value in cf_attrs.get(key, "").split():
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise ValueError(f"Invalid {key} of type {t['id']}")
     if cfm not in ("Krauss", "Rail") or cf_attrs:
         # (profiles "speed accel,speed accel": blanks become ';')
         line += "CFTYPE %s %s %s\n" % (t["id"], cfm, " ".join("%s=%s" % (k, ";".join(v.split())) for k, v in sorted(cf_attrs.items())))
@@ -1218,13 +1226,12 @@ def main(argv=None, *, quiet=False):
     # A filter may refer to a distribution even if every vehicle names a concrete type.
     if a.interactive_demand:
         used_types.add("DEFAULT_VEHTYPE")
-        # Retain the other defined types for later client use, unless psim2 cannot model them.
+        # Skip unavailable models only. Invalid parameters of a supported type
+        # must still reach type_line and produce the usual diagnostic.
         for k, v in types.items():
-            if v != builtins.get(k) and k not in used_types:
-                try:
-                    type_line(v, a.sigma, a.speeddev)
-                except (KeyError, ValueError):
-                    continue
+            if (v != builtins.get(k) and v.get("vClass", "passenger") in CLASS_DEFAULTS
+                    and v.get("carFollowModel", DEFAULT_CF_MODEL) in CF_MODELS
+                    and lane_change_model(v) not in UNSUPPORTED_LC_MODELS):
                 used_types.add(k)
     used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
@@ -1411,6 +1418,18 @@ def main(argv=None, *, quiet=False):
         lane = s["lane"] if "lane" in s else "=" + s["edge"]
         return "@%s,%s,%s" % (lane, s.get("startPos", "-"), s.get("endPos", "-"))
 
+    def named_stop(s):
+        # Keep unsupported schedules visible for route queries. Only fail
+        # insertion or reassignment if a client actually asks to use one.
+        for key in ("busStop", "trainStop", "parkingArea", "containerStop", "chargingStation"):
+            if key in s and s[key] not in stop_lanes:
+                raise ValueError(f"Unknown {key} '{s[key]}' in named route")
+        if ("duration" not in s or not ("lane" in s or "edge" in s)
+                or s.keys() - {"lane", "edge", "startPos", "endPos", "duration", "until"}):
+            return "unsupported"
+        until = "D%r" % parse_time(s["until"]) if "until" in s else "-"
+        return "%s %r %s 0" % (stop_place(s), parse_time(s["duration"]), until)
+
     netfile = a.out + ".net.tmp"
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
     full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
@@ -1497,6 +1516,9 @@ def main(argv=None, *, quiet=False):
                 out.write("PASPACE %s %s %s %s\n" % (pid, sp["x"], sp["y"], sp.get("angle", "-")))
         for r in used_routes:
             out.write("ROUTE %s %s\n" % (r, " ".join(routes[r])))
+            if a.interactive_demand and not r.startswith("!"):
+                for st in route_stops.get(r, ()):
+                    out.write("ROUTESTOP %s %s\n" % (r, named_stop(st)))
         for sid, sign_lanes, steps in speed_signs:
             out.write("VSS %s %s %s\n" % (sid, ",".join(sign_lanes), " ".join(steps)))
         for attrs, intervals in rerouters:

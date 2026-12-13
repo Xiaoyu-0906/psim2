@@ -12,12 +12,15 @@
 - Check a scenario before running it, or scan a directory of configurations. Diagnostics identify unsupported devices, output conflicts, duplicate loops, missing inputs and incompatible options. Time windows and conflicting lane-change settings are checked before conversion. Strict mode rejects taxi dispatch and demand controls that would change traffic if omitted.
 - Connect one local TraCI API 22 client. Read traffic and E1 loop variables, subscribe to changes and control fixed-time signals. An optional in-process Python adapter shares the same engine and command handlers.
 - Preserve whitespace and literal percent signs in signal and program identifiers and signal parameters, including in rail constraints. Previously generated scenes retain their original token interpretation.
-- Control ordinary road vehicles from either TraCI transport. Set speeds, accelerations, lane requests, routes, stops, compatible types and metadata. Add named routes and vehicles, remove vehicles, and query leaders, distances and upcoming signals. Values without physical meaning, such as near-zero decelerations, raise an error. See [supported combinations](docs/TRACI.md).
+- Control ordinary road vehicles from either TraCI transport. Set speeds, accelerations, lane requests, routes, stops, compatible types and metadata. Add named routes and vehicles, remove vehicles, and query leaders, distances and upcoming signals. See [supported combinations and numeric limits](docs/TRACI.md).
+- Allow a zero speed factor for running vehicles and report emergency braking in TraCI sessions. Preserve ordinary timed stops when adding a vehicle or assigning a named route. Omit unused types with unavailable models while reporting invalid parameters on supported types.
+- Reject reroutes whose combined travel and waiting time exceeds the millisecond clock. Preserve the previous route and stops on failure.
 - Use `make install PREFIX=...` to install the executable, converter and launcher. The signal example demonstrates both the client and the file interface.
 
 ### Measurements and comparisons
 
 - Write SUMO XML and gzip tripinfo, FCD, summaries, vehicle routes, completed stops, discrete lane changes, person summaries and simulation statistics. Keep native CSV output available.
+- Include vehicle acceleration in XML FCD with `--fcd-output.acceleration` for discrete lane changes.
 - Collect E1 vehicle intervals, edgeData and laneData, including travel times for `duaIterate.py`. Account for short lanes, long vehicles and releases after collisions and teleports.
 - Record displayed signal programs with `SaveTLSProgram`. Accept zero-duration TraCI phases and reject cycles that cannot advance time.
 - Compare fixed-demand trips on generated grids with `randomdiff.py`. Compare repeated stochastic runs, confidence intervals, network measures and local observations with `statcheck`.
