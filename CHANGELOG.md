@@ -41,6 +41,8 @@
 
 ### Changes that can affect results
 
+- Apply TraCI lane requests between driver action steps in discrete mode. Short commands could previously expire without taking effect.
+
 - Make a lane change visible to following vehicles on the same edge during merge checks. This can change individual lane choices, braking and trip times.
 - Track read-ahead separately for each route file, including files with flows. A later flow no longer changes the priority of earlier explicit departures. Count vehicles read beyond the simulation horizon in summary `loaded` and count flow vehicles when due. Report simultaneous ordinary arrivals in internal vehicle order in SUMO mode.
 - Retain absolute departures and signal offsets after a late start. Correct scaled flow counts, equal-time bursts, triggered riders and the final state of waiting passengers. Preserve stop metadata, route exit times and millisecond timestamps.

@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from test_measurements import LAUNCHER, SUMO
 
@@ -81,3 +82,43 @@ class TestJunction(unittest.TestCase):
         self.assertEqual(choices[0], choices[1])
         self.assertNotEqual(choices[1], choices[3])
         self.assertEqual(choices[3], choices[4])
+
+
+@unittest.skipUnless(SUMO, "SUMO 1.28 is required")
+class TestActionSteps(unittest.TestCase):
+    def test_change_between_actions(self):
+        import traci
+        from test_traci_vehicle import road
+
+        def run(binary, threads):
+            output = folder / "changes.xml"
+            args = [str(binary), "-n", str(folder / "net.xml"), "-r", str(folder / "input.xml"),
+                    "--no-step-log", "--step-length", "0.1", "--default.action-step-length", "1",
+                    "--lanechange-output", str(output)]
+            if threads:
+                args.extend(["--threads", str(threads)])
+            traci.start(args, numRetries=5)
+            lanes = []
+            try:
+                v = traci.vehicle
+                traci.simulationStep()
+                v.setLaneChangeMode("car", 256)
+                for tick in range(15):
+                    if tick == 0:
+                        v.changeLane("car", 1, 0)
+                    if tick == 5:
+                        v.changeLane("car", 0, 0)
+                    traci.simulationStep()
+                    lanes.append(v.getLaneIndex("car"))
+            finally:
+                traci.close()
+            return lanes, [change.attrib for change in ET.parse(output).iter("change")]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            road(folder)
+            ref = run(SUMO, None)
+            self.assertEqual(ref[0], [1] * 5 + [0] * 10)
+            self.assertEqual(len(ref[1]), 2)
+            for threads in (1, 4):
+                self.assertEqual(ref, run(LAUNCHER, threads))

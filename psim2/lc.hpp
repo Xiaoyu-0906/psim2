@@ -398,7 +398,18 @@ struct LaneChanger {
             return false;
         }
         if (!s.veh[vehicle].actionStep) {
-            registerUnchanged(vehicle);  // no change checks between actions
+            // MSLaneChanger::applyTraCICommands evaluates a new request
+            // against the saved state without repeating the driver's decision.
+            const int old = s.veh[vehicle].lc.ownState;
+            const int state = controlledDecision(vehicle, old);
+            if (state != old) {
+                setOwnState(vehicle, state);
+                const int dir = state & LCA_RIGHT ? -1 : (state & LCA_LEFT ? 1 : 0);
+                if (dir && !(state & LCA_BLOCKED) && mayChange(dir)) {
+                    return startChange(vehicle, dir);
+                }
+            }
+            registerUnchanged(vehicle);
             return false;
         }
         const VehNeighbour leader = getRealLeader(candi);
