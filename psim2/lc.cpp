@@ -1,7 +1,7 @@
 // Lane changing: MSLaneChanger sweep + LC2013 decision model.
 // Ported from SUMO 1.28 (MSLaneChanger.cpp, MSLCM_LC2013.cpp,
 // MSAbstractLaneChangeModel.cpp, MSLCHelper.cpp) for instantaneous lane
-// changes without sublanes, opposite driving, pedestrians or TraCI.
+// changes without sublanes, opposite driving or pedestrians.
 //
 // Execution structure: every edge with more than one lane is swept by its own
 // task. Inside an edge the sweep keeps SUMO's sequential front-to-back order.

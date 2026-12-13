@@ -167,6 +167,8 @@ void Sim::checkLinkLeader(int v, int link, int lane, double seen, DriveItem* las
 void Sim::checkLinkLeader1(int v, int link, int lane, double seen, DriveItem* lastLink, double& vv, double& vLinkPass,
                            double& vLinkWait, bool& setRequest, bool isShadowLink) const {
     thread_local std::vector<LinkLeader> leaders;
+    const auto* control = veh[v].control();
+    if (control && (control->speedMode & VehicleControl::IGNORE_JUNCTION_LEADER)) return;
     leaderInfo(link, v, seen, leaders, false, isShadowLink);
     const int myLane = kin[v].lane;
     const int myPred = net.lanes[myLane].logicalPred;
@@ -376,7 +378,10 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         }
     }
     laneMaxV = std::max(laneMaxV, vMinComfortable);
+    const auto* control = x.control();
+    if (control && (control->speedMode & VehicleControl::IGNORE_SPEED_LIMIT)) laneMaxV = DMAX;
     double vv = cfMaximumLaneSpeedCF(v, maxV, laneMaxV);
+    if (control) vv = control->speed(now, vv, vv, std::max(0., vMinComfortable), maxV);
     const double dist = SPEED2DIST(maxV) + cfBrakeGap(v, maxV);
     const std::vector<int>& bestLaneConts = bestContinuation(v);
     bool hadNonInternal = false;
@@ -680,7 +685,8 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         bool setRequest = (vv > NUMERICAL_EPS_SPEED() && !abortRequestAfterMinor) || leavingCurrentIntersection;
         const double stopSpeed = cfStopSpeed(v, k.speed, stopDist, stopDecel, cf::CalcReason::CURRENT_WAIT);
         double vLinkWait = std::min(vv, stopSpeed);
-        if (yellowOrRed && canBrakeBeforeStopLine && !ignoreSignal(t, L, now, true) && seen >= mustSeeBeforeReversal) {
+        if (yellowOrRed && canBrakeBeforeStopLine && (!control || (control->speedMode & VehicleControl::RED_LIGHT))
+                && !ignoreSignal(t, L, now, true) && seen >= mustSeeBeforeReversal) {
             if (isInternal(lane)) {
                 checkLinkLeader(v, link, lane, seen, lastLink, vv, vLinkPass, vLinkWait, setRequest);
             }
@@ -875,6 +881,7 @@ void Sim::checkRewindLinkLanes(int v, double lengthsInFront, std::vector<DriveIt
                                 && net.links[nextItem.link].haveRed();
         const bool opn = (canLeaveJunction || waitInside)
                          && (L.havePriority() || i == 1
+                             || (veh[v].control() && !(veh[v].control()->speedMode & VehicleControl::PRIORITY))
                              || opened(item.link, item.arrivalTime, item.arrivalSpeed, item.leaveSpeed(), t.length,
                                        impatience(v), t.decel, veh[v].waitingTime, v));
         bool allowsContinuation = (L.isCont() || opn) && !item.hadStoppedVehicle;
@@ -968,6 +975,8 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
     const VType& t = vt(v);
     x.haveToWaitOnNextLink = false;
     bool canBrakeVSafeMin = false;
+    const auto* control = x.control();
+    const bool overridePriority = control && !(control->speedMode & VehicleControl::PRIORITY);
     double vSafeZipper = DMAX;  // speed limit due to zipper merging
     for (const DriveItem& dpi : x.lf) {
         const int link = dpi.link;
@@ -976,7 +985,8 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             const bool yellow = L.haveYellow();
             const bool canBrake = dpi.distance > cfBrakeGap(v, k.speed, t.decel, 0.) || (!BALLISTIC && k.speed < ACCEL2SPEED(t.decel));
             const bool beyondStopLine = dpi.distance < 0;  // lane stop offset is 0
-            const bool ignoreRedLink = beyondStopLine || ignoreSignal(t, L, now, canBrake);
+            const bool ignoreRedLink = beyondStopLine || (control && !(control->speedMode & VehicleControl::RED_LIGHT))
+                                      || ignoreSignal(t, L, now, canBrake);
             if (yellow && canBrake && !ignoreRedLink) {
                 vSafe = dpi.vLinkWait;
                 x.haveToWaitOnNextLink = true;
@@ -984,7 +994,7 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             }
             thread_local std::vector<int> collectFoes;
             collectFoes.clear();
-            bool opened2 = yellow || opened(link, dpi.arrivalTime, dpi.arrivalSpeed, dpi.leaveSpeed(), t.length,
+            bool opened2 = yellow || overridePriority || opened(link, dpi.arrivalTime, dpi.arrivalSpeed, dpi.leaveSpeed(), t.length,
                                             canBrake ? impatience(v) : 1, t.decel, waitingTimeFor(v, link), v, ignoreRedLink,
                                             L.state == LS_ZIPPER ? &collectFoes : nullptr, dpi.distance);
             if (opened2 && sublane && kin[v].shadowLane >= 0) {
@@ -993,7 +1003,7 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
                 const int parallelLink = dir == -1 ? L.parallelRight : dir == 1 ? L.parallelLeft : -1;
                 if (parallelLink >= 0) {
                     const double shadowLatPos = kin[v].posLat - dir * 0.5 * (net.lanes[kin[v].lane].width + net.lanes[kin[v].shadowLane].width);
-                    opened2 = yellow || opened(parallelLink, dpi.arrivalTime, dpi.arrivalSpeed, dpi.leaveSpeed(), t.length,
+                    opened2 = yellow || overridePriority || opened(parallelLink, dpi.arrivalTime, dpi.arrivalSpeed, dpi.leaveSpeed(), t.length,
                                                canBrake ? impatience(v) : 1, t.decel, waitingTimeFor(v, link), v, ignoreRedLink,
                                                nullptr, dpi.distance, -1, &shadowLatPos);
                 }
@@ -1165,6 +1175,11 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
             vNext = std::max(vNext, vSafeMin);
         }
     }
+    const auto* control = x.control();
+    if (control && now <= control->speedEnd && !(isStopped(v) && x.stops.front().speed == 0)) {
+        const double minimum = cfMinNextSpeed(v, k.speed);
+        vNext = control->speed(now, vNext, vSafe, BALLISTIC ? minimum : std::max(0., minimum), cfMaxNextSpeed(v, k.speed));
+    }
     if (std::fabs(vNext) < NUMERICAL_EPS_SPEED() && (x.stopDist > POSITION_EPS || (!x.stops.empty() && x.stops.front().routeIdx == x.routeIdx))) {
         vNext = 0.;
     }
@@ -1279,7 +1294,8 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                         break;
                     }
                     approachedLane = L.viaOrLane();
-                    if (L.haveRed() && !ignoreSignal(t, L, now, false) && dpi.distance >= 0 && !reverseTrain) {
+                    if (L.haveRed() && (!control || (control->speedMode & VehicleControl::RED_LIGHT))
+                            && !ignoreSignal(t, L, now, false) && dpi.distance >= 0 && !reverseTrain) {
                         emergency = true;  // "because of a red traffic light"
                         break;
                     }

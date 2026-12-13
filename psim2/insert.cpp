@@ -986,12 +986,12 @@ bool Sim::tryInsert(int v) {
 // --route-steps ahead (at the start only up to the begin), up to and including the first vehicle departing later;
 // the next reading happens at that vehicle's departure (the vehicles of flows are built at their departure)
 void Sim::loadRoutesStep() {
-    if (buildCursor >= veh.size() || nextBuildTime > now) {
+    if (buildCursor >= fileVehicles || nextBuildTime > now) {
         return;
     }
     const Time loadMax = opt.routeSteps <= 0 ? TIME_MAX
                          : std::max(nextBuildTime == -TIME_MAX ? -TIME_MAX : nextBuildTime + TIME2STEPS(opt.routeSteps), now);
-    while (buildCursor < veh.size() && routeLastDepart <= loadMax) {
+    while (buildCursor < fileVehicles && routeLastDepart <= loadMax) {
         const int v = (int)buildCursor++;
         if (veh[v].fromFlow()) {
             continue;
@@ -1003,7 +1003,7 @@ void Sim::loadRoutesStep() {
         }
         vehicleBuilt(v);
     }
-    nextBuildTime = buildCursor >= veh.size() ? TIME_MAX : routeLastDepart;
+    nextBuildTime = buildCursor >= fileVehicles ? TIME_MAX : routeLastDepart;
 }
 
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
@@ -1056,12 +1056,22 @@ void Sim::insertVehicles() {
         }
         pending.swap(keep);
     }
-    while (nextToLoad < veh.size() - (size_t)nTriggeredDepart && veh[nextToLoad].depart <= now) {
+    while (nextToLoad < scheduledVehicles && veh[nextToLoad].depart <= now) {
+        if (veh[nextToLoad].status == VehStatus::REMOVED) {
+            ++nextToLoad;
+            continue;
+        }
         pending.push_back((int)nextToLoad);
         if (veh[nextToLoad].fromFlow()) {
             vehicleBuilt((int)nextToLoad);  // flow vehicles are built when they depart
         }
         ++nextToLoad;
+    }
+    if (!clientDepartures.empty()) {
+        const auto end = std::find_if(clientDepartures.begin(), clientDepartures.end(),
+                                      [&](int v) { return veh[v].depart > now; });
+        pending.insert(pending.end(), clientDepartures.begin(), end);
+        clientDepartures.erase(clientDepartures.begin(), end);
     }
     // vehicles whose triggered departure happened in this step (MSInsertionControl::add, behind the loaded ones)
     pending.insert(pending.end(), triggeredDue.begin(), triggeredDue.end());

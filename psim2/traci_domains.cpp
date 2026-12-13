@@ -186,6 +186,17 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         return w;
     }
 
+    // @traci route getIDList getIDCount getEdges
+    if (domain == tc::CMD_GET_ROUTE_VARIABLE) {
+        if (var == tc::TRACI_ID_LIST) w.strings(keys(s.routeIdx));
+        else if (var == tc::ID_COUNT) w.typedInt(static_cast<int>(s.routeIdx.size()));
+        else if (var == tc::VAR_EDGES) {
+            std::vector<std::string> edges;
+            for (int e : s.routes[lookup(s.routeIdx, id, "Route")]) edges.push_back(s.net.edges[e].id);
+            w.strings(edges);
+        } else throw unsupported(domain, var);
+        return w;
+    }
     const bool vehicle = domain == tc::CMD_GET_VEHICLE_VARIABLE;
     const auto& index = domain == tc::CMD_GET_INDUCTIONLOOP_VARIABLE ? s.sensors.loopIdx :
                         vehicle ? s.loadedVehicles : domain == tc::CMD_GET_TL_VARIABLE ? s.net.tlsIdx :
@@ -254,7 +265,7 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
             case tc::VAR_TIMELOSS: w.typedDouble(x.timeLoss); break;
             case tc::VAR_LENGTH: w.typedDouble(s.vt(v).length); break;
             case tc::VAR_MINGAP: w.typedDouble(s.vt(v).minGap); break;
-            default: throw unsupported(domain, var);
+            default: return getVehicle(v, var);
         }
         return w;
     }
@@ -339,6 +350,19 @@ void TraciSession::activate(int index, const TraciProgram& p) {
 }
 
 void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
+    if (domain == tc::CMD_SET_ROUTE_VARIABLE) {
+        if (var != tc::ADD) throw unsupported(domain, var);
+        addRoute(id, in);
+        return;
+    }
+    if (domain == tc::CMD_SET_VEHICLE_VARIABLE) {
+        if (var == tc::ADD_FULL) {
+            addVehicle(id, in);
+            return;
+        }
+        setVehicle(lookup(s.loadedVehicles, id, "Vehicle"), var, in);
+        return;
+    }
     // @traci lane setMaxSpeed
     if (domain == tc::CMD_SET_LANE_VARIABLE) {
         int l = lookup(s.net.laneIdx, id, "Lane");

@@ -40,6 +40,11 @@ SUMOVehicleParserHelper, SUMOVehicleParameter and SUMOVTypeParameter
 The launcher checks simulation times, lateral motion and rerouting options
 using the rules in MSFrame::checkOptions and MSDevice_Routing::checkOptions
 (Eclipse SUMO 1.28.0, DLR and contributors, EPL-2.0).
+Vehicle commands and stop queries in traci_vehicle.cpp, traci_stops.cpp,
+vehicle_control.hpp, move.cpp and lc.hpp follow libsumo/Vehicle.cpp,
+libsumo/Helper.cpp, TraCIServer, MSVehicle::Influencer,
+MSLane::getLeaderOnConsecutive and MSLCM_LC2013 in Eclipse SUMO 1.28.0
+(DLR and contributors, EPL-2.0).
 Upstream source and notices:
 https://github.com/eclipse-sumo/sumo/tree/v1_28_0
 

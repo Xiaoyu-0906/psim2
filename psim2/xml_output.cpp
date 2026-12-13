@@ -107,7 +107,8 @@ void Sim::writeXmlTrip(int v, bool unfinished, bool teleported, double duration,
                  " stopTime=\"%s\" timeLoss=\"%s\" rerouteNo=\"%d\" devices=\"%s\" vType=\"%s\" speedFactor=\"%.*f\" vaporized=\"%s\"/>\n",
                  digits, unfinished ? -1 : k.speed, formatSumoTime(duration).c_str(), digits, length, formatSumoTime(x.tripWaiting).c_str(),
                  x.waitingCount, formatSumoTime(stopped).c_str(), formatSumoTime(x.timeLoss).c_str(), x.nReroutes,
-                 devices.c_str(), xmlEscape(vt(v).id).c_str(), digits, x.speedFactor, teleported ? "teleport" : (unfinished && routeEdge(v, 1) >= 0 ? "end" : ""));
+                 devices.c_str(), xmlEscape(vt(v).id).c_str(), digits, x.speedFactor, x.status == VehStatus::REMOVED && !unfinished ? "traci" :
+                 teleported ? "teleport" : (unfinished && routeEdge(v, 1) >= 0 ? "end" : ""));
 }
 
 namespace {

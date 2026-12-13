@@ -1,0 +1,668 @@
+// Vehicle queries and controls adapted from Eclipse SUMO 1.28.0
+// libsumo/Vehicle.cpp and MSVehicle::Influencer (EPL-2.0).
+#include "traci.hpp"
+#include "scene.hpp"
+
+namespace ps {
+using wire::Error;
+using wire::Reader;
+using wire::Writer;
+namespace {
+int signedByte(Reader& in) {
+    in.type(tc::TYPE_BYTE);
+    const int value = in.byte();
+    return value < 128 ? value : value - 256;
+}
+
+Time endTime(Time now, double duration) {
+    if (duration < 0 || duration > 9e15 || now > TIME_MAX - TIME2STEPS(duration))
+        throw Error("Vehicle command duration outside supported range");
+    return now + TIME2STEPS(duration);
+}
+
+std::vector<std::string> edgeNames(const Sim& s, const std::vector<int>& route) {
+    std::vector<std::string> ids;
+    ids.reserve(route.size());
+    for (int e : route) ids.push_back(s.net.edges[e].id);
+    return ids;
+}
+
+int routeLink(const Sim& s, int from, int to, SVCPermissions vc) {
+    if (vc == 0) {
+        for (int lane : s.net.edges[from].lanes)
+            for (int i : s.net.lanes[lane].links)
+                if (s.net.lanes[s.net.links[i].lane].edge == to) return i;
+        return -1;
+    }
+    const auto* allowed = s.net.allowedLanes(from, to, vc);
+    if (allowed && !allowed->empty()) {
+        for (int i : s.net.lanes[allowed->front()].links) {
+            if (s.net.lanes[s.net.links[i].lane].edge == to) return i;
+        }
+    }
+    return -1;
+}
+
+// Use the current best continuation, then the first allowed connection
+// for the part of the route outside the lane planner's horizon.
+void nextSignals(Writer& w, const Sim& s, int v) {
+    const Veh& x = s.veh[v];
+    const auto& route = s.routes[x.route];
+    const Kin& k = s.kin[v];
+    int view = 1;
+    double seen = s.net.edges[route[x.routeIdx]].length - k.pos;
+    std::vector<std::pair<int,double>> signals;
+    if (x.status == VehStatus::RUNNING) {
+        int lane = k.lane;
+        seen = s.net.lanes[lane].length - k.pos;
+        const auto& cont = s.bestContinuation(v);
+        while (true) {
+            const int i = s.succLinkSec(v, view, lane, cont);
+            if (i < 0) break;
+            const Link& l = s.net.links[i];
+            if (!s.isInternal(lane) && l.tls >= 0) signals.emplace_back(i, seen);
+            lane = l.viaOrLane();
+            if (!s.isInternal(lane)) ++view;
+            seen += s.net.lanes[lane].length;
+        }
+    }
+    for (size_t j = x.routeIdx + view; j < route.size(); ++j) {
+        const int i = routeLink(s, route[j - 1], route[j], x.vclass);
+        if (i < 0) break;
+        if (s.net.links[i].tls >= 0) signals.emplace_back(i, seen);
+        seen += s.net.edges[route[j]].length + s.net.internalLengthsAfter(i);
+    }
+    w.compound(1 + 4 * static_cast<int>(signals.size()));
+    w.typedInt(static_cast<int>(signals.size()));
+    for (const auto& item : signals) {
+        const Link& l = s.net.links[item.first];
+        w.typedString(s.net.tls[l.tls].id);
+        w.typedInt(l.tlIndex);
+        w.typedDouble(item.second);
+        w.byte(tc::TYPE_BYTE);
+        w.byte(l.state);
+    }
+}
+
+double drivingDistance(const Sim& s, int v, Reader& in) {
+    in.compound(2);
+    in.type(tc::POSITION_ROADMAP);
+    const std::string id = in.string();
+    const double pos = in.real();
+    const int lane = in.byte();
+    if (in.byte() != tc::REQUEST_DRIVINGDIST) throw Error("Only road driving distances are supported");
+    const auto it = s.net.edgeIdx.find(id);
+    if (it == s.net.edgeIdx.end()) throw Error("Unknown edge '" + id + "'");
+    const Edge& target = s.net.edges[it->second];
+    if (target.internal || lane >= (int)target.lanes.size() || pos < 0 || pos > s.net.lanes[target.lanes[lane]].length)
+        throw Error("Expected a position on an ordinary route edge");
+    const auto& x = s.veh[v];
+    const auto& k = s.kin[v];
+    if (x.status != VehStatus::RUNNING) return tc::INVALID_DOUBLE_VALUE;
+    const auto& route = s.routes[x.route];
+    double at = -k.pos;
+    size_t i = x.routeIdx;
+    int current = k.lane;
+    while (s.isInternal(current)) {
+        at += s.net.lanes[current].length;
+        if (s.net.lanes[current].links.empty()) return tc::INVALID_DOUBLE_VALUE;
+        current = s.net.links[s.net.lanes[current].links.front()].viaOrLane();
+        if (!s.isInternal(current)) ++i;
+    }
+    for (; i < route.size(); ++i) {
+        if (route[i] == it->second && at + pos >= 0) return at + pos;
+        if (i + 1 == route.size()) break;
+        const int link = routeLink(s, route[i], route[i + 1], x.vclass);
+        if (link < 0) break;
+        at += s.net.edges[route[i]].length + s.net.internalLengthsAfter(link);
+    }
+    return tc::INVALID_DOUBLE_VALUE;
+}
+
+// TraCI follows the selected links through the junction. Only foes with
+// the same downstream target qualify as leaders (MSLane::getLeaderOnConsecutive).
+std::pair<int,double> clientLeader(const Sim& s, int v, double distance) {
+    const Kin& k = s.kin[v];
+    const auto& here = s.lanes[k.lane];
+    const auto it = std::find(here.vehs.begin(), here.vehs.end(), v);
+    const double minGap = s.vt(v).minGap;
+    if (it != here.vehs.end() && it + 1 != here.vehs.end()) {
+        const int leader = *(it + 1);
+        return {leader, s.backPositionOnLane(leader, k.lane) - k.pos - minGap};
+    }
+    double seen = s.net.lanes[k.lane].length - k.pos;
+    if (seen > distance && !s.isInternal(k.lane)) return {-1, -1};
+    if (!here.partials.empty()) {
+        const int leader = here.partials.front();
+        const double gap = s.backPositionOnLane(leader, k.lane) - k.pos - minGap;
+        if (gap > 0) return {leader, gap};
+    }
+    int current = k.lane, view = 1;
+    const auto& cont = s.bestContinuation(v);
+    const auto& x = s.veh[v];
+    std::vector<Sim::LinkLeader> leaders;
+    do {
+        int link = s.succLinkSec(v, view, current, cont);
+        if (link < 0 && x.routeIdx + view < (int)s.routes[x.route].size()) {
+            const auto& next = s.net.edges[s.routeEdge(v, view)].lanes;
+            if (next.size() == 1) {
+                for (int i : s.net.lanes[current].links)
+                    if (s.net.links[i].lane == next.front()) { link = i; break; }
+            }
+        }
+        if (link < 0) break;
+        s.leaderInfo(link, v, seen, leaders, false);
+        double closest = DMAX;
+        std::pair<int,double> result{-1,-1};
+        for (const auto& entry : leaders) {
+            const int u = entry.veh;
+            if (u < 0 || !(entry.flags & Sim::LL_SAME_TARGET) || !s.isLeader(v, link, u, entry.gap)) continue;
+            const double score = entry.gap + s.cfBrakeGap(u, s.kin[u].speed, s.vt(u).decel, 0.);
+            if (score < closest) {
+                closest = score;
+                result = {u, entry.gap < 0 ? std::max(seen - s.net.lanes[current].length, entry.distToCrossing) : entry.gap};
+            }
+        }
+        if (result.first >= 0) return result;
+        current = s.net.links[link].viaOrLane();
+        const int leader = s.lastAnyVehicle(current);
+        if (leader >= 0) return {leader, seen + s.backPositionOnLane(leader, current) - minGap};
+        const double limit = s.laneVehMaxSpeed(current, v);
+        if (limit < k.speed) distance = s.cfBrakeGap(v, limit);
+        seen += s.net.lanes[current].length;
+        if (!s.isInternal(current)) ++view;
+    } while (seen <= distance || s.isInternal(current));
+    return {-1, -1};
+}
+
+void checkParameter(const std::string& key) {
+    for (const char* prefix : {"device.", "has.", "laneChangeModel.", "carFollowModel.", "junctionModel.", "parking."}) {
+        if (key.rfind(prefix, 0) == 0) throw Error("Unsupported vehicle parameter '" + key + "'");
+    }
+}
+
+void changeType(Sim& s, int v, int type) {
+    const auto& t = s.types[type];
+    const auto& previous = s.vt(v);
+    if (s.sublane || t.vclass != previous.vclass || t.cfm != previous.cfm ||
+        s.cfNeedsVars(t) || s.cfNeedsVars(previous) || t.length != previous.length ||
+        t.minGap != previous.minGap || t.width != previous.width ||
+        t.actionStepLength != previous.actionStepLength || t.startupDelay != previous.startupDelay)
+        throw Error("Type change requires compatible vehicle geometry, class and car-following state");
+    s.kin[v].type = type;
+    if (s.veh[v].status == VehStatus::RUNNING) s.updateBestLanes(v, true);
+    if (s.veh[v].status == VehStatus::RUNNING) s.vehicleDeparted(v);
+}
+}  // namespace
+
+// @traci vehicle getAcceleration getSpeedMode getLaneChangeMode getMaxSpeed getSpeedFactor getAccel getDecel getEmergencyDecel getTau getWidth
+// @traci vehicle getRouteID getRoutingMode getStopState isStopped getRoute getRouteIndex getDistance getDrivingDistance getNextTLS getLeader getColor getParameter getParameterWithKey
+Writer TraciSession::getVehicle(int v, int var, Reader* args) const {
+    Writer w;
+    const Veh& x = s.veh[v];
+    const auto& k = s.kin[v];
+    const bool on = x.status == VehStatus::RUNNING;
+    const auto* c = x.control();
+    auto input = [&]() -> Reader& {
+        if (!args) throw Error("Vehicle query requires arguments");
+        return *args;
+    };
+    switch (var) {
+        case tc::VAR_ACCELERATION: w.typedDouble(on ? k.accel : tc::INVALID_DOUBLE_VALUE); break;
+        case tc::VAR_SPEEDSETMODE: w.typedInt(c ? c->speedMode : 31); break;
+        case tc::VAR_LANECHANGE_MODE: w.typedInt(c ? c->laneMode : 1621); break;
+        case tc::VAR_MAXSPEED: w.typedDouble(s.vt(v).maxSpeed); break;
+        case tc::VAR_SPEED_FACTOR: w.typedDouble(x.speedFactor); break;
+        case tc::VAR_ACCEL: w.typedDouble(s.vt(v).accel); break;
+        case tc::VAR_DECEL: w.typedDouble(s.vt(v).decel); break;
+        case tc::VAR_EMERGENCY_DECEL: w.typedDouble(s.vt(v).emergencyDecel); break;
+        case tc::VAR_TAU: w.typedDouble(s.vt(v).tau); break;
+        case tc::VAR_WIDTH: w.typedDouble(s.vt(v).width); break;
+        case tc::VAR_NEXT_STOPS: return getStops(v, false, 0);
+        case tc::VAR_NEXT_STOPS2: return getStops(v, true, input().typedInt());
+        case tc::VAR_STOP_PARAMETER: return getStopParameter(v, input());
+        case tc::VAR_STOPSTATE:
+            w.typedInt(s.isStopped(v) ? 1 + (x.stops.front().parking ? 2 : 0) +
+                       (x.stops.front().triggered ? 4 : 0) + (x.stops.front().containerTriggered ? 8 : 0) +
+                       (x.stops.front().busStop >= 0 ? 16 : 0) + (x.stops.front().parkingArea >= 0 ? 128 : 0) : 0);
+            break;
+        case tc::VAR_ROUTE_ID:
+            w.typedString(size_t(x.route) >= routeNames.size() || routeNames[x.route].empty() ? "!" + x.id : routeNames[x.route]);
+            break;
+        case tc::VAR_ROUTING_MODE: w.typedInt(x.routingMode); break;
+        case tc::VAR_EDGES: w.strings(edgeNames(s, s.routes[x.route])); break;
+        case tc::VAR_ROUTE_INDEX: w.typedInt(x.departTime < 0 ? tc::INVALID_INT_VALUE : x.routeIdx); break;
+        case tc::VAR_DISTANCE: w.typedDouble(x.departTime < 0 ? tc::INVALID_DOUBLE_VALUE : x.routeLength + k.pos); break;
+        case tc::DISTANCE_REQUEST: w.typedDouble(drivingDistance(s, v, input())); break;
+        case tc::VAR_NEXT_TLS: nextSignals(w, s, v); break;
+        case tc::VAR_LEADER: {
+            double dist = input().typedDouble();
+            if (dist < 0) throw Error("Negative leader search distance");
+            if (dist == 0 && on) dist = s.cfBrakeGap(v, k.speed) + s.vt(v).minGap;
+            auto leader = on ? clientLeader(s, v, dist) : std::make_pair(-1, -1.);
+            w.compound(2);
+            w.typedString(leader.first < 0 ? "" : s.veh[leader.first].id);
+            w.typedDouble(leader.second);
+            break;
+        }
+        case tc::VAR_COLOR:
+            w.byte(tc::TYPE_COLOR);
+            for (int channel : c ? c->color : VehicleControl{}.color) w.byte(channel);
+            break;
+        case tc::VAR_PARAMETER:
+        case tc::VAR_PARAMETER_WITH_KEY: {
+            const std::string key = input().typedString();
+            checkParameter(key);
+            if (var == tc::VAR_PARAMETER_WITH_KEY) { w.compound(2); w.typedString(key); }
+            w.typedString(c && c->parameters.count(key) ? c->parameters.at(key) : "");
+            break;
+        }
+        default: throw Error("Vehicle variable " + std::to_string(var) + " is not implemented by psim2");
+    }
+    return w;
+}
+
+namespace {
+int edge(const Sim& s, const std::string& id) {
+    const auto it = s.net.edgeIdx.find(id);
+    if (it == s.net.edgeIdx.end() || s.net.edges[it->second].internal)
+        throw Error("Expected a normal edge, got '" + id + "'");
+    return it->second;
+}
+
+std::vector<int> readEdges(const Sim& s, Reader& in) {
+    in.type(tc::TYPE_STRINGLIST);
+    const int n = in.count();
+    if (!n) throw Error("An empty route is not supported");
+    std::vector<int> edges;
+    for (int i = 0; i < n; ++i) edges.push_back(edge(s, in.string()));
+    in.end();
+    return edges;
+}
+
+void checkRoute(const Sim& s, const std::vector<int>& route, SVCPermissions vc) {
+    if (route.empty()) throw Error("Expected a nonempty route");
+    for (size_t i = 0; i < route.size(); ++i) {
+        const auto& lanes = s.net.edges[route[i]].lanes;
+        if (std::none_of(lanes.begin(), lanes.end(), [&](int l) { return s.net.lanes[l].allows(vc); }))
+            throw Error("Vehicle class prohibited on route");
+        if (i && routeLink(s, route[i-1], route[i], vc) < 0) throw Error("Disconnected route");
+    }
+}
+
+int named(const std::unordered_map<std::string,int>& ids, const std::string& id) {
+    const auto it = ids.find(id);
+    if (it == ids.end()) throw Error("Unknown route or type '" + id + "'");
+    return it->second;
+}
+
+void checkId(const std::string& id) {
+    if (id.empty() || id.find_first_of(" \r\n\t|\\\"'<> &") != std::string::npos)
+        throw Error("Expected a nonempty identifier without whitespace or reserved characters");
+}
+
+void enableRouting(Sim& s) {
+    if (s.rtViaSucc.empty()) s.buildRoutingGraph();
+    if (!s.rtAdapt) {
+        s.rtAdapt = true;
+        s.rtEdgeUpdates = s.opt.adaptWeight < 1 && s.opt.adaptInterval > 0;
+        s.rtNextAdaptation = s.rtEdgeUpdates ? s.now : TIME_MAX;
+    }
+    s.rtEngineFrom = std::min(s.now, s.rtEngineFrom);
+}
+
+void removeVehicle(Sim& s, int v) {
+    Veh& x = s.veh[v];
+    if (x.departTriggered || s.isStopped(v) || s.sublane || s.railActive || !s.persons.empty() ||
+        (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING))
+        throw Error("Can only remove active or pending ordinary road vehicles");
+    auto erase = [v](std::vector<int>& ids) { ids.erase(std::remove(ids.begin(), ids.end(), v), ids.end()); };
+    if (x.status == VehStatus::RUNNING) {
+        s.removeFromNet(v, DWR_TELEPORT);
+        auto& lane = s.lanes[s.kin[v].lane];
+        erase(lane.vehs);
+        lane.brutto -= s.vt(v).lengthWithGap();
+        lane.netto -= s.vt(v).length;
+        erase(s.running);
+        s.rebuildPartials();
+        x.arrivalTime = STEPS2TIME(s.now);
+        x.arrivalPos = s.kin[v].pos;
+        x.routeLength += x.arrivalPos;
+        x.status = VehStatus::REMOVED;
+        s.writeTripinfo(v);
+    } else {
+        erase(s.clientDepartures);
+        erase(s.pending);
+    }
+    x.status = VehStatus::REMOVED;
+    s.releaseVehicle(v);
+}
+
+}  // namespace
+
+// @traci route add
+void TraciSession::addRoute(const std::string& id, Reader& in) {
+    checkId(id);
+    if (s.routeIdx.count(id)) throw Error("Route already exists");
+    auto edges = readEdges(s, in);
+    if (edges.size() != 2) checkRoute(s, edges, 0);
+    s.routeIdx[id] = static_cast<int>(s.routes.size());
+    s.routes.push_back(std::move(edges));
+    routeNames.resize(s.routes.size());
+    routeNames.back() = id;
+}
+
+// @traci vehicle add addFull addLegacy
+void TraciSession::addVehicle(const std::string& id, Reader& in) {
+    in.compound(14);
+    Veh x;
+    x.id = id;
+    checkId(id);
+    x.route = named(s.routeIdx, in.typedString());
+    const int type = named(s.typeIdx, in.typedString());
+    const std::string when = in.typedString();
+    const auto dl = in.typedString(), dp = in.typedString(), ds = in.typedString();
+    const auto al = in.typedString(), ap = in.typedString(), as = in.typedString();
+    const auto from = in.typedString(), to = in.typedString(), line = in.typedString();
+    const int capacity = in.typedInt(), persons = in.typedInt();
+    in.end();
+    const auto& t = s.types[type];
+    if (!from.empty() || !to.empty() || !line.empty() || capacity || persons || !s.persons.empty() ||
+        s.sublane || s.railActive || isRailway(t.vclass) || t.actionStepLength > DELTA_T)
+        throw Error("Only ordinary road vehicles with explicit routes are supported");
+    if (s.loadedVehicles.count(id) || std::any_of(s.veh.begin() + s.buildCursor, s.veh.begin() + s.fileVehicles,
+            [&](const Veh& other) { return other.id == id; }))
+        throw Error("Vehicle already exists");
+    const auto& route = s.routes[x.route];
+    // SUMO treats two disconnected endpoints as a trip. Keep the requested
+    // definition visible until the normal pre-insertion routing event.
+    const bool trip = route.size() == 2 && routeLink(s, route.front(), route.back(), t.vclass) < 0;
+    if (!trip) checkRoute(s, route, t.vclass);
+    else {
+        checkRoute(s, {route.front()}, t.vclass);
+        checkRoute(s, {route.back()}, t.vclass);
+    }
+    try {
+        x.depart = when == "now" ? s.now : std::max(s.now, endTime(0, sceneNumber(when)));
+        parseVehicleDefinitions(x, dl, ds, dp, ap, al, as);
+    } catch (const std::runtime_error& e) {
+        throw Error(e.what());
+    }
+    if (dl.empty() || al.empty() || x.departLane >= (int)s.net.edges[route.front()].lanes.size() ||
+        x.arrivalLane >= (int)s.net.edges[route.back()].lanes.size() || x.departSpeed < 0 ||
+        x.departSpeed > t.maxSpeed || dp == "stop" || dp == "splitFront" || dl.front() == '-' || al.front() == '-')
+        throw Error("Invalid lane, speed or position for vehicle insertion");
+    x.speedFactor = s.opt.deterministicSpeedFactor ? t.speedFactorMean :
+        sampleSpeedFactor(t, s.opt.seed, static_cast<int>(s.veh.size()), RP_SPEEDFACTOR);
+    if (trip || s.hasRerouters()) {
+        if (trip) {
+            enableRouting(s);
+            x.forceReroute = x.routingDevice = s.rtActive = true;
+        }
+        x.editControl().privateRoute = true;
+        routeNames.resize(s.routes.size() + 1);
+        routeNames.back() = routeNames[x.route];
+        x.route = static_cast<int>(s.routes.size());
+        s.routes.push_back(route);
+    }
+    const int v = s.addRuntimeVehicle(std::move(x), type);
+    s.vehicleBuilt(v);
+    if (!s.xmlLoads.empty()) ++s.xmlFlowLoaded;
+    auto& due = s.clientDepartures;
+    due.insert(std::upper_bound(due.begin(), due.end(), v, [&](int a, int b) {
+        return s.veh[a].depart < s.veh[b].depart;
+    }), v);
+}
+
+void TraciSession::makePrivateRoute(int v) {
+    Veh& x = s.veh[v];
+    if (x.control() && x.control()->privateRoute) return;
+    const int old = x.route;
+    x.route = static_cast<int>(s.routes.size());
+    s.routes.push_back(s.routes[old]);
+    routeNames.resize(s.routes.size());
+    routeNames.back() = routeNames[old];
+}
+
+// @traci vehicle setRoute setRouteID changeTarget rerouteTraveltime
+void TraciSession::changeRoute(int v, int var, Reader& in) {
+    Veh& x = s.veh[v];
+    const bool pending = x.status == VehStatus::PENDING;
+    const bool compute = var == tc::CMD_CHANGETARGET || var == tc::CMD_REROUTE_TRAVELTIME;
+    if ((!pending && x.status != VehStatus::RUNNING) || (!x.stops.empty() && (!compute || pending)) ||
+        x.departTriggered || x.departEdge || x.exr().fullRoute >= 0 || isRailway(x.vclass))
+        throw Error("Unsupported stops or partial route for this vehicle");
+    std::vector<int> edges;
+    std::string name;
+    int target = -1;
+    Sim::RouteWS query;
+    if (var == tc::VAR_ROUTE_ID) {
+        name = in.typedString();
+        in.end();
+        edges = s.routes[named(s.routeIdx, name)];
+    } else if (var == tc::VAR_ROUTE) {
+        edges = readEdges(s, in);
+    } else {
+        target = s.routes[x.route].back();
+        if (var == tc::CMD_CHANGETARGET) target = edge(s, in.typedString());
+        else in.compound(0);
+        in.end();
+        if (s.rtViaSucc.empty()) s.buildRoutingGraph();
+        query.queryTime = STEPS2TIME(s.now);
+        query.staticEffort = x.routingMode == 0;
+        if (!query.staticEffort) s.routingInitWeights();
+        if (pending && !s.routeCompute(s.curEdge(v), target, v, edges, query)) throw Error("No route to target");
+    }
+    if (!compute || pending) {
+        checkRoute(s, edges, x.vclass);
+        if (!pending && edges.front() != s.curEdge(v)) throw Error("The route must start on the current edge");
+        if (pending && (x.departLane >= (int)s.net.edges[edges.front()].lanes.size() ||
+                        x.arrivalLane >= (int)s.net.edges[edges.back()].lanes.size()))
+            throw Error("Invalid departure or arrival lane on replacement route");
+    }
+    // Never replace a shared route or mutate the route domain's definitions.
+    const int old = x.route;
+    makePrivateRoute(v);
+    const size_t records = x.exr().replacedRoutes.size();
+    const int previous = x.nReroutes;
+    const bool success = compute && !pending ? s.reroute(v, false, query, false, target, true)
+                                            : s.replaceRouteEdges(v, edges, pending, x.routeIdx);
+    if (!success) {
+        if (x.route != old) { s.routes.pop_back(); routeNames.pop_back(); x.route = old; }
+        throw Error("Route conflicts with the current junction");
+    }
+    x.editControl().privateRoute = true;
+    if (x.exr().replacedRoutes.size() > records) {
+        x.ex().replacedRoutes.back().reason =
+            var == tc::CMD_CHANGETARGET ? "traci:changeTarget" :
+            var == tc::CMD_REROUTE_TRAVELTIME ? "traci:rerouteTraveltime" :
+            var == tc::VAR_ROUTE_ID ? "traci:setRouteID" : "traci:setRoute";
+    }
+    if (pending) s.resolveArrival(v);
+    if (!name.empty()) routeNames[x.route] = name;
+    else if (x.nReroutes != previous) routeNames[x.route] = "!" + x.id + "!var#" + std::to_string(x.nReroutes);
+}
+
+// @traci vehicle setSpeed slowDown setAcceleration setSpeedMode setLaneChangeMode changeLane changeLaneRelative
+// @traci vehicle moveTo setAccel setDecel setTau setEmergencyDecel
+// @traci vehicle setType setMaxSpeed setSpeedFactor setColor setParameter remove setRoutingMode setStop resume
+void TraciSession::setVehicle(int v, int var, Reader& in) {
+    Veh& x = s.veh[v];
+    const auto& k = s.kin[v];
+    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING)
+        throw Error("Vehicle is neither running nor awaiting departure");
+    switch (var) {
+        case tc::VAR_SPEED:
+        case tc::CMD_SLOWDOWN:
+        case tc::VAR_ACCELERATION: {
+            const bool constant = var == tc::VAR_SPEED;
+            if (!constant) in.compound(2);
+            const double value = in.typedDouble();
+            const double duration = constant ? 0 : in.typedDouble();
+            in.end();
+            const Time end = constant ? TIME_MAX : endTime(s.now, duration);
+            const double target = var == tc::VAR_ACCELERATION ? std::max(0., k.speed + duration * value) : value;
+            if (!std::isfinite(target) || (target < 0 && !(constant && target == -1)))
+                throw Error("Invalid speed target");
+            auto& c = x.editControl();
+            c.speedBegin = s.now;
+            c.speedEnd = target < 0 ? -1 : end;
+            c.speedFrom = constant ? target : k.speed;
+            c.speedTo = target;
+            break;
+        }
+        case tc::VAR_SPEEDSETMODE: {
+            const int mode = in.typedInt();
+            in.end();
+            if (mode < 0 || mode > 127) throw Error("Unsupported speed mode bits");
+            x.editControl().speedMode = mode;
+            break;
+        }
+        case tc::VAR_LANECHANGE_MODE: {
+            const int mode = in.typedInt();
+            in.end();
+            if (s.sublane || mode < 0 || mode > 4095) throw Error("Unsupported lane change mode or model");
+            x.editControl().laneMode = mode;
+            break;
+        }
+        case tc::CMD_CHANGELANE: {
+            const int n = in.compound();
+            if ((n != 2 && n != 3) || s.sublane || k.lane < 0 || s.isInternal(k.lane))
+                throw Error("Expected an active vehicle on a normal lane with instantaneous changes");
+            int target = signedByte(in);
+            const Time end = endTime(s.now, in.typedDouble());
+            if (n == 3) {
+                if (signedByte(in) != 1) throw Error("Expected a relative lane request");
+                target += s.net.lanes[k.lane].index;
+            }
+            in.end();
+            const auto& lanes = s.net.edges[s.curEdge(v)].lanes;
+            if (target < 0 || target >= (int)lanes.size() || !s.net.lanes[lanes[target]].allows(x.vclass))
+                throw Error("Target lane unavailable");
+            auto& c = x.editControl();
+            c.targetLane = target;
+            c.laneEnd = end;
+            break;
+        }
+        case tc::VAR_TYPE: {
+            const int type = named(s.typeIdx, in.typedString());
+            in.end();
+            changeType(s, v, type);
+            break;
+        }
+        case tc::VAR_MOVE_TO: {
+            in.compound(3);
+            const std::string lane = in.typedString();
+            const double pos = in.typedDouble();
+            const int reason = in.typedInt();
+            in.end();
+            // The same-lane path of Vehicle::moveTo changes position in place.
+            // Preserve the ordering and footprint invariants of the lane lists.
+            if (x.status != VehStatus::RUNNING || s.sublane || s.isInternal(k.lane) ||
+                s.net.lanes[k.lane].id != lane || reason != tc::MOVE_AUTOMATIC ||
+                k.nFurther() || pos < s.vt(v).length || pos > s.net.lanes[k.lane].length ||
+                !x.stops.empty() || !s.lanes[k.lane].partials.empty() || !s.loopsOf(v, k.lane).empty())
+                throw Error("moveTo requires a same-lane move on an ordinary lane without stops or loops");
+            const auto& list = s.lanes[k.lane].vehs;
+            const auto it = std::find(list.begin(), list.end(), v);
+            if (it == list.end() ||
+                (it != list.begin() && s.kin[*(it - 1)].pos + s.vt(*(it - 1)).minGap > pos - s.vt(v).length) ||
+                (it + 1 != list.end() && pos + s.vt(v).minGap > s.backPositionOnLane(*(it + 1), k.lane)))
+                throw Error("moveTo would change vehicle order or violate clearance");
+            s.kin[v].pos = pos;
+            s.kin[v].backPos = pos - s.vt(v).length;
+            break;
+        }
+        case tc::VAR_ACCEL:
+        case tc::VAR_DECEL:
+        case tc::VAR_TAU:
+        case tc::VAR_EMERGENCY_DECEL:
+        case tc::VAR_MAXSPEED: {
+            const double value = in.typedDouble();
+            in.end();
+            if (value < 0 || (value == 0 && var != tc::VAR_ACCEL) || !s.rtPref.empty() || isRailway(x.vclass) ||
+                (var == tc::VAR_EMERGENCY_DECEL && value < s.vt(v).decel) ||
+                (var == tc::VAR_DECEL && value > s.vt(v).emergencyDecel) ||
+                (var != tc::VAR_MAXSPEED && s.cfNeedsVars(s.vt(v))))
+                throw Error("Incompatible value or vehicle model for a private type override");
+            auto& c = x.editControl();
+            if (c.privateType != k.type) {
+                VType t = s.vt(v);
+                t.id += "@" + x.id;
+                if (c.privateType < 0) {
+                    c.privateType = static_cast<int>(s.types.size());
+                    s.types.push_back(std::move(t));
+                } else s.types[c.privateType] = std::move(t);
+                s.kin[v].type = c.privateType;
+            }
+            VType& type = s.types[c.privateType];
+            if (var == tc::VAR_ACCEL) type.accel = value;
+            else if (var == tc::VAR_DECEL) type.decel = value;
+            else if (var == tc::VAR_EMERGENCY_DECEL) type.emergencyDecel = value;
+            else if (var == tc::VAR_TAU) type.tau = value;
+            else type.maxSpeed = value;
+            // Krauss and other models cache values derived from tau and decel.
+            s.initCarFollowModel(type);
+            if (x.status == VehStatus::RUNNING) s.vehicleDeparted(v);
+            break;
+        }
+        case tc::VAR_SPEED_FACTOR: {
+            const double value = in.typedDouble();
+            in.end();
+            if (value <= 0) throw Error("Expected a positive speed factor");
+            x.speedFactor = value;
+            x.speedFactorGiven = true;
+            if (x.status == VehStatus::RUNNING) s.vehicleDeparted(v);
+            break;
+        }
+        case tc::VAR_COLOR: {
+            in.type(tc::TYPE_COLOR);
+            std::array<int,4> color;
+            for (int& channel : color) channel = in.byte();
+            in.end();
+            x.editControl().color = color;
+            break;
+        }
+        case tc::VAR_PARAMETER: {
+            in.compound(2);
+            const auto key = in.typedString(), value = in.typedString();
+            in.end();
+            checkParameter(key);
+            x.editControl().parameters[key] = value;
+            break;
+        }
+        case tc::VAR_ROUTING_MODE: {
+            const int mode = in.typedInt();
+            in.end();
+            if (mode != 0 && mode != 1 && mode != 4) throw Error("Unsupported routing mode");
+            if (mode) enableRouting(s);
+            x.routingMode = static_cast<int8_t>(mode);
+            break;
+        }
+        case tc::VAR_ROUTE_ID:
+        case tc::VAR_ROUTE:
+        case tc::CMD_CHANGETARGET:
+        case tc::CMD_REROUTE_TRAVELTIME: changeRoute(v, var, in); break;
+        case tc::REMOVE:
+            if (signedByte(in) != tc::REMOVE_VAPORIZED) throw Error("Only removal by vaporization is supported");
+            in.end();
+            removeVehicle(s, v);
+            break;
+        case tc::CMD_STOP:
+        case tc::CMD_INSERT_STOP:
+        case tc::CMD_REPLACE_STOP: setStop(v, var, in); break;
+        case tc::VAR_STOP_PARAMETER: setStopParameter(v, in); break;
+        case tc::CMD_RESUME: {
+            in.compound(0);
+            in.end();
+            if (!s.isStopped(v) || x.stops.front().busStop >= 0 || x.stops.front().parking ||
+                x.stops.front().triggered || x.stops.front().containerTriggered || x.stops.front().jump >= 0)
+                throw Error("Expected a vehicle at an ordinary timed stop");
+            std::vector<StopEvent> events;
+            s.resumeFromStopping(v, events);
+            break;
+        }
+        default: throw Error("Vehicle command " + std::to_string(var) + " is not implemented by psim2");
+    }
+}
+}  // namespace ps

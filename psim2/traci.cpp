@@ -67,13 +67,15 @@ void status(Writer& out, int cmd, int code = tc::RTYPE_OK, const std::string& ms
 }
 
 bool getDomain(int cmd) {
-    return cmd == tc::CMD_GET_INDUCTIONLOOP_VARIABLE ||
+    return cmd == tc::CMD_GET_ROUTE_VARIABLE || cmd == tc::CMD_GET_INDUCTIONLOOP_VARIABLE ||
            cmd == tc::CMD_GET_VEHICLE_VARIABLE || cmd == tc::CMD_GET_SIM_VARIABLE ||
            cmd == tc::CMD_GET_TL_VARIABLE || cmd == tc::CMD_GET_LANE_VARIABLE || cmd == tc::CMD_GET_EDGE_VARIABLE;
 }
 }  // namespace
 
 TraciSession::TraciSession(Sim& sim) : s(sim) {
+    routeNames.resize(s.routes.size());
+    for (const auto& p : s.routeIdx) routeNames[p.second] = p.first;
     for (int i = 0; i < (int)s.net.tls.size(); ++i) {
         for (const SignalProgram& def : s.net.tls[i].alternatives) {
             if (def.phases.empty()) continue;
@@ -156,13 +158,20 @@ void TraciSession::command(int cmd, Reader& in, Writer& out) {
     } else if (getDomain(cmd)) {
         int var = in.byte();
         const std::string id = in.string();
-        in.end();
         w.byte(var);
         w.string(id);
-        w.append(get(cmd, var, id));
+        if (cmd == tc::CMD_GET_VEHICLE_VARIABLE && in.left()) {
+            const auto it = s.loadedVehicles.find(id);
+            if (it == s.loadedVehicles.end()) throw Error("Vehicle '" + id + "' is not known.");
+            w.append(getVehicle(it->second, var, &in));
+        } else {
+            w.append(get(cmd, var, id));
+        }
+        in.end();
         status(out, cmd);
         out.command(cmd + 0x10, w);
-    } else if (cmd == tc::CMD_SET_TL_VARIABLE || cmd == tc::CMD_SET_LANE_VARIABLE) {
+    } else if (cmd == tc::CMD_SET_TL_VARIABLE || cmd == tc::CMD_SET_LANE_VARIABLE ||
+               cmd == tc::CMD_SET_ROUTE_VARIABLE || cmd == tc::CMD_SET_VEHICLE_VARIABLE) {
         int var = in.byte();
         auto id = in.string();
         set(cmd, var, id, in);

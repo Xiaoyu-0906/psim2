@@ -504,6 +504,8 @@ def prepare(argv, resources=None, *, embedded=False):
                 engine.extend(args)
     if v.get("statistic-output") and v.get("duration-log.statistics") == "true":
         engine.append("--trip-statistics")
+    if embedded or int(v.get("remote-port", 0)):
+        flags.append("--interactive-demand")
     if v.get("vehroute-output"):
         flags.append("--record-routes")
     if any(v.get(k) for k in ("summary-output", "person-summary-output", "statistic-output")):

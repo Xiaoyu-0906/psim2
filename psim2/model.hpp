@@ -23,6 +23,7 @@
 #include <unordered_map>
 
 #include "cf.hpp"
+#include "vehicle_control.hpp"
 #include "net.hpp"
 #include "xml_output.hpp"
 #include "measurements.hpp"
@@ -293,6 +294,7 @@ struct ReplacedRoute {
 };
 
 struct VehExtra {
+    std::shared_ptr<VehicleControl> control;
     std::vector<ReplacedRoute> replacedRoutes;
     int routeMetadata = -1;
     std::vector<Time> exitTimes;
@@ -466,6 +468,12 @@ struct Veh {
     int parkingReroutes = 0;     // MSBaseVehicle::myNumberParkingReroutes
     bool parkingSignal = false;  // a blinker is on while parking (MSVehicleTransfer: egress wish signalled)
     VehExtraPtr extra;
+    const VehicleControl* control() const { return extra.p ? extra.p->control.get() : nullptr; }
+    VehicleControl& editControl() {
+        auto& p = ex().control;
+        if (!p) p = std::make_shared<VehicleControl>();
+        return *p;
+    }
     VehExtra& ex() {  // created on first use
         if (!extra.p) {
             extra.p.reset(new VehExtra());
@@ -1029,6 +1037,10 @@ public:
     void updateMaxBrakeDist();
 
     std::vector<int> pending;   // vehicles waiting for insertion (depart order)
+    // Runtime vehicles live after the sorted file demand. Never advance a
+    // file cursor into them or load a client addition twice.
+    size_t fileVehicles = 0, scheduledVehicles = 0;
+    std::vector<int> clientDepartures;
     size_t nextToLoad = 0;
     // SUMORouteLoaderControl::loadNext: the next vehicle to build (route file order), when the next load happens
     size_t buildCursor = 0;

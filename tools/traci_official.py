@@ -53,7 +53,7 @@ def calls(script):
             if isinstance(n.value, ast.Call) and path_parts(n.value.func) in (["traci","getConnection"], ["traci","connect"]):
                 aliases[n.targets[0].id] = ["traci"]
     result = set()
-    wire = (ROOT / "psim2/traci_domains.cpp").read_text()
+    wire = "".join((ROOT / "psim2" / f).read_text() for f in ("traci_domains.cpp", "traci_vehicle.cpp", "traci_stops.cpp"))
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and path_parts(n) == ["traci", "DOMAINS"]:
             result.add(("dynamic", "all TraCI domains"))

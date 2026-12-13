@@ -71,7 +71,7 @@ SUMO's `duaIterate.py` runs the program named by `SUMO_BINARY` for each simulati
 
 ### Control the simulation from Python
 
-Because `SUMO_BINARY` points to the launcher, `sumolib.checkBinary("sumo")` starts psim2, so an unchanged TraCI script runs on it. Unset `SUMO_BINARY` to run the same script with SUMO. psim2 accepts one client over local TCP and supports the [calls listed here](docs/TRACI.md). This example runs until the last vehicle arrives.
+Because `SUMO_BINARY` points to the launcher, `sumolib.checkBinary("sumo")` starts psim2, so a client can use the same launch code for either engine. Unset `SUMO_BINARY` to run the same script with SUMO. psim2 accepts one client over local TCP and supports the [calls listed here](docs/TRACI.md). For ordinary road vehicles you can set and release speed, request lane changes, add and remove vehicles, change routes, manage timed stops, and inspect leaders and upcoming lights. The linked reference describes limits on parameters, vehicle types and relocation. This example runs until the last vehicle arrives.
 
 ```sh
 python - <<'PY'
@@ -112,7 +112,7 @@ PY
 | Roads | Internal junctions, priority and zipper merges, static and actuated signals, 17 car-following models including Krauss, IDM, EIDM and ACC, LC2013 and [partial SL2015](docs/SUBLANE.md) |
 | Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
 | Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
-| [TraCI API 22](docs/TRACI.md) | Selected calls and variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
+| [TraCI API 22](docs/TRACI.md) | Vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
 | Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
 **Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch, state save and restore, A* and CH routing, parking maneuvers, opposite-direction overtaking, two-way left-turn lanes, NEMA and delay-based signals, mesoscopic simulation, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options and additional-file elements instead of ignoring them.
@@ -170,6 +170,8 @@ for tool in sumo netconvert netgenerate; do
 done
 python tests/rail_regress.py psim2/psim2
 python -m unittest discover -s tests -p 'test_movement_events.py'
+make -C psim2 -j4 inprocess
+python -m unittest discover -s tests -p 'test_traci_vehicle.py'
 python -m unittest -v tools.statcheck.test_statcheck
 ```
 

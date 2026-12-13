@@ -482,8 +482,7 @@ void Sim::load(const std::string& file) {
             j = k;
         }
     }
-    // route ids are only needed while loading
-    std::unordered_map<std::string, int>().swap(routeIdx);
+    if (!opt.interactive()) std::unordered_map<std::string, int>().swap(routeIdx);
     // MSNet::addStoppingPlace: named stopping places (train stops count as bus stops)
     for (int b = 0; b < (int)busStops.size(); ++b) {
         if (!busStops[b].name.empty()) {
@@ -558,6 +557,8 @@ void Sim::load(const std::string& file) {
             traceVeh = (int)v;
         }
     }
+    fileVehicles = veh.size();
+    scheduledVehicles = fileVehicles - nTriggeredDepart;
     if (!opt.editsFile.empty()) {
         loadEdits(opt.editsFile);
     }
@@ -1808,7 +1809,7 @@ bool Sim::advance() {
     stepOnce();
     peakRunning = std::max(peakRunning, running.size());
     vehicleSteps += running.size();
-    const bool noVehicles = nextToLoad >= veh.size() - (size_t)nTriggeredDepart
+    const bool noVehicles = nextToLoad >= scheduledVehicles && clientDepartures.empty()
                             && pending.size() + running.size() + transfer.size() == (size_t)nVehWaiting.load();
     const bool noPersons = waiting4Departure.empty() && nWalking == 0 && waitingUntil.empty() && !haveNewWaiting
                            && accessEvents.empty();

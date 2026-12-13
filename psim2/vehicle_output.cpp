@@ -164,6 +164,7 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
         }
         out << "/>\n";
     }
+    if (!extra.replacedRoutes.empty()) out << "    ";
     out << "        <route edges=\"";
     for (size_t i = 0; i < edges.size(); ++i) {
         if (i) out << ' ';

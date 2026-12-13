@@ -53,6 +53,9 @@ class ControlTest(unittest.TestCase):
                 records.append([c.vehicle.getAccumulatedWaitingTime("east.0"), c.vehicle.getWaitingTime("east.0")])
             self.assertEqual(records[-1][0], 5)
             self.assertGreater(records[-1][1], 5)
+            if binary == LAUNCHER:
+                with self.assertRaisesRegex(traci.TraCIException, "not implemented"):
+                    c.vehicle.getCO2Emission("east.0")
             c.simulationStep(27)
             self.assertEqual(c.simulation.getTime(), 28)
             self.assertEqual(c.simulation.getDepartedNumber(), 0)
@@ -61,9 +64,11 @@ class ControlTest(unittest.TestCase):
             self.assertEqual(c.simulation.getMinExpectedNumber(), 0)
             c.simulationStep()
             self.assertEqual(c.simulation.getTime(), 131)
+            self.assertIn("east", c.route.getIDList())
+            self.assertEqual(c.route.getEdges("east"), ("A1B1", "B1C1"))
             if binary == LAUNCHER:
                 with self.assertRaisesRegex(traci.TraCIException, "not implemented"):
-                    c.vehicle.getCO2Emission("east.0") if c.vehicle.getIDCount() else c.route.getIDList()
+                    c.route.getParameter("east", "unsupported")
                 self.assertEqual(c.simulation.getTime(), 131)
         return records
 

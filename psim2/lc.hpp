@@ -1147,7 +1147,7 @@ struct LaneChanger {
                 }
             }
         }
-        return state;
+        return controlledDecision(vehicle, state);
     }
 
     // MSLaneChanger::checkChange: a continuous lane change must be completed before the next turn (and the target
@@ -1220,9 +1220,14 @@ struct LaneChanger {
     // ---- LC2013 -----------------------------------------------------------------
     int& canceled(int laneOffset) { return s.veh[veh(ch[candi])].lc.canceled[laneOffset + 1]; }
 
+    int controlledDecision(int v, int state) const {
+        const auto* c = s.veh[v].control();
+        return c ? c->laneDecision(s.now, candi, static_cast<int>(ch.size()), state) : state;
+    }
+
     bool cancelRequest(int state, int laneOffset) {
         canceled(laneOffset) |= state;
-        return false;
+        return controlledDecision(veh(ch[candi]), state) != state;
     }
 
     // MSAbstractLaneChangeModel::avoidOvertakeRight (no bus stop exceptions); allowProb: lcOvertakeRight permits
@@ -1854,6 +1859,7 @@ struct LaneChanger {
             }
         }
         canceled(laneOffset) |= ret | blocked;
+        ret = controlledDecision(v, ret);
         if ((ret & lcaCounter) != 0) {
             ret &= ~(LCA_TRACI | lcaCounter | LCA_URGENT);
         }
@@ -1875,7 +1881,8 @@ struct LaneChanger {
             }
             const int remainingLanes = std::max(1, std::abs(bestLaneOffset));
             // SUMO writes MAX2(STEPS2TIME(TS), ...): TS is already in seconds, so the lower bound is TS / 1000
-            const double remainingSeconds = std::max(TS / 1000., lc.leftSpace / std::max(lc.lookAheadSpeed, NUMERICAL_EPS) / remainingLanes / URGENCY);
+            const double remainingSeconds = (ret & LCA_TRACI) && x.control() ?
+                STEPS2TIME(x.control()->laneEnd - s.now) : std::max(TS / 1000., lc.leftSpace / std::max(lc.lookAheadSpeed, NUMERICAL_EPS) / remainingLanes / URGENCY);
             if (!hasJunctionLeader) {
                 const double plannedSpeed = informLeader(v, blocked, myLca, neighLead, remainingSeconds);
                 // (ballistic: negative speeds may indicate a stop request, -1 means overtaking)
