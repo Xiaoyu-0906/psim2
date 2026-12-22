@@ -21,14 +21,18 @@ ordering for different thread counts within one schedule.
 
 ## Comparison with SUMO
 
-SL2015 support is partial. Maneuver reservations, merges near a lane end
-and transitions between different lane widths can change both the timing
-of a lane change and the number of vehicles that finish. At a merge, a
-follower on the same edge sees the leader's updated junction registration.
-Other edges in the same stage see the previous registrations until the
-stage completes. Check local throughput and queues before
-using these modes for capacity estimates. Passing in an opposing lane and
-two-way left-turn lanes are unsupported.
+Both models were checked against SUMO's own test cases with the same random
+numbers and the same order of lane changes. Vehicle positions agreed, apart
+from cases that need an unsupported feature: passing in an opposing lane,
+road lanes that both directions share (such as two-way left-turn lanes) and
+`--collision.stoptime`. In one further case a rounding difference in the last
+digit decided a lane change.
+
+An ordinary run draws other random numbers and changes lanes on several edges
+at a time. At a merge, a follower on the same edge sees the leader's updated
+junction registration. Other edges in the same stage see the previous
+registrations until the stage completes. Check local throughput and queues
+before using these modes for capacity estimates.
 
 The main implementations are `psim2/lc.cpp` and `lc.hpp` for LC2013,
 `sublane.cpp` for SL2015, `lateral.cpp` for overlapping lanes and

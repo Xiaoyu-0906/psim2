@@ -113,13 +113,13 @@ PY
 | Area | Supported features |
 |---|---|
 | Inputs | Native `.psim2` scenes, `.sumocfg`, networks, routes, trips, flows, additional files and local additional-file includes |
-| Roads | Internal junctions, priority and zipper merges, static and actuated signals, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
+| Roads | Internal junctions, priority and zipper merges, static and actuated signals including phase conditions, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
 | Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
 | Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
 | [TraCI API 22](docs/TRACI.md) | Vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
 | Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
-**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch, A* and CH routing, parking maneuvers, opposite-direction overtaking, two-way left-turn lanes, NEMA, delay-based signals and custom phase conditions, mesoscopic simulation, emissions and noise output, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options and additional-file elements instead of ignoring them.
+**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA and delay-based signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
 
 ## Agreement with SUMO
 
@@ -129,27 +129,28 @@ The Bologna "joined" scenario from the [DLR sumo-scenarios repository](https://g
 
 | Bologna measure | SUMO | psim2 | Difference [95% interval] |
 |---|---:|---:|---:|
-| Mean trip duration (s) | 354.937 | 355.454 | +0.517 [−1.348, 2.382] |
-| Mean departure delay (s) | 5.739 | 5.595 | −0.144 [−0.913, 0.624] |
-| Completed trips | 10,757.33 | 10,755.93 | −1.40 [−14.18, 11.38] |
-| 95th percentile duration (s) | 826.3 | 836.8 | +10.5 [−1.36, 22.36] |
+| Mean trip duration (s) | 354.937 | 355.516 | +0.579 [−1.399, 2.557] |
+| Mean departure delay (s) | 5.739 | 5.457 | −0.282 [−1.036, 0.471] |
+| Completed trips | 10,757.33 | 10,756.67 | −0.67 [−14.63, 13.30] |
+| 95th percentile duration (s) | 826.3 | 837.6 | +11.3 [−1.10, 23.63] |
 
-The equivalence margin for the 95th percentile was 24.34 s. At finer resolution, 441 of 11,214 edge measures, 35 of 636 E1 loop measures and 1 of 56 time-series points were inconclusive, so check the locations and intervals that matter for your study.
+The equivalence margin for the 95th percentile was 24.34 s. In a time series with one point per minute, 9 of 280 points were inconclusive and the others equivalent. An earlier comparison on the same seeds at `eb9f650` also recorded every edge and detector: 441 of 11,214 edge measures and 35 of 636 E1 loop measures were inconclusive. Check the locations and intervals that matter for your study.
 
 On the RESCO grid4x4 network distributed with [sumo-rl](https://github.com/LucasAlegre/sumo-rl), with stochastic demand, each engine ran two batches of 30 seeds (701–730 and 901–930) for 3,600 s. All 16 network measures and 11 trip duration quantiles met the same criterion in both batches, with mean trip duration differences of −0.029 s and +0.120 s. In the first batch, after correction for multiple comparisons, speed at 1,800 s was 0.201 m/s lower and three more vehicles were halting. The second batch gave +0.009 m/s and −0.2 vehicles at the same time, and the overall time-series permutation test gave p = 0.0050 and p = 0.9882 for the two batches.
 
-SUMO ran on one thread and psim2 on four in both comparisons. On Bologna, psim2 made 22,990.57 lane changes per run and SUMO 23,076.30. The total, the left and right counts and the counts for five lane-change reasons were all identical or within their margins. Neither engine reported a collision on these seeds.
+The RESCO runs used `eb9f650`, as did a count of the lane changes on Bologna: psim2 made 22,990.57 lane changes per run and SUMO 23,076.30. The total, the left and right counts and the counts for five lane-change reasons were all identical or within their margins. Neither engine reported a collision on these seeds.
 
-Lane changes on different edges run in parallel stages. By default the launcher orders the stages by active lanes, following SUMO's sequential sweep. `--psim2.lc-color` uses the static edge coloring of the native engine instead. It also met the network-level criterion on Bologna but gave no consistent speed advantage. `--psim2.sumo-order` runs the sequential sweep on one thread for reference comparisons. A different schedule can change individual trajectories.
+Lane changes on different edges run in parallel stages. By default the launcher orders the stages by active lanes, following SUMO's sequential sweep. `--psim2.lc-color` uses the static edge coloring of the native engine instead. It also met the network-level criterion on Bologna but gave no consistent speed advantage. `--psim2.sumo-order` runs the sequential sweep on one thread for reference comparisons. A different schedule can change individual trajectories: on Bologna (seeds 1201–1230, the same random numbers in each pair of runs), the launcher's stages gave 65% of the vehicles another trip duration than the sequential sweep, while the mean changed by −0.18 s [−1.96, 1.60] of 355.7 s. With the static coloring it changed by +0.32 s [−1.14, 1.77].
 
 An older [full-day Berlin comparison](docs/HISTORICAL_BERLIN.md) with three seeds is kept for reference.
 
-Two deterministic checks isolate differences under fixed demand:
+Three checks look at individual vehicles:
 
 - 200 generated grids (7,817 trips) matched SUMO on every trip attribute by vehicle ID, in SUMO-ordered, one-thread and four-thread runs. The one-thread and four-thread files were byte-identical.
-- In a baseline run of 12 SUMO 1.28.0 test suites at `eb9f650`, 2,050 of 2,507 cases matched by normalized trajectory or expected error. The matches include 52 cases that both simulators reject as expected and 256 cases without vehicle states. Two skipped cases count as mismatches. Results range from 321/323 rail cases to 160/315 traffic light cases and 14/79 opposite-direction cases.
+- In 12 SUMO 1.28.0 test suites, 2,200 of 2,507 cases matched by normalized trajectory or expected error (2,050 at `eb9f650`). The matches include 57 cases that both simulators reject as expected and 262 cases without vehicle states. Two skipped cases count as mismatches. Results range from 323/323 rail cases to 232/315 traffic light cases and 14/79 opposite-direction cases.
+- A test build replaces the random numbers of psim2 by those of SUMO, in SUMO's order, and leaves everything else unchanged. In 198 runs with random drivers, 37,863,365 vehicle positions were compared second by second and 137 differed, all in two runs of the SmartSK model. The runs cover Bologna, a motorway near Berlin, parts of Berlin, small networks and 15 car-following models. Ten minutes of the whole of Berlin with 27,275 vehicles, compared every ten seconds, also agreed. So the different trajectories of an ordinary run come from the random numbers and, with parallel lane changes, from the order of the lane changes. This build is a development tool and not part of the repository.
 
-**Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
+**Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. Where SUMO overtakes on the opposite side of the road, psim2 stays behind the slower vehicle. Speeds on road lanes that both directions share can differ. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
 
 ## Performance
 
@@ -162,7 +163,7 @@ All timings come from one shared Apple M4 Mac with 4 performance and 6 efficienc
 | RESCO Ingolstadt21 (57,600–58,800) | 1.164 s | 0.574 s | 0.500 s | 0.481 s |
 | Bologna joined (0–4,200) | 8.866 s | 3.650 s | 2.499 s | 2.255 s |
 
-On one thread psim2 retired about half as many instructions as SUMO (7.42 versus 15.42 billion on Ingolstadt21, 50.06 versus 107.78 billion on Bologna) and needed less memory (peak resident size 22.2 versus 82.2 MiB, and 29.0 versus 78.2 MiB). These runs used `eb9f650`. On fixed inputs the current version retires the same number of instructions to within 1%.
+On one thread psim2 retired about half as many instructions as SUMO (7.42 versus 15.42 billion on Ingolstadt21, 50.06 versus 107.78 billion on Bologna) and needed less memory (peak resident size 22.2 versus 82.2 MiB, and 29.0 versus 78.2 MiB). These runs used `eb9f650`. The current version retires about 1.5% more instructions than `eb9f650` on Bologna.
 
 **Busy machine.** SUMO wall time divided by psim2 wall time, as the median [minimum, maximum] of same-seed pairs run back to back in alternating order, while other work kept the one-minute load average between 4 and 11:
 

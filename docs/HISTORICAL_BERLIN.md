@@ -31,7 +31,11 @@ SUMO matches SUMO's own seed-to-seed RMS:
 For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
 SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
 
-These three runs describe an older build. For the larger seed samples see
+These three runs describe an older build. The current version was compared
+with the same SUMO runs on 2026-12-22 (seeds 1–3, 49,107 edge-hours): the RMS
+difference between psim2 and SUMO was 2.422 vehicles per hour in flow and
+0.365 m/s in mean speed, against 2.357 and 0.367 between two SUMO runs. For
+the larger seed samples see
 [the validation results](../README.md#agreement-with-sumo).
 
 ## Paired timings
@@ -58,4 +62,4 @@ for psim2 on one thread and 1,276–1,712 MiB on four threads. With
 `--psim2.lc-color`, four threads took 1.22–1.71 times the default's wall time
 in the morning window and 0.60–1.08 times over the full day.
 
-These runs used `eb9f650` with the traffic-light identifier fix. A repeat of the morning window with the current version retired the same number of instructions to within 1% and gave the ratios in the [README](../README.md#performance).
+These runs used `eb9f650` with the traffic-light identifier fix. A repeat of the morning window with `706b896` retired the same number of instructions to within 1% and gave the ratios in the [README](../README.md#performance).
