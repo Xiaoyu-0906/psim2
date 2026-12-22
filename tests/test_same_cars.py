@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from test_measurements import LAUNCHER, SUMO, rows
+from test_measurements import LAUNCHER, SUMO, rows, same_state
 
 NETS = {
     "blocks": ["--grid", "--grid.number", "5", "--grid.length", "45", "--grid.attach-length", "100"],
@@ -99,7 +99,7 @@ class TestSameCars(unittest.TestCase):
             data = rows(positions(folder, "order", LAUNCHER, "--psim2.sumo-order"))
             self.assertGreater(len(expected), 10000)
             for a, b in zip(expected, data):
-                if a != b:
+                if not same_state(a, b):
                     self.fail(f"{kind} {seed}: {a} != {b}")
             self.assertEqual(len(expected), len(data))
             # psim2's own order: one and four threads

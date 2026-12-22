@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_measurements import LAUNCHER, SUMO, rows
+from test_measurements import LAUNCHER, SUMO, rows, same_state
 
 STILL = 'sigma="0" speedDev="0"'
 LOOPS = "".join(f'<inductionLoop id="{name}" lane="{lane}" pos="{pos}" freq="600" file="NUL"{extra}/>'
@@ -87,7 +87,8 @@ class TestSumoCases(unittest.TestCase):
             data = rows(self.positions(folder, "order", LAUNCHER, [*options, "--psim2.sumo-order"]))
             self.assertGreater(len(expected), at_least)
             for a, b in zip(expected, data):
-                self.assertEqual(a, b)
+                if not same_state(a, b):
+                    self.assertEqual(a, b)
             self.assertEqual(len(expected), len(data))
             one = self.positions(folder, "one", LAUNCHER, [*options, "--threads", "1"]).read_bytes()
             four = self.positions(folder, "four", LAUNCHER, [*options, "--threads", "4"]).read_bytes()
@@ -241,8 +242,10 @@ class TestSumoCases(unittest.TestCase):
             (folder / "a.edg.xml").write_text("<edges>" + "".join(
                 f'<edge id="{e}" from="{f}" to="{t}" numLanes="2" speed="30"/>' for e, f, t in (("beg", "a", "b"), ("up", "b", "c"), ("down", "c", "d"))) + "</edges>")
             convert(folder, "-n", "a.nod.xml", "-e", "a.edg.xml")
-        cars = flows(("a", "beg up down", 900, {"type": "ps"}), ("b", "beg up down", 300, {"type": "heavy"}),
-                     types=f'<vType id="ps" {STILL} carFollowModel="KraussPS"/><vType id="heavy" {STILL} carFollowModel="KraussPS" maxSpeed="14" accel="1"/>')
+        # (the slow vehicles stay in one lane: behind two equally slow vehicles, rounding would decide about a lane change)
+        cars = flows(("a", "beg up down", 900, {"type": "ps"}), ("b", "beg up down", 300, {"type": "heavy", "departLane": 0}),
+                     types=f'<vType id="ps" {STILL} carFollowModel="KraussPS"/>'
+                           f'<vType id="heavy" {STILL} carFollowModel="KraussPS" maxSpeed="14" accel="1" lcSpeedGain="0"/>')
         self.compare(hill, cars)
 
     def test_rerouters(self):

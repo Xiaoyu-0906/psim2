@@ -33,6 +33,21 @@ def rows(path):
     return [(item.tag, item.attrib) for item in root.iter() if item is not root]
 
 
+def same_state(a, b):
+    """Two rows of a trajectory. Names, times and lanes are equal. Positions, speeds and angles may differ by one in the
+    last printed digit: compilers and processors round differently, so one program can print 1.00 and the other 1.01."""
+    if a[0] != b[0] or a[1].keys() != b[1].keys():
+        return False
+    for key, value in a[1].items():
+        if value != b[1][key]:
+            if key not in ("x", "y", "z", "pos", "speed", "angle", "slope"):
+                return False
+            difference = abs(float(value) - float(b[1][key]))
+            if min(difference, abs(360 - difference) if key == "angle" else difference) > .0101:
+                return False
+    return True
+
+
 def compare(folder, args, content, cli=()):
     snapshots = {}
     reference = {}
