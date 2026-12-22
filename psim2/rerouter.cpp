@@ -167,6 +167,7 @@ void Sim::initRerouters() {
         return;
     }
     laneRerouters.assign(net.lanes.size(), {});
+    int nClosings = 0;
     for (int ri = 0; ri < (int)rerouters.size(); ++ri) {
         Rerouter& r = rerouters[ri];
         for (int e : r.edges) {
@@ -199,16 +200,17 @@ void Sim::initRerouters() {
                 }
             }
             lanePerms.insert(lanePerms.end(), iv.closedLanes.begin(), iv.closedLanes.end());
+            const int closing = nClosings++;
             for (const std::pair<int, SVCPermissions>& lp : lanePerms) {
                 EditRequest close;
                 close.kind = EditRequest::LANE_PERMISSIONS;
-                close.transient = true;
+                close.closing = closing;
                 close.target = lp.first;
                 close.value = (double)lp.second;
                 scheduledEdits.push_back({eventStep(iv.begin), close});
                 if (iv.end < TIME_MAX) {
                     EditRequest reopen = close;
-                    reopen.value = (double)net.lanes[lp.first].permissions;
+                    reopen.reopen = true;
                     scheduledEdits.push_back({eventStep(iv.end), reopen});
                 }
             }
@@ -228,6 +230,25 @@ void Sim::initRerouters() {
     }
     std::stable_sort(scheduledEdits.begin(), scheduledEdits.end(),
                      [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
+// The last part of MSVehicle::processLinkApproaches: a temporary lane closing without notification is seen by the first
+// vehicle on a lane in front of it. SUMO looks while the vehicle moves, here all vehicles have moved.
+void Sim::noticeClosings() {
+    for (const auto& closed : net.permissionChanges) {
+        for (int e : net.edges[net.lanes[closed.first].edge].predecessors) {
+            for (int l : net.edges[e].lanes) {
+                const int v = firstAnyVehicle(l);
+                if (v < 0 || kin[v].lane != l || veh[v].lf.size() != 1 || veh[v].lf.front().link >= 0) {
+                    continue;
+                }
+                const std::vector<int>& conts = bestContinuation(v);
+                if (conts.size() > 1 && conts[1] == closed.first) {
+                    updateBestLanes(v, true);
+                }
+            }
+        }
+    }
 }
 
 // MSTriggeredRerouter::getCurrentReroute(time, vehicle)
@@ -299,8 +320,9 @@ bool Sim::rerouterTrigger(int v, int ri, bool laneChange, bool parkingReroute) {
         return false;
     }
     const int interval = (int)(def - r.intervals.data());
-    // (overtaking and station reroutes read the other trains: after the move phase)
-    if (deferReroutes && (def->parkProbSum > 0 || parkingStops(v) || !def->overtakeLocations.empty() || !def->stopAlternatives.empty())) {
+    // (overtaking and station reroutes read the other trains, the first edge speeds all vehicles: after the move phase)
+    if (deferReroutes && (def->parkProbSum > 0 || parkingStops(v) || !def->overtakeLocations.empty() || !def->stopAlternatives.empty()
+                          || (x.routingDevice && rtSpeed.empty()))) {
         DeferredReroute d{v, ri, interval, parkingReroute, kin[v], x.routeIdx, execTaskOrder, execTaskSeq++, {}};
         if (hasParkingAreas() && execTaskLane >= 0 && execTaskLane < (int)laneParkingAreas.size()) {  // (lanes added by edits have none)
             for (int pa : laneParkingAreas[execTaskLane]) {
@@ -333,6 +355,9 @@ void Sim::rerouterApply(int v, int ri, int interval) {
     const uint64_t draw = (uint64_t)step * 4096 + (uint64_t)ri * 2;
     thread_local RouteWS ws;
     ws.staticEffort = !x.routingDevice;  // MSNet::getRouterTT for vehicles without a routing device
+    if (x.routingDevice) {
+        routingInitWeights();  // MSRoutingEngine::getRouterTT: the edge speeds of the first use
+    }
     const std::vector<int>& route = routes[x.route];
     const int lastEdge = route.back();
     if (def->routeProbSum > 0) {
@@ -342,7 +367,10 @@ void Sim::rerouterApply(int v, int ri, int interval) {
         auto it = std::find(edges.begin(), edges.end(), route[x.routeIdx]);
         if (it != edges.end()) {
             std::vector<int> rest(it, edges.end());
-            replaceRouteEdges(v, rest, false, x.routeIdx, false, ri);
+            // (MSBaseVehicle::replaceRoute: also counts when the edges stay the same)
+            if (replaceRouteEdges(v, rest, false, x.routeIdx, true, ri)) {
+                addRouteStops(v, rid);
+            }
         }
         return;
     }

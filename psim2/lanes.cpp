@@ -1,5 +1,6 @@
 // Lane queries (MSLane) and best lanes (MSVehicle::updateBestLanes).
 #include "model.hpp"
+#include "sublanequery.hpp"
 
 namespace ps {
 
@@ -209,10 +210,16 @@ void Sim::updateOccupancyAndCurrentBestLane(int v, int startLane, bool occupancy
     }
 }
 
-// MSVehicle::betterContinuation (no bidi lanes, lcContRight = 1)
-static bool betterContinuation(const LaneQ* bestConnectedNext, const LaneQ& m) {
+// MSVehicle::betterContinuation (random: a number in [0, 1), only drawn with lcContRight below 1)
+template <class Random>
+static bool betterContinuation(const Network& net, const LaneQ* bestConnectedNext, const LaneQ& m, double contRight, Random random) {
     if (bestConnectedNext == nullptr) {
         return true;
+    }
+    const Lane& best = net.lanes[bestConnectedNext->lane];
+    const Lane& other = net.lanes[m.lane];
+    if ((best.bidi >= 0) != (other.bidi >= 0)) {
+        return best.bidi >= 0;  // rather a track of one direction
     }
     if (bestConnectedNext->length < m.length) {
         return true;
@@ -221,12 +228,20 @@ static bool betterContinuation(const LaneQ* bestConnectedNext, const LaneQ& m) {
         if (std::abs(bestConnectedNext->bestLaneOffset) > std::abs(m.bestLaneOffset)) {
             return true;
         }
+        // only neighbors, or the rightmost lane gets several chances
+        if (contRight < 1 && other.index - best.index == 1 && random() > contRight) {
+            return true;
+        }
     }
     return false;
 }
 
 void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupancy) {
     Veh& x = veh[v];
+    int draws = 0;
+    auto continuationRandom = [&]() {
+        return rand01(opt.seed, (uint64_t)v, (uint64_t)step * 256 + draws++, RP_LC_CONTRIGHT);
+    };
     if (startLane < 0) {
         startLane = kin[v].lane;
     }
@@ -420,8 +435,9 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
                 const LaneQ* bestConnectedNext = nullptr;
                 if (j.allowsContinuation) {
                     for (const LaneQ& m : nextLanes) {
-                        if (net.lanes[m.lane].allows(vc) && net.approachedFromLane(m.lane, j.lane, vc)) {
-                            if (betterContinuation(bestConnectedNext, m)) {
+                        if ((net.lanes[m.lane].allows(vc) || net.hadPermissionChanges(m.lane))
+                                && net.approachedFromLane(m.lane, j.lane, vc)) {
+                            if (betterContinuation(net, bestConnectedNext, m, vt(v).lcContRight, continuationRandom)) {
                                 bestConnectedNext = &m;
                             }
                         }
@@ -633,10 +649,22 @@ Sim::CritFollower Sim::followersOnConsecutive(int lane, int ego, double backOffs
 }
 
 // MSLane::getMissingRearGap
-double Sim::missingRearGap(int lane, int leader, double backOffset, double leaderSpeed) const {
+double Sim::missingRearGap(int lane, int leader, double backOffset, double leaderSpeed) {
     // (the critical follower is selected with the leader's current speed: 0 before its departure)
     const double currentSpeed = veh[leader].status == VehStatus::PENDING ? 0.0 : kin[leader].speed;
-    const CritFollower f = followersOnConsecutive(lane, leader, backOffset, currentSpeed, vt(leader).decel);
+    CritFollower f;
+    if (latRes > 0) {
+        // (only the follower on the rightmost sublane counts)
+        const double keepSpeed = kin[leader].speed;
+        kin[leader].speed = currentSpeed;
+        const std::pair<int, double> first = followersOnConsecutiveT(lane, leader, backOffset, false, false,
+                [this](int l, auto g) { anyVehicles(l, g); }).at(0);
+        kin[leader].speed = keepSpeed;
+        f.veh = first.first;
+        f.dist = first.second;
+    } else {
+        f = followersOnConsecutive(lane, leader, backOffset, currentSpeed, vt(leader).decel);
+    }
     if (leader == traceVeh) {
         std::fprintf(stderr, "%.2f missingRearGap %s lane=%s follower=%s dist=%.2f\n", STEPS2TIME(now), veh[leader].id.c_str(),
                      net.lanes[lane].id.c_str(), f.veh >= 0 ? veh[f.veh].id.c_str() : "-", f.dist);

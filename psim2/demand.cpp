@@ -160,18 +160,13 @@ void Sim::addVehicle(Veh x, int type, const std::string& speedFactor) {
     kin.push_back(kk);
 }
 
-// a vehicle type, or one drawn from a vTypeDistribution (MSVehicleControl::getVType with RandomDistributor::get)
-int Sim::resolveType(const std::string& id, uint64_t a, uint64_t b) const {
-    auto it = typeIdx.find(id);
-    if (it != typeIdx.end()) {
-        return it->second;
-    }
-    const std::vector<std::pair<int, double>>& dist = sceneId(typeDists, id, "type or distribution");
+// RandomDistributor::get
+static int drawFrom(const std::vector<std::pair<int, double>>& dist, double random) {
     double sum = 0;
     for (const auto& d : dist) {
         sum += d.second;
     }
-    double prob = rand01(opt.seed, a, b, RP_TYPEDIST) * sum;
+    double prob = random * sum;
     for (const auto& d : dist) {
         if (prob < d.second) {
             return d.first;
@@ -181,11 +176,29 @@ int Sim::resolveType(const std::string& id, uint64_t a, uint64_t b) const {
     return dist.back().first;
 }
 
+// a vehicle type, or one drawn from a vTypeDistribution (MSVehicleControl::getVType)
+int Sim::resolveType(const std::string& id, uint64_t a, uint64_t b) const {
+    auto it = typeIdx.find(id);
+    if (it != typeIdx.end()) {
+        return it->second;
+    }
+    return drawFrom(sceneId(typeDists, id, "type or distribution"), rand01(opt.seed, a, b, RP_TYPEDIST));
+}
+
+// a route, or one drawn from a routeDistribution (MSRoute::dictionary)
+int Sim::resolveRoute(const std::string& id, uint64_t a, uint64_t b) const {
+    auto it = routeDists.find(id);
+    if (it == routeDists.end()) {
+        return sceneId(routeIdx, id, "route");
+    }
+    return drawFrom(it->second, rand01(opt.seed, a, b, RP_ROUTEDIST));
+}
+
 void Sim::parseVehicleLine(const std::vector<std::string>& tok) {
     Veh x;
     x.id = tok[1];
     const int type = resolveType(tok[2], veh.size(), 0);
-    x.route = sceneId(routeIdx, tok[3], "route");
+    x.route = resolveRoute(tok[3], veh.size(), 0);
     if (tok[4] == "triggered" || tok[4] == "split") {
         x.departSplit = tok[4] == "split";
         // waits on its first edge until a person boards (sorted behind all other vehicles)
@@ -206,7 +219,8 @@ void Sim::parseFlowLine(const std::vector<std::string>& tok) {
     f.id = tok[1];
     f.typeName = tok[2];
     f.type = resolveType(tok[2], flows.size() + (1ULL << 40), 0);  // (the type of the proto: definitions only)
-    f.route = sceneId(routeIdx, tok[3], "route");
+    f.routeName = tok[3];
+    f.route = resolveRoute(tok[3], flows.size() + (1ULL << 40), 0);  // (the route of the proto)
     f.begin = TIME2STEPS(sceneNumber(tok[4]));
     const double end = sceneNumber(tok[5]);
     f.end = end >= 1e15 ? TIME_MAX : TIME2STEPS(end);
@@ -226,8 +240,8 @@ void Sim::parseFlowLine(const std::vector<std::string>& tok) {
 }
 
 // STOP veh busStop|%parkingArea|@lane,startPos,endPos duration until parking
-void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time departDesired) {
-    Stop s;
+// the attributes of the stop; false: the vehicle must not use the parking area
+bool Sim::readStop(const Veh& x, const std::vector<std::string>& tok, Time departDesired, Stop& s, bool& fit) const {
     if (tok[2][0] == '%') {
         s.parkingArea = sceneId(parkingAreaIdx, tok[2].substr(1), "parking area");
         const ParkingArea& pa = parkingAreas[s.parkingArea];
@@ -246,7 +260,7 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
                 throw std::runtime_error(msg);
             }
             std::fprintf(stderr, "Warning: %s\n", msg.c_str());
-            return;
+            return false;
         }
     } else if (tok[2][0] == '@') {
         // stop on a lane (SUMOVehicleParserHelper::parseStop: endPos defaults to the lane end,
@@ -305,7 +319,7 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
     if (tok.size() > 7) {
         s.speed = sceneNumber(tok[7]);  // a waypoint
     }
-    bool fit = false;
+    fit = false;
     for (size_t i = 8; i < tok.size(); ++i) {
         // optional key=value attributes
         const size_t eq = tok[i].find('=');
@@ -374,6 +388,17 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
     }
     if (tok.size() > 6 && tok[6] != "-") {
         s.tripId = tok[6];
+    }
+    return true;
+}
+
+void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time departDesired) {
+    Stop s;
+    bool fit = false;
+    if (!readStop(x, tok, departDesired, s, fit)) {
+        return;
+    }
+    if (!s.tripId.empty()) {
         railTripIdLookup[s.tripId] = x.id;  // MSRailSignalConstraint::storeTripId
     }
     s.routeIdx = stopRouteIndex(x, type, routes[x.route], s, fit || x.stops.empty() ? nullptr : &x.stops.back());
@@ -392,6 +417,85 @@ void Sim::addStop(Veh& x, int type, const std::vector<std::string>& tok, Time de
     }
     s.sourceIndex = static_cast<int>(x.stops.size());
     x.stops.insert(pos, s);
+}
+
+// MSBaseVehicle::replaceRoute with addRouteStops: the stops of a route assigned by a rerouter, behind those the
+// vehicle already has (MSBaseVehicle::addStop of a running vehicle, STOP_INDEX_END)
+void Sim::addRouteStops(int v, int assigned) {
+    const auto period = routePeriods.find(assigned);
+    if (period != routePeriods.end()) {
+        veh[v].ex().stopUntilOffset += period->second;
+    }
+    const auto given = rerouteStops.find(assigned);
+    if (given == rerouteStops.end()) {
+        return;
+    }
+    Veh& x = veh[v];
+    const std::vector<int>& route = routes[x.route];
+    const int lane = kin[v].lane;
+    auto find = [&](int from, int edge) {
+        const auto it = std::find(route.begin() + std::min((size_t)from, route.size()), route.end(), edge);
+        return it == route.end() ? -1 : (int)(it - route.begin());
+    };
+    for (const std::vector<std::string>& tok : given->second) {
+        Stop s;
+        std::string error;
+        try {
+            bool fit;
+            const Time offset = x.depart + x.exr().stopUntilOffset;
+            if (!readStop(x, tok, offset, s, fit)) {
+                continue;
+            }
+            if (s.arrival >= 0) {
+                s.arrival += offset;
+            }
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        if (error.empty() && !net.lanes[s.lane].allows(x.vclass)) {
+            error = "Vehicle '" + x.id + "' is not allowed to stop on lane '" + net.lanes[s.lane].id + "'.";
+        } else if (error.empty() && (s.startPos < 0 || s.endPos > net.lanes[s.lane].length)) {
+            error = "stop for vehicle '" + x.id + "' on lane '" + net.lanes[s.lane].id + "' has an invalid position.";
+        }
+        const int edge = error.empty() ? net.lanes[s.lane].edge : -1;
+        // (on an intersection the current edge of the route lies before it)
+        int searchStart = x.routeIdx + (lane >= 0 && isInternal(lane) ? 1 : 0);
+        while (error.empty()) {
+            int idx = find(searchStart, edge);
+            int prevIdx = x.routeIdx;
+            int prevEdge = lane >= 0 ? net.lanes[lane].edge : route[x.routeIdx];
+            double prevPos = kin[v].pos;
+            if (!x.stops.empty() && x.stops.back().routeIdx >= searchStart) {
+                prevIdx = x.stops.back().routeIdx;
+                prevEdge = net.lanes[x.stops.back().lane].edge;
+                prevPos = x.stops.back().endPos;
+                idx = find(prevIdx, edge);
+                if (idx == prevIdx && prevEdge == edge && prevPos > s.endPos) {
+                    idx = find(prevIdx + 1, edge);
+                }
+            }
+            if (idx < 0) {
+                error = "stop for vehicle '" + x.id + "' on lane '" + net.lanes[s.lane].id + "' is not downstream the current route.";
+                break;
+            }
+            const double brakeGap = x.stops.empty() ? cfBrakeGap(v, kin[v].speed, vt(v).decel, 0.) : 0;
+            if (prevIdx > idx || (prevIdx == idx && prevEdge == edge && prevPos + brakeGap > s.endPos + POSITION_EPS)) {
+                searchStart = idx + 1;  // the edge may occur again later in the route
+                continue;
+            }
+            s.routeIdx = idx;
+            s.sourceIndex = static_cast<int>(x.stops.size());
+            x.stops.push_back(s);
+            break;
+        }
+        if (!error.empty()) {
+            std::fprintf(stderr, "Warning: %s\n", error.c_str());
+        }
+    }
+    // MSVehicle::replaceRoute: the best lanes after the stops were added
+    x.lastBestLanesEdge = -1;
+    x.lastBestLanesInternalLane = -1;
+    updateBestLanes(v, true);
 }
 
 // MSBaseVehicle::addStop (vehicle not departed): route index of the stop edge, the next occurrence when
@@ -661,6 +765,7 @@ void Sim::generateFlows() {
             x.depart = departs[k];
             const int type = resolveType(f.typeName, (uint64_t)fi + (1ULL << 40), (uint64_t)k + 1);
             x.vclass = types[type].vclass;
+            x.route = resolveRoute(f.routeName, (uint64_t)fi + (1ULL << 40), (uint64_t)k + 1);
             for (const std::vector<std::string>& st : f.stops) {
                 addStop(x, type, st, x.depart);
             }

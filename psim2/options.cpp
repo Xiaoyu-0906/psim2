@@ -21,12 +21,10 @@ static ps::SVCPermissions parseClasses(const std::string& s) {
 }
 
 
-void ps::parseOptions(Options& o, int argc, const char* const* argv) {
-    // One simulation at a time. Do not inherit timestep or integration mode from a previous episode.
-    DELTA_T = 1000;
-    TS = 1.;
-    BALLISTIC = false;
+static void readOptions(ps::Options& o, int argc, const char* const* argv) {
+    using namespace ps;
     for (int i = 0; i < argc; ++i) {
+        const int first = i;
         const std::string a = argv[i];
         auto next = [&]() {
             if (i + 1 >= argc) {
@@ -163,6 +161,8 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         else if (a == "--emergency-insert") o.emergencyInsert = true;
         else if (a == "--lanechange.overtake-right") o.overtakeRight = true;
         else if (a == "--tls.all-off") o.tlsAllOff = true;
+        else if (a == "--tls.actuated.jam-threshold") o.tlsJamThreshold = std::stod(next());
+        else if (a == "--tls.actuated.detector-length") o.tlsDetectorLength = std::stod(next());
         else if (a == "--use-stop-started") o.useStopStarted = true;
         else if (a == "--time-to-teleport.remove") o.removeGridlocked = true;
         else if (a == "--lanechange.duration") o.laneChangeDuration = ps::TIME2STEPS(std::stod(next()));
@@ -211,7 +211,22 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         else {
             throw std::runtime_error("unknown option " + a);
         }
+        o.given.emplace_back(argv + first, argv + i + 1);
     }
+}
+
+void ps::applyOption(Options& o, const std::vector<std::string>& given) {
+    std::vector<const char*> values;
+    for (const std::string& value : given) values.push_back(value.c_str());
+    readOptions(o, static_cast<int>(values.size()), values.data());
+}
+
+void ps::parseOptions(Options& o, int argc, const char* const* argv) {
+    // One simulation at a time. Do not inherit timestep or integration mode from a previous episode.
+    DELTA_T = 1000;
+    TS = 1.;
+    BALLISTIC = false;
+    readOptions(o, argc, argv);
     if (!o.state.files.empty() && o.state.times.size() != o.state.files.size())
         throw std::runtime_error("Wrong number of state file names!");
     if (o.xmlFcdAcceleration && (o.lateralResolution > 0 || o.laneChangeDuration > 0))

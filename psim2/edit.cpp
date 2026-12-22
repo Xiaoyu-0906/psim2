@@ -9,6 +9,7 @@
 // Edits file (--edits), one edit per line:
 //   TIME LANE_SPEED lane speed
 //   TIME LANE_PERMISSIONS lane class[,class...]   (or "none")
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -32,7 +33,9 @@ static SVCPermissions classMask(const std::string& list) {
     return m;
 }
 
-void Sim::loadEdits(const std::string& file) {
+// restart: the checkpoint brings the edits it had not reached yet. Add those of the file from the loaded time on
+// that are not among them, so the file of the saved run continues exactly and a new file starts a branch.
+void Sim::loadEdits(const std::string& file, bool restart) {
     std::ifstream in(file);
     if (!in) {
         throw std::runtime_error("cannot open " + file);
@@ -56,9 +59,15 @@ void Sim::loadEdits(const std::string& file) {
         } else {
             throw std::runtime_error("unsupported edit " + kind);
         }
-        scheduledEdits.push_back({TIME2STEPS(std::stod(t)), e});
+        const Time time = TIME2STEPS(std::stod(t));
+        if (restart && (time < now || std::any_of(scheduledEdits.begin() + nextScheduledEdit, scheduledEdits.end(),
+                [&](const auto& s) { return s.first == time && s.second.kind == e.kind && s.second.target == e.target
+                                            && s.second.value == e.value; }))) {
+            continue;
+        }
+        scheduledEdits.push_back({time, e});
     }
-    std::stable_sort(scheduledEdits.begin(), scheduledEdits.end(),
+    std::stable_sort(scheduledEdits.begin() + nextScheduledEdit, scheduledEdits.end(),
                      [](const auto& a, const auto& b) { return a.first < b.first; });
 }
 
@@ -66,7 +75,7 @@ void Sim::applyEdits() {
     if (pendingEdits.empty()) {
         return;
     }
-    bool permissions = false;
+    bool permissions = false, permanent = false;
     std::vector<int> refreshEdges;
     for (const EditRequest& e : pendingEdits) {
         switch (e.kind) {
@@ -76,12 +85,18 @@ void Sim::applyEdits() {
                 net.lanes[e.target].speedModified = e.speedModified;
                 break;
             case EditRequest::LANE_PERMISSIONS: {
-                net.lanes[e.target].permissions = (SVCPermissions)e.value;
-                if (!e.transient) {
-                    net.lanes[e.target].origPermissions = (SVCPermissions)e.value;
-                }
                 net.edgeVersionPermissions = true;
                 permissions = true;
+                if (e.closing < 0) {
+                    net.lanes[e.target].permissions = (SVCPermissions)e.value;
+                    net.lanes[e.target].origPermissions = (SVCPermissions)e.value;
+                    permanent = true;
+                } else {
+                    net.setTransientPermissions(e.target, e.closing, e.reopen, (SVCPermissions)e.value);
+                    // MSTriggeredRerouter::setPermissions: rebuildAllowedLanes() leaves the vehicles alone, only
+                    // those on the edges of the rerouter update their best lanes (EDGE_REFRESH)
+                    break;
+                }
                 // MSEdge::rebuildAllowedLanes(false, true): the edge and its predecessors
                 // rebuild their allowed targets and the best lanes of their vehicles
                 const int edge = net.lanes[e.target].edge;
@@ -117,10 +132,13 @@ void Sim::applyEdits() {
         }
         net.computeAllowedLanes();
         // A failed insertion (e.g. departLane="best" during a closure) can
-        // cache continuations before the vehicle appears on any lane. Rebuild
-        // them on its next attempt, after this batch of permission changes.
-        for (int v : pending) {
-            veh[v].bestLanes.clear();
+        // cache continuations before the vehicle appears on any lane. After an
+        // edit they are rebuilt on its next attempt. The closings of rerouters
+        // leave them alone, as in SUMO.
+        if (permanent) {
+            for (int v : pending) {
+                veh[v].bestLanes.clear();
+            }
         }
         std::sort(refreshEdges.begin(), refreshEdges.end());
         refreshEdges.erase(std::unique(refreshEdges.begin(), refreshEdges.end()), refreshEdges.end());

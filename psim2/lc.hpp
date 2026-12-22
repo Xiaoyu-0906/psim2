@@ -51,7 +51,7 @@ struct ChangeElem {
     std::vector<int> done;   // processed vehicles in processing order (front .. rear)
 };
 
-struct LaneChanger {
+struct LaneChanger : Sim::LiveLanes {
     Sim& s;
     const Network& net;
     const int edge;
@@ -73,7 +73,11 @@ struct LaneChanger {
         : s(sim), net(sim.net), edge(e), ch(changeElems(sim.net.edges[e].lanes.size())), msgs(m), events(ev), det(d), changedVehs(changed),
           dirtyLC(dirtyList()) {
         dirtyLC.clear();
+        Sim::liveLanes = this;
     }
+    ~LaneChanger() override { Sim::liveLanes = nullptr; }
+    LaneChanger(const LaneChanger&) = delete;
+    LaneChanger& operator=(const LaneChanger&) = delete;
 
     static std::vector<int>& dirtyList() {
         thread_local std::vector<int> d;
@@ -193,16 +197,56 @@ struct LaneChanger {
             f(*it);
         }
     }
-    // MSLane::getLastAnyVehicle
-    int lastAnyVehicle(int lane) {
-        int best = -1;
-        fullVehicles(lane, [&](int u) {
-            if (best < 0 || pos(u) < pos(best)) {
-                best = u;
+    // MSLane::AnyVehicleIterator (downstream): the lanes of this edge as they are being changed (unprocessed
+    // vehicles, then the processed ones), merged with the partial occupants by position
+    template <class F>
+    void anyVehiclesLC(int lane, F f) {
+        ChangeElem* ce = elemOf(lane);
+        std::vector<int> buf;
+        const std::vector<int>& p = partialsLC(lane, buf);
+        const std::vector<int>& vehs = s.lanes[lane].vehs;
+        const size_t nWork = ce == nullptr ? vehs.size() : ce->work.size();
+        const size_t nFull = ce == nullptr ? vehs.size() : nWork + ce->done.size();
+        auto full = [&](size_t i) {
+            return ce == nullptr ? vehs[i] : (i < nWork ? ce->work[i] : ce->done[ce->done.size() - 1 - (i - nWork)]);
+        };
+        size_t i1 = 0, i2 = 0;
+        while (i1 < nFull || i2 < p.size()) {
+            bool takeFull;
+            if (i1 == nFull) {
+                takeFull = false;
+            } else if (i2 == p.size()) {
+                takeFull = true;
+            } else {
+                takeFull = pos(full(i1)) < posOnLane(p[i2], lane);
             }
+            const int u = takeFull ? full(i1++) : p[i2++];
+            if (!f(u)) {
+                return;
+            }
+        }
+    }
+
+    // Sim::LiveLanes
+    bool touched(int lane) override { return !dirtyLC.empty() || elemOf(lane) != nullptr; }
+    void occupants(int lane, std::vector<int>& result) override {
+        result.clear();
+        anyVehiclesLC(lane, [&](int u) {
+            result.push_back(u);
+            return true;
         });
-        if (best >= 0) {
-            return best;
+    }
+    const std::vector<int>& unprocessed(int lane) override {
+        const ChangeElem* ce = elemOf(lane);
+        return ce == nullptr ? s.lanes[lane].vehs : ce->work;
+    }
+    const std::vector<int>& partials(int lane, std::vector<int>& buf) override { return partialsLC(lane, buf); }
+
+    // MSLane::getLastAnyVehicle (without the vehicles already processed)
+    int lastAnyVehicle(int lane) {
+        const std::vector<int>& vehs = unprocessed(lane);
+        if (!vehs.empty()) {
+            return vehs.front();
         }
         thread_local std::vector<int> buf;
         const std::vector<int>& p = partialsLC(lane, buf);
@@ -234,7 +278,9 @@ struct LaneChanger {
                          veh(ch[candi]) >= 0 ? s.veh[veh(ch[candi])].id.c_str() : "-", s.veh[receiver].id.c_str(), vSafe, flags);
         }
         if (isOwn(receiver)) {
-            addLCSpeedAdvice(receiver, vSafe, LCA_CHANGE_TO_HELP);
+            if (s.acceptsAdvice(receiver, vSafe)) {
+                addLCSpeedAdvice(receiver, vSafe, LCA_CHANGE_TO_HELP);
+            }
             s.veh[receiver].lc.ownState |= flags;
         } else {
             msgs.push_back({receiver, 0, vSafe, flags});
@@ -831,8 +877,8 @@ struct LaneChanger {
             const int leader = lastAnyVehicle(nextLane);
             if (leader >= 0 && leader != result.veh) {
                 const double gap = seen + backPosOnLane(leader, nextLane) - t.minGap;
-                // insertionFollowSpeed while MSGlobals::gComputeLC is set
-                const double tmpSpeed = cf::maximumSafeFollowSpeed(t, gap, spd, speed(leader), T(leader).decel, true, true);
+                // insertionFollowSpeed of the vehicle's model while MSGlobals::gComputeLC is set
+                const double tmpSpeed = s.cfInsertionFollowSpeed(v, spd, gap, speed(leader), T(leader).decel, leader, true);
                 if (tmpSpeed < safeSpeed) {
                     safeSpeed = tmpSpeed;
                     result = {leader, gap};
@@ -1241,12 +1287,19 @@ struct LaneChanger {
         return controlledDecision(veh(ch[candi]), state) != state;
     }
 
-    // MSAbstractLaneChangeModel::avoidOvertakeRight (no bus stop exceptions); allowProb: lcOvertakeRight permits
-    // overtaking on the right with its probability
-    bool avoidOvertakeRight(int v, bool allowProb = false) const {
+    // MSAbstractLaneChangeModel::avoidOvertakeRight: on highways (allowProb: lcOvertakeRight permits overtaking on the
+    // right with its probability), and a vehicle at a bus stop that forbids it (parameter allowOvertakeRight)
+    bool avoidOvertakeRight(int v, int neighLeader, bool allowProb = false) const {
         const double p = T(v).lcOvertakeRight;
-        return !s.opt.overtakeRight && !congested(v) && s.veh[v].vclass != VC_EMERGENCY
-               && (!allowProb || p == 0 || p < rand01(s.opt.seed, (uint64_t)v, (uint64_t)s.step, RP_LC_OVERTAKE_RIGHT));
+        if (!s.opt.overtakeRight && !congested(v) && s.veh[v].vclass != VC_EMERGENCY
+                && (!allowProb || p == 0 || p < rand01(s.opt.seed, (uint64_t)v, (uint64_t)s.step, RP_LC_OVERTAKE_RIGHT))) {
+            return true;
+        }
+        if (!s.stopsForbidOvertaking || neighLeader < 0 || !isStopped(neighLeader)) {
+            return false;
+        }
+        const int stop = s.veh[neighLeader].stops.front().busStop;
+        return stop >= 0 && !s.busStops[stop].allowOvertakeRight;
     }
 
     // MSLCHelper::divergentRoute
@@ -1307,15 +1360,26 @@ struct LaneChanger {
     }
 
     bool saveBlockerLength(int blocker, double length, double foeLeftSpace) {
-        const double leftSpace = live(blocker) ? s.veh[blocker].lc.leftSpace : s.lcLeftSpaceSnap[blocker];
+        double leftSpace = live(blocker) ? s.veh[blocker].lc.leftSpace : s.lcLeftSpaceSnap[blocker];
+        for (const LCMessage& m : msgs) {
+            // an earlier vehicle of this edge has already made the blocker look at the end of its lane
+            if (m.receiver == blocker && m.kind == 1 && m.flags != 0) {
+                leftSpace = s.lcDistToLaneEnd(blocker);
+            }
+        }
         const double potential = leftSpace - s.cfBrakeGap(blocker, speed(blocker), T(blocker).decel, s.actionStepLengthSecs(blocker));
         const bool canReserve = potential >= length;
         if (canReserve || leftSpace > foeLeftSpace) {
+            // the blocker has not looked at the end of its lane yet
+            const bool unknown = leftSpace == 0 && foeLeftSpace < 0;
             if (isOwn(blocker)) {
-                double& l = s.veh[blocker].lc.leadingBlockerLength;
-                l = std::max(length, l);
+                LCState& lc = s.veh[blocker].lc;
+                lc.leadingBlockerLength = std::max(length, lc.leadingBlockerLength);
+                if (unknown) {
+                    lc.leftSpace = s.lcDistToLaneEnd(blocker);
+                }
             } else {
-                msgs.push_back({blocker, 1, length, 0});
+                msgs.push_back({blocker, 1, length, unknown ? 1 : 0});
             }
             return true;
         }
@@ -1366,7 +1430,7 @@ struct LaneChanger {
 
     bool isNormalOrRoundabout(int v) const {
         const int l = laneOf(v);
-        return !net.lanes[l].internal || net.edges[s.curEdge(v)].roundabout;
+        return !net.lanes[l].internal || net.edges[net.lanes[l].edge].roundabout;
     }
 
     double informLeader(int v, int blocked, int dir, const VehNeighbour& neighLead, double remainingSeconds) {
@@ -1404,7 +1468,7 @@ struct LaneChanger {
                 overtakeTime = remainingSeconds + 1;
             }
             if ((dv < t.lcOvertakeDeltaSpeedFactor * laneSpeedLimit
-                    || (dir == LCA_MLEFT && avoidOvertakeRight(v))
+                    || (dir == LCA_MLEFT && avoidOvertakeRight(v, nv))
                     || (!BALLISTIC && lc.leftSpace - lc.leadingBlockerLength - s.cfBrakeGap(v, speed(v)) < overtakeDist)
                     // (the lane end does not move: the brake gap without headway)
                     || (BALLISTIC && lc.leftSpace - lc.leadingBlockerLength - s.cfBrakeGap(v, speed(v), t.decel, 0.) < overtakeDist)
@@ -1513,7 +1577,7 @@ struct LaneChanger {
             } else if ((!BALLISTIC && dv > 0 && dv * remainingSeconds > (sGap - decelGap + POSITION_EPS))
                        || (BALLISTIC && dv > 0 && dv * (remainingSeconds - 1) > sGap - decelGap + POSITION_EPS)) {
                 inform(nv, neighNewSpeed, dir | LCA_AMBLOCKINGFOLLOWER);
-            } else if (dir == LCA_MRIGHT && avoidOvertakeRight(nv)) {
+            } else if (dir == LCA_MRIGHT && avoidOvertakeRight(nv, v)) {
                 const double vhelp = std::max(neighNewSpeed, HELP_OVERTAKE);
                 inform(nv, vhelp, dir | LCA_AMBLOCKINGFOLLOWER);
             } else {
@@ -1797,7 +1861,7 @@ struct LaneChanger {
         if (t.lcStrategic < 0) {
             laDist = -1e3;
         }
-        const double roundaboutBonus = roundaboutDistBonus(v, t.lcCooperativeRoundabout < 0 ? t.lcCooperative : t.lcCooperativeRoundabout, curr, neigh, best);
+        const double roundaboutBonus = roundaboutDistBonus(v, t.lcCooperativeRoundabout, curr, neigh, best);
         currentDist += roundaboutBonus;
         neighDist += roundaboutBonus;
         const int bestIdx = currIdx + bestLaneOffset;
@@ -1806,7 +1870,7 @@ struct LaneChanger {
         const double vMax = laneVehMaxSpeed(laneOf(v), v);
         const double neighVMax = laneVehMaxSpeed(neighLane, v);
         double thisLaneVSafe = vMax;
-        const bool checkOverTakeRight = avoidOvertakeRight(v, true);
+        const bool checkOverTakeRight = avoidOvertakeRight(v, neighLead.veh, true);
         if (v == s.traceVeh) {
             std::fprintf(stderr, "   wants dir=%d currDist=%.2f neighDist=%.2f usable=%.2f laDist=%.2f blo=%d currBlo=%d occBest=%.2f preb:",
                          laneOffset, currentDist, neighDist, usableDist, laDist, bestLaneOffset, curr.bestLaneOffset, preb[bestIdx].occupation);

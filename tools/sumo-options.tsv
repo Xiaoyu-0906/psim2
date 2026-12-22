@@ -165,9 +165,9 @@ random-depart-offset	TIME		unsupported	0	processing
 lanechange.duration	TIME		engine	0	processing
 lanechange.overtake-right	BOOL		engine	false	processing
 tls.all-off	BOOL		engine	false	processing
-tls.actuated.show-detectors	BOOL		unsupported	false	processing
-tls.actuated.jam-threshold	FLOAT		unsupported	-1	processing
-tls.actuated.detector-length	FLOAT		unsupported	0	processing
+tls.actuated.show-detectors	BOOL		ignore	false	processing
+tls.actuated.jam-threshold	FLOAT		engine	-1	processing
+tls.actuated.detector-length	FLOAT		engine	0	processing
 tls.delay_based.detector-range	FLOAT		unsupported	100	processing
 tls.yellow.min-decel	FLOAT		unsupported	3	processing
 railsignal-moving-block	BOOL	railsignal.moving-block	engine	false	processing
@@ -268,9 +268,9 @@ verbose	BOOL	v	ignore	false	report
 print-options	BOOL		unsupported	false	report
 help	BOOL	?	launcher	false	report
 version	BOOL	V	launcher	false	report
-xml-validation	STR	X	unsupported	local	report
-xml-validation.net	STR		unsupported	never	report
-xml-validation.routes	STR		unsupported	local	report
+xml-validation	STR	X	ignore	local	report
+xml-validation.net	STR		ignore	never	report
+xml-validation.routes	STR		ignore	local	report
 no-warnings	BOOL	W suppress-warnings	launcher	false	report
 aggregate-warnings	INT		quiet	-1	report
 log	FILE	l log-file	ignore		report

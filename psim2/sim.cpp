@@ -5,6 +5,7 @@
 // Step order follows MSNet::simulationStep: traffic-light switches, plan
 // movements, register junction approaches, execute movements, lane
 // changing, insertion, teleport/parking transfers.
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -104,8 +105,13 @@ static void setTypeParam(VType& t, const std::string& key, double value) {
     else if (key == "jmStoplineGapMinor") t.jmStoplineGapMinor = value;
     else if (key == "jmStoplineCrossingGap") t.jmStoplineCrossingGap = value;
     else if (key == "jmTimegapMinor") t.jmTimegapMinor = value;
+    else if (key == "jmExtraGap") t.jmExtraGap = value;
+    else if (key == "lcContRight") t.lcContRight = value;
+    else if (key == "timeToTeleport") t.timeToTeleport = value;
+    else if (key == "timeToTeleportBidi") t.timeToTeleportBidi = value;
     else if (key == "jmAllwayStopWait") t.jmAllwayStopWait = value;
     else if (key == "jmStopSignWait") t.jmStopSignWait = value;
+    else if (key == "jmAdvance") t.jmAdvance = value;
     else if (key == "actionStepLength") t.actionStepLength = value;
     else if (key == "speedFactorPremature") t.speedFactorPremature = value;
     else throw std::runtime_error("unknown vType parameter " + key);
@@ -173,15 +179,16 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
     // The trailing fields of older formats are optional. Check the required prefix before indexing.
     static const std::unordered_map<std::string, size_t> required = {
         {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
-        {"TYPEDIST",4}, {"RSC",7}, {"DEADLOCK",2}, {"RAILTYPE",3}, {"BUSSTOP",6},
+        {"TYPEDIST",4}, {"RSC",7}, {"DEADLOCK",2}, {"RAILTYPE",3}, {"BUSSTOP",6}, {"BSPARAM",4},
         {"BSACCESS",6}, {"VDEFAULTS",3}, {"PTSCHED",8}, {"PARKINGAREA",14}, {"PASPACE",4},
         {"ROUTE",3}, {"ROUTESTOP",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
         {"RRINTERVAL",4}, {"RRCLOSE",4}, {"RRCLOSELANE",4}, {"RRDEST",4}, {"RRVIA",4},
-        {"RRROUTE",4}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"XMLLOAD",4}, {"PERSON",6}, {"PFLOW",10},
+        {"RRROUTE",4}, {"RRSTOP",6}, {"RRCYCLE",3}, {"RRPARK",5}, {"RROVERTAKE",6}, {"RRSTATION",3}, {"VSS",3}, {"XMLLOAD",4}, {"PERSON",6}, {"PFLOW",10},
         {"CONTAINER",6}, {"CFLOW",10}, {"PWALK",9}, {"PSTOP",5}, {"PTRIP",10},
         {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LIMIT",4}, {"LANE",11}, {"LANEZ",3},
-        {"LBIDI",3}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
-        {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4}
+        {"LBIDI",3}, {"ACCELLANE",2}, {"STOPOFFSET",4}, {"ROUTEDIST",4}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
+        {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4},
+        {"TLCOND",4}, {"TLFUNC",4}, {"TLASSIGN",6}, {"TLLOOP",5}
     };
     const auto schema = required.find(tok[0]);
     if (schema == required.end()) throw std::runtime_error("unknown record");
@@ -282,6 +289,10 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
             if (eq == std::string::npos) throw std::runtime_error("expected rail key=value");
             fields[tok[i].substr(0,eq)] = tok[i].substr(eq + 1);
         }
+    } else if (k == "BSPARAM") {
+        if (tok[2] != "allowOvertakeRight") throw std::runtime_error("unknown stop parameter " + tok[2]);
+        busStops[sceneId(busStopIdx, tok[1], "bus stop")].allowOvertakeRight = tok[3] != "0";
+        stopsForbidOvertaking |= tok[3] == "0";
     } else if (k == "BUSSTOP") {
         BusStop b;
         b.id = tok[1];
@@ -391,12 +402,23 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
         routeIdx[tok[1]] = (int)routes.size();
         routes.push_back(r);
+    } else if (k == "ROUTEDIST") {
+        // ROUTEDIST id route prob route prob ...
+        if (tok.size() % 2) throw std::runtime_error("missing route probability");
+        std::vector<std::pair<int, double>>& d = routeDists[tok[1]];
+        for (size_t i = 2; i + 1 < tok.size(); i += 2) {
+            d.push_back({sceneId(routeIdx, tok[i], "route"), sceneNumber(tok[i + 1])});
+        }
     } else if (k == "ROUTESTOP") {
         // Timed lane/edge stop in STOP format, or an explicit unsupported marker.
         if (!(tok.size() == 3 && tok[2] == "unsupported") &&
             !(tok.size() == 6 && tok[2][0] == '@' && tok[5] == "0"))
             throw std::runtime_error("invalid named route stop");
         routeStops[sceneId(routeIdx, tok[1], "route")].push_back(tok);
+    } else if (k == "RRSTOP") {
+        rerouteStops[sceneId(routeIdx, tok[1], "route")].push_back(tok);
+    } else if (k == "RRCYCLE") {
+        routePeriods[sceneId(routeIdx, tok[1], "route")] = TIME2STEPS(sceneNumber(tok[2]));
     } else if (k == "VEH") {
         parseVehicleLine(tok);
     } else if (k == "FLOW") {
@@ -615,7 +637,8 @@ void Sim::load(const std::string& file) {
     // MSGlobals::gSublane (MSFrame::setMSGlobals)
     sublane = opt.laneChangeDuration > 0 || opt.lateralResolution > 0;
     latRes = opt.lateralResolution;
-    if (sublane) {
+    const bool drift = std::any_of(types.begin(), types.end(), [](const VType& t) { return t.lcSigma > 0; });
+    if (sublane || drift) {
         lat.reserve(veh.capacity());
         lat.resize(veh.size());
         latSnap.resize(veh.size());
@@ -701,11 +724,19 @@ void Sim::planMovements() {
         if (latRes > 0) {
             // leaders per sublane (MSLane::planMovements, updateLeaderInfo)
             LeaderInfo leaders(*this, net.lanes[lane].width);
+            thread_local std::vector<Reservation> reserved;
+            maneuverReservations(lane, reserved);
+            int r = (int)reserved.size() - 1;
             for (int j = (int)L.vehs.size() - 1; j >= 0; --j) {
                 const int v = L.vehs[j];
-                while (p >= 0 && positionOnLane(L.partials[p], lane) > kin[v].pos) {
-                    leaders.addLeader(L.partials[p], false, latOffset(L.partials[p], lane));
-                    --p;
+                for (;;) {
+                    const double partialPos = p >= 0 ? positionOnLane(L.partials[p], lane) : -DBL_MAX;
+                    const double reservedPos = r >= 0 ? reserved[r].back + vt(reserved[r].veh).length : -DBL_MAX;
+                    if (partialPos <= kin[v].pos && reservedPos <= kin[v].pos) {
+                        break;
+                    }
+                    const int ahead = partialPos > reservedPos ? L.partials[p--] : reserved[r--].veh;
+                    leaders.addLeader(ahead, false, latOffset(ahead, lane));
                 }
                 if (boarding && mayBoard(v)) {
                     planDeferred[i].push_back({v, -1, cumulatedVehLength, std::make_shared<LeaderInfo>(leaders)});
@@ -938,16 +969,20 @@ void Sim::executeMovements() {
         }
         std::reverse(L.stay.begin(), L.stay.end());
         // teleport check (MSLane::executeMovements)
-        const Time ttt = TIME2STEPS(opt.timeToTeleport);
+        // (a type may have its own limits: SUMOVTypeParameter::getTimeToTeleport)
+        const double typeLimit = firstNotStopped >= 0 ? vt(firstNotStopped).timeToTeleport : -DMAX;
+        const double typeLimitBidi = firstNotStopped >= 0 ? vt(firstNotStopped).timeToTeleportBidi : -DMAX;
+        const Time ttt = TIME2STEPS(typeLimit != -DMAX ? typeLimit : opt.timeToTeleport);
+        const Time tttb = TIME2STEPS(typeLimitBidi != -DMAX ? typeLimitBidi : opt.timeToTeleportBidi);
         // MSLane::executeMovements checks all lanes on the route edge.
         // A disconnected successor replaces the normal timeout, even when
         // the disconnected limit is longer, or explicitly zero.
         const int next = opt.disconnectedTimeout >= 0 && firstNotStopped >= 0 ? routeEdge(firstNotStopped, 1) : -1;
         const bool disconnected = next >= 0 && !net.allowedLanes(curEdge(firstNotStopped), next, veh[firstNotStopped].vclass);
-        const bool r1 = !disconnected && firstNotStopped >= 0 && opt.timeToTeleport > 0 && veh[firstNotStopped].waitingTime > ttt;
+        const bool r1 = !disconnected && firstNotStopped >= 0 && ttt > 0 && veh[firstNotStopped].waitingTime > ttt;
         const bool r3 = disconnected && veh[firstNotStopped].waitingTime > opt.disconnectedTimeout;
-        const bool r4 = !r1 && !disconnected && firstNotStopped >= 0 && opt.timeToTeleportBidi > 0 && net.lanes[lane].bidi >= 0
-                        && veh[firstNotStopped].waitingTime > TIME2STEPS(opt.timeToTeleportBidi);
+        const bool r4 = !r1 && !disconnected && firstNotStopped >= 0 && tttb > 0 && net.lanes[lane].bidi >= 0
+                        && veh[firstNotStopped].waitingTime > tttb;
         // trains in a rail signal deadlock
         bool r5 = false;
         if (!r1 && !r3 && !r4 && firstNotStopped >= 0 && opt.timeToTeleportRSDeadlock > 0 && !railSignals.empty()
@@ -970,11 +1005,17 @@ void Sim::executeMovements() {
             L.teleportBlocked = L.stay.back() != v;
             L.teleportLimit = r3 ? 'd' : r4 ? 'b' : r5 ? 'r' : 0;
             L.teleportReason = wrongLane ? 'w' : (minorLink ? 'y' : 'j');
+            if (opt.sumoOrder) {
+                // MSVehicle::onRemovalFromNet: lanes moved later in this step no longer see it approaching. Without SUMO's
+                // order it stays registered until the end of the phase, whatever thread moves the other lanes.
+                removeApproaches(v);
+            }
         }
     };
-    if (haveJoinSplit) {
+    if (haveJoinSplit || (opt.sumoOrder && trackActiveList)) {
         // trains splitting or joining change the other train part: serially, in SUMO's lane order
-        // (MSEdgeControl::myActiveLanes) when it is tracked
+        // (MSEdgeControl::myActiveLanes) when it is tracked. With --sumo-order always: vehicles of lanes that
+        // are moved later see the new speed of a foe (zipper merging)
         std::vector<int> order;
         if (trackActiveList) {
             std::unordered_map<int, int> idx;
@@ -1022,7 +1063,7 @@ void Sim::executeMovements() {
     execTaskLane = -1;
 }
 
-// partial occupants of every lane, ordered by position on the lane, then by vehicle index. The vehicles
+// partial occupants of every lane, ordered by the position of their backs, then by vehicle index. The vehicles
 // append themselves in parallel (one spin lock per lane), then each touched lane sorts its list.
 void Sim::rebuildPartials() {
     for (int l : partialLanes) {
@@ -1074,20 +1115,12 @@ void Sim::rebuildPartials() {
         laneTouched[l] = 0;
         std::vector<int>& p = lanes[l].partials;
         if (p.size() > 1) {
-            if (latRes > 0) {
-                // MSLane::vehicle_natural_position_sorter
-                std::sort(p.begin(), p.end(), [&](int a, int b) {
-                    const double pa = backPositionOnLane(a, l);
-                    const double pb = backPositionOnLane(b, l);
-                    return pa != pb ? pa < pb : kin[a].posLat != kin[b].posLat ? kin[a].posLat < kin[b].posLat : a < b;
-                });
-            } else {
-                std::sort(p.begin(), p.end(), [&](int a, int b) {
-                    const double pa = positionOnLane(a, l);
-                    const double pb = positionOnLane(b, l);
-                    return pa != pb ? pa < pb : a < b;
-                });
-            }
+            // MSLane::vehicle_natural_position_sorter
+            std::sort(p.begin(), p.end(), [&](int a, int b) {
+                const double pa = backPositionOnLane(a, l);
+                const double pb = backPositionOnLane(b, l);
+                return pa != pb ? pa < pb : kin[a].posLat != kin[b].posLat ? kin[a].posLat < kin[b].posLat : a < b;
+            });
         }
     }, 64);
 }
@@ -1265,13 +1298,15 @@ void Sim::integrate() {
             }
         }
     }
-    // each lane takes its new vehicles behind its own (sorted by position, then vehicle index: the order
-    // of SUMO's vehicle buffer does not matter)
+    // each lane takes its new vehicles behind its own, sorted by the position of their backs, then by vehicle
+    // index (MSLane::vehicle_position_sorter): the order decides which of two overlapping vehicles follows
     pool.parallel_for((int)incomingLanes.size(), [&](int i) {
         LaneRT& L = lanes[incomingLanes[i]];
         std::vector<int>& in = L.incoming;
         std::sort(in.begin(), in.end(), [&](int a, int b) {
-            return kin[a].pos != kin[b].pos ? kin[a].pos < kin[b].pos : a > b;
+            const double pa = backPositionOnLane(a, incomingLanes[i]);
+            const double pb = backPositionOnLane(b, incomingLanes[i]);
+            return pa != pb ? pa < pb : a < b;
         });
         int emergency = 0;
         for (auto it = in.rbegin(); it != in.rend(); ++it) {  // the summation order of SUMO's buffer
@@ -1498,6 +1533,7 @@ void Sim::stepOnce() {
     }
     double t4 = nowSec();
     integrate();
+    noticeClosings();
     detectCollisions("move");  // MSNet::STAGE_MOVEMENTS
     double t5 = nowSec();
     changeLanes();  // keeps the partial occupants up to date (updatePartials)
@@ -1857,6 +1893,9 @@ void Sim::beginRun() {
     }
     if (!opt.state.load.empty()) {
         loadState(opt.state.load);
+        if (!opt.editsFile.empty()) {
+            loadEdits(opt.editsFile, true);
+        }
         // CLI transformations apply once, never to a later TraCI reset.
         opt.state.offsetSet = false;
         opt.state.remove.clear();

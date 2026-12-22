@@ -2,12 +2,13 @@
 
 Port diagnostics follow SUMO 1.28.0 foreign/tcpip/socket.cpp and sumo_main.cpp.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 from collections import Counter
 from datetime import datetime
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -383,7 +384,9 @@ def cached_scene(net, routes, additional, flags, weights):
     key = digest(files, flags)
     cache = cache_directory()
     scene = cache / (key + ".psim2")
+    messages = cache / (key + ".messages")  # what the conversion had to say is worth repeating with every run
     if scene.is_file():
+        sys.stderr.write(messages.read_text() if messages.is_file() else "")
         return scene.resolve()
     with (cache / (key + ".lock")).open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -395,13 +398,21 @@ def cached_scene(net, routes, additional, flags, weights):
                     args += ["--additional", additional]
                 if weights:
                     args += ["--weight-files", weights]
+                said = io.StringIO()
                 try:
-                    psim2scen.main(args, quiet=True)
+                    with redirect_stderr(said):
+                        psim2scen.main(args, quiet=True)
                 except (ValueError, KeyError, IndexError, OSError, ET.ParseError) as err:
                     raise ValueError(f"Converting network '{net}', routes '{routes}', additional '{additional}': {err}") from err
+                finally:
+                    sys.stderr.write(said.getvalue())
                 if key != digest(files, flags):
                     raise ValueError("An input changed during conversion. Retry with stable inputs.")
+                (Path(tmp) / "messages").write_text(said.getvalue())
+                os.replace(Path(tmp) / "messages", messages)
                 os.replace(target, scene)
+        else:
+            sys.stderr.write(messages.read_text() if messages.is_file() else "")
     return scene.resolve()
 
 

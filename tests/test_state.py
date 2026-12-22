@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "tools/psim2-sumo"
 SIGNAL = ROOT / "examples/signal"
 CONFIG = SIGNAL / "scene.sumocfg"
+NATIVE = [ROOT / "psim2/psim2", ROOT / "examples/grid3x3/scene.psim2", "--no-lc-output", "--fcd"]
 LIB = ROOT / "psim2/build" / ("libpsim2.dylib" if sys.platform == "darwin" else "libpsim2.so")
 
 
@@ -106,6 +107,46 @@ class StateTest(unittest.TestCase):
         self.assertTrue(any(row for _, row in expected))
         for name in ("read", "write"):
             self.assertEqual(frames(self.d / (name + ".xml")), expected)
+
+    def test_settings_after_restart(self):
+        """Given settings hold after loading, the others come from the saved run."""
+        scene = Path(NATIVE[1]).read_text().replace("sigma=0.0", "sigma=0.5").replace("speedFactorDev=0.0", "speedFactorDev=0.1")
+        (self.d / "random.psim2").write_text(scene)
+        engine = [NATIVE[0], "random.psim2", *NATIVE[2:]]
+        rows = {}
+        for name, *options in [("full", "--seed", 42, "--save-state.times", 20, "--save-state.files", "cut.xml"),
+                               ("rng", "--seed", 42, "--save-state.times", 20, "--save-state.files", "rng.xml", "--save-state.rng"),
+                               ("same", "--seed", 42, "--load-state", "cut.xml"),
+                               ("none", "--load-state", "cut.xml"),
+                               ("kept", "--seed", 7, "--load-state", "rng.xml"),
+                               ("other", "--seed", 7, "--load-state", "cut.xml")]:
+            (self.d / name).mkdir()
+            self.call(*engine, *options, "--out", name + "/")
+            rows[name] = [r for r in (self.d / name / "fcd.csv").read_text().splitlines()[1:] if float(r.split(",")[0]) >= 20]
+        for name in ("same", "none", "kept"):
+            self.assertEqual(rows[name], rows["full"], name)
+        self.assertNotEqual(rows["other"], rows["full"])
+        self.assertEqual({r.split(",")[1] for r in rows["other"]}, {r.split(",")[1] for r in rows["full"]})
+        for option in (["--lc-single"], ["--lateral-resolution", 0.8], ["--device.rerouting.probability", 1]):
+            self.assertIn(option[0] + " differs from the saved run",
+                          self.call(*engine, *option, "--load-state", "cut.xml", fails=True))
+        self.assertIn("lane-change schedule", self.call(*engine, "--sumo-mode", "--load-state", "cut.xml", fails=True))
+
+    def test_edits_after_restart(self):
+        """An edits file continues a run that used it, and starts a branch of a run that did not."""
+        (self.d / "slow.txt").write_text("20 LANE_SPEED A1B1_0 2\n50 LANE_SPEED B1C1_0 3\n")
+        rows = {}
+        for name, *options in [("full", "--edits", "slow.txt", "--save-state.times", 30, "--save-state.files", "cut.xml"),
+                               ("plain", "--save-state.times", 10, "--save-state.files", "plain.xml"),
+                               ("same", "--edits", "slow.txt", "--load-state", "cut.xml"),
+                               ("held", "--load-state", "cut.xml"),
+                               ("branch", "--edits", "slow.txt", "--load-state", "plain.xml")]:
+            (self.d / name).mkdir()
+            self.call(*NATIVE, *options, "--out", name + "/")
+            rows[name] = (self.d / name / "fcd.csv").read_text().splitlines()[1:]
+        self.assertNotEqual(rows["plain"], rows["full"])
+        for name, start in [("same", 30), ("held", 30), ("branch", 10)]:
+            self.assertEqual(rows[name], [row for row in rows["full"] if float(row.split(",")[0]) >= start], name)
 
     def test_prefix_and_input_identity(self):
         self.call(APP, "-c", CONFIG, "--output-prefix", "run-", "--save-state.times", "4",

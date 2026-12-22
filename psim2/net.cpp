@@ -87,6 +87,56 @@ static std::vector<std::string> splitBy(const std::string& s, char c) {
     return out;
 }
 
+// PositionVector::positionAtOffset(pos, lateralOffset) on the shape of the lane
+SpatialPos Lane::spatialPosition(double lanePos, double lateralOffset) const {
+    if (shape.empty()) {
+        return INVALID_SPATIAL_POS;
+    }
+    if (shape.size() == 1) {
+        return point(0);
+    }
+    auto between = [&](size_t i, double pos) {
+        const SpatialPos p1 = point(i), p2 = point(i + 1);
+        const double dist = p1.distanceTo(p2);
+        if (pos < 0. || dist < pos) {
+            return INVALID_SPATIAL_POS;
+        }
+        if (lateralOffset != 0) {
+            if (dist == 0.) {
+                return INVALID_SPATIAL_POS;
+            }
+            const Pos side = geom::sideOffset(shape[i], shape[i + 1], -lateralOffset);
+            const SpatialPos offset{side.x, side.y, 0};
+            return pos == 0. ? p1 + offset : p1 + (p2 - p1) * (pos / dist) + offset;
+        }
+        return pos == 0. ? p1 : p1 + (p2 - p1) * (pos / dist);
+    };
+    const double pos = interpolateLanePosToGeometryPos(lanePos);
+    double seen = 0;
+    for (size_t i = 0; i + 1 < shape.size(); ++i) {
+        const double next = point(i).distanceTo(point(i + 1));
+        if (seen + next > pos) {
+            return between(i, pos - seen);
+        }
+        seen += next;
+    }
+    const size_t last = shape.size() - 2;
+    return lateralOffset == 0 ? point(last + 1) : between(last, point(last).distanceTo(point(last + 1)));
+}
+
+double Lane::slope(double lanePos) const {
+    const double pos = interpolateLanePosToGeometryPos(lanePos);
+    double seen = 0;
+    for (size_t i = 0; i + 1 < shape.size(); ++i) {
+        const double next = point(i).distanceTo(point(i + 1));
+        if (seen + next > pos || i + 2 == shape.size()) {
+            return geom::deg(point(i).slopeTo2D(point(i + 1)));
+        }
+        seen += next;
+    }
+    return 0;
+}
+
 int Network::linkIdxTo(int from, int target) const {
     const bool internal = lanes[target].internal;
     for (int l : lanes[from].links) {
@@ -185,6 +235,12 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         }
         l.lengthGeometryFactor = std::max(POSITION_EPS, len3D) / l.length;
         haveElevation = true;
+    } else if (k == "ACCELLANE") {
+        lanes[sceneId(laneIdx, t[1], "lane")].accel = true;
+    } else if (k == "STOPOFFSET") {
+        Lane& l = lanes[sceneId(laneIdx, t[1], "lane")];
+        l.stopOffset = sceneNumber(t[2], "stop offset");
+        l.stopOffsetClasses = sceneInteger<long long>(t[3]);
     } else if (k == "LBIDI") {
         pendingLaneBidi.push_back({line, t[1], t[2]});
     } else if (k == "JUNC") {
@@ -231,6 +287,8 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         l.indirect = t[10] == "1";
         if (l.via >= 0) {
             l.length = lanes[l.via].length;
+        } else if (lanes[l.lane].crossing) {
+            l.length = lanes[l.lane].length;
         } else {
             l.length = lanes[l.laneBefore].shape.back().distanceTo2D(lanes[l.lane].shape.front());
         }
@@ -281,8 +339,9 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         if (p.duration <= 0) throw std::runtime_error("non-positive phase duration");
         p.minDur = TIME2STEPS(toD(t[3]));
         p.maxDur = TIME2STEPS(toD(t[4]));
+        if (p.maxDur < p.minDur) p.maxDur = p.duration;
         p.state = t[5];
-        if (t.size() > 6) for (const auto& n : splitBy(t[6], ',')) p.next.push_back(sceneInteger(n, "next phase"));
+        if (t.size() > 6 && t[6] != "-") for (const auto& n : splitBy(t[6], ',')) p.next.push_back(sceneInteger(n, "next phase"));
         if (t.size() > 7 && t[7] != "-") {
             const auto& name = t[7];
             if (name.size() % 2) throw std::runtime_error("invalid encoded phase name");
@@ -293,6 +352,12 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
                 if (result.ec != std::errc{} || result.ptr != end) throw std::runtime_error("invalid encoded phase name");
                 p.name.push_back(static_cast<char>(ch));
             }
+        }
+        if (t.size() > 11) {
+            if (t[8] != "-") p.earliestEnd = TIME2STEPS(toD(t[8]));
+            if (t[9] != "-") p.latestEnd = TIME2STEPS(toD(t[9]));
+            if (t[10] != "-") p.earlyTarget = tlsToken(t[10]);
+            if (t[11] != "-") p.finalTarget = tlsToken(t[11]);
         }
         if (k == "ALTPHASE" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
         (k == "PHASE" ? d.phases : d.alternatives.back().phases).push_back(std::move(p));
@@ -309,6 +374,21 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         auto& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
         if (k == "ALTPARAM" && d.alternatives.empty()) throw std::runtime_error("missing TLPROGRAM");
         (k == "TLPARAM" ? d.params : d.alternatives.back().params).emplace_back(tlsToken(t[2]), tlsToken(t[3]));
+    } else if (k == "TLCOND") {
+        tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")].conditions.emplace(tlsToken(t[2]), tlsToken(t[3]));
+    } else if (k == "TLFUNC") {
+        tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")].functions[tlsToken(t[2])].nArgs = toI(t[3]);
+    } else if (k == "TLASSIGN") {
+        auto& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
+        SignalAssignment a{tlsToken(t[3]), tlsToken(t[4]), tlsToken(t[5])};
+        (t[2] == "-" ? d.assignments : d.functions.at(tlsToken(t[2])).assignments).push_back(std::move(a));
+    } else if (k == "TLLOOP") {
+        SignalLoop l;
+        l.lane = sceneId(laneIdx, t[2], "lane");
+        l.pos = toD(t[3]);
+        l.length = toD(t[4]);
+        for (size_t i = 5; i < t.size(); ++i) l.vTypes.push_back(tlsToken(t[i]));
+        signalLoops.emplace(tlsToken(t[1]), std::move(l));
     }
 }
 
@@ -479,6 +559,26 @@ const std::vector<int>* Network::allowedLanes(int edge, int destEdge, SVCPermiss
         }
     }
     return nullptr;
+}
+
+// MSLane::setPermissions / resetPermissions with a transient id: all closings in effect are combined
+void Network::setTransientPermissions(int lane, int closing, bool reopen, SVCPermissions permissions) {
+    std::vector<std::pair<int, SVCPermissions>>& changes = permissionChanges[lane];
+    changes.erase(std::remove_if(changes.begin(), changes.end(),
+                                 [&](const std::pair<int, SVCPermissions>& c) { return c.first == closing; }), changes.end());
+    if (!reopen) {
+        changes.push_back({closing, permissions});
+    }
+    Lane& l = lanes[lane];
+    if (changes.empty()) {
+        l.permissions = l.origPermissions;
+        permissionChanges.erase(lane);
+        return;
+    }
+    l.permissions = VC_ALL;
+    for (const std::pair<int, SVCPermissions>& c : changes) {
+        l.permissions &= c.second;
+    }
 }
 
 void Network::computeAllowedLanes() {
@@ -734,13 +834,15 @@ void Network::finish(size_t& line) {
             lane.canonicalPred = lane.incoming[0].lane;
         }
     }
-    // edges: lane changing on internal edges (MSEdge::allowsLaneChanging)
+    // edges: lane changing on internal edges (MSEdge::allowsLaneChanging; behind a traffic light the state of its
+    // program counts instead: Sim::initTLS)
     for (Edge& ed : edges) {
         if (ed.internal) {
             for (int l : ed.lanes) {
                 const Link* k = linkTo(lanes[l].logicalPred, l);
                 const char st = k->state;
-                if (st == LS_MINOR || st == LS_EQUAL || st == LS_STOP || st == LS_ALLWAY_STOP || st == LS_DEADEND) {
+                if (k->tls < 0 && ((st == LS_MINOR && lanes[l].bidi < 0) || st == LS_EQUAL || st == LS_STOP || st == LS_ALLWAY_STOP
+                                   || st == LS_DEADEND)) {
                     ed.allowsChanging = false;
                 }
             }
@@ -974,6 +1076,19 @@ void Network::setRequestInformation(int linkI, int index, bool hasFoes, bool isC
         }
     }
     k.internalLaneBefore = internalLaneBefore;
+    const Link& entry = links[correspondingEntryLink(linkI)];
+    if (entry.offState == LS_ALLWAY_STOP && entry.tls >= 0) {
+        // the traffic light has its own right of way rules, but all conflicting links are foes when it is off
+        k.allwayStopOff = true;
+        if (k.isEntryLink()) {
+            for (int foeLane : foeLanes) {
+                const int viaLink = lanes[foeLane].incoming.front().link;
+                if (!lanes[links[viaLink].laneBefore].internal && !lanes[links[viaLink].laneBefore].walkingArea) {
+                    k.offFoeLinks.push_back(viaLink);
+                }
+            }
+        }
+    }
     if (internalLaneBefore >= 0) {
         // exit link: crossing points with all foe lanes
         const int lane = internalLaneBefore;
@@ -1122,7 +1237,8 @@ void Network::setRequestInformation(int linkI, int index, bool hasFoes, bool isC
             }
         }
     }
-    if (internalLaneBefore >= 0 && k.dir != 's' && k.dir != 'r') {
+    // the curvature of turns to the near side helps rather than restricts the check for link leaders
+    if (internalLaneBefore >= 0 && k.dir != 's' && k.dir != (lefthand ? 'l' : 'r')) {
         const double angle = std::fabs(geom::angleDiff(geom::angleAt2D(lanes[normalPredecessorLane(k.laneBefore)].shape, -2),
                                                        geom::angleAt2D(lanes[k.lane].shape, 0)));
         if (angle > 0) {

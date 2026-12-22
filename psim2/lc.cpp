@@ -39,7 +39,7 @@ double Sim::lcPatchSpeed(int v, double min, double wanted, double max) {
     bool gotOne = false;
     if (lc.leadingBlockerLength != 0) {
         const double space = lc.leftSpace - lc.leadingBlockerLength - POSITION_EPS;
-        if (space > 0 && (!isInternal(kin[v].lane) || net.edges[curEdge(v)].roundabout)) {
+        if (space > 0 && (!isInternal(kin[v].lane) || net.edges[net.lanes[kin[v].lane].edge].roundabout)) {
             const double vMinEmergency = cfMinNextSpeedEmergency(v, kin[v].speed);
             const double safe = cfStopSpeed(v, kin[v].speed, space, -1, cf::CalcReason::LANE_CHANGE);
             max = std::min(max, std::max(safe, vMinEmergency));
@@ -127,6 +127,31 @@ void Sim::lcPrepareStep(int v) {
     lc.leftSpace = 0;
     lc.advices.clear();
     lc.dontBrake = false;
+    const VType& t = vt(v);
+    if (t.lcSigma > 0 && !lc.isChangingLanes()) {
+        // disturb the lateral position directly
+        Kin& k = kin[v];
+        const double maxDist = SPEED2DIST(t.maxSpeedLat);
+        const double overlap = lateralOverlap(v, k.posLat, k.lane);
+        double scaledDelta;
+        if (overlap > 0) {
+            // return to within the lane boundary
+            scaledDelta = std::min(overlap, maxDist);
+            if (k.posLat > 0) scaledDelta *= -1;
+        } else {
+            // random drift: OUProcess::step scaled with the relative speed
+            const double dt = actionStepLengthSecs(v);
+            const double timeScale = std::max(NUMERICAL_EPS, (1 - t.lcSigma) * 100);
+            uint64_t draw = 0;
+            const double normal = randNormPolar(0, 1, [&]() { return rand01(opt.seed, (uint64_t)v * 1024 + draw++, (uint64_t)step, RP_LC_SIGMA); });
+            const double drift = std::exp(-dt / timeScale) * k.posLat + t.lcSigma * std::sqrt(2 * dt / timeScale) * normal - k.posLat;
+            scaledDelta = std::max(std::min(drift, maxDist), -maxDist) * k.speed / net.lanes[k.lane].speed;
+        }
+        k.posLat += scaledDelta;
+        lc.speedLat = DIST2SPEED(scaledDelta);
+    } else if (opt.laneChangeDuration > 0 && !lc.isChangingLanes()) {
+        lc.speedLat = 0;  // MSAbstractLaneChangeModel::resetSpeedLat
+    }
 }
 
 // MSLCM_LC2013::computeSpeedLat (MSAbstractLaneChangeModel::computeSpeedLat bounded by lcMaxSpeedLatStanding and
@@ -224,8 +249,7 @@ Time Sim::lcRemainingTime(int v) const {
 // MSAbstractLaneChangeModel::endLaneChangeManeuver (+ MSVehicle::fixPosition)
 void Sim::endLaneChangeManeuver(int v) {
     LCState& lc = veh[v].lc;
-    lc.completion = 1;
-    lc.speedLat = 0;
+    lc.completion = 1;  // (the lateral speed of this step stays until lcPrepareStep)
     Kin& k = kin[v];
     k.shadowLane = -1;  // cleanupShadowLane (the partial occupations follow in rebuildPartials)
     k.shadowFurther.clear();
@@ -398,14 +422,25 @@ void Sim::computeEdgeLevels() {
     }
 }
 
+// the distance a vehicle can drive without a lane change
+double Sim::lcDistToLaneEnd(int v) const {
+    const std::vector<LaneQ>& best = bestLanesOf(v);
+    return best[std::min((int)best.size() - 1, net.lanes[kin[v].lane].index)].length - kin[v].pos;
+}
+
 void Sim::applyLCMessage(const LCMessage& m) {
     LCState& lc = veh[m.receiver].lc;
     if (m.kind == 0) {
-        lc.advices.push_back({SPEED2ACCEL(m.value - kin[m.receiver].speed), LCA_CHANGE_TO_HELP});
+        if (acceptsAdvice(m.receiver, m.value)) {
+            lc.advices.push_back({SPEED2ACCEL(m.value - kin[m.receiver].speed), LCA_CHANGE_TO_HELP});
+        }
         lc.ownState |= m.flags;
         lcStateSnap[m.receiver] = lc.ownState;
     } else {
         lc.leadingBlockerLength = std::max(m.value, lc.leadingBlockerLength);
+        if (m.flags != 0) {
+            lc.leftSpace = lcDistToLaneEnd(m.receiver);
+        }
     }
 }
 
@@ -414,6 +449,10 @@ static double lcClock() {
 }
 
 void Sim::changeLanes() {
+    struct AnyOwner {
+        explicit AnyOwner(bool on) { cfAnyOwner = on; }
+        ~AnyOwner() { cfAnyOwner = false; }
+    } anyOwner(opt.sumoOrder);
     const double c0 = lcClock();
     collectOccupiedLanes(lcOccupied);
     // stages: colors (default), one stage with all edges (--lc-single), levels
@@ -699,6 +738,9 @@ void Sim::changeLanes() {
                 const int re = net.lanes[kinSnap[m.receiver].lane].edge;
                 if (schedPos[re] > (int)k) {
                     pendingMsgs[re].push_back(m);
+                    if (m.kind == 1 && m.flags != 0) {
+                        lcLeftSpaceSnap[m.receiver] = lcDistToLaneEnd(m.receiver);
+                    }
                 } else {
                     applyLCMessage(m);
                 }
@@ -722,7 +764,7 @@ void Sim::changeLanes() {
 }
 
 // partial occupants of the lanes the vehicles that changed lanes left or entered with their back
-// (the same lists as rebuildPartials: ordered by position on the lane, then by vehicle index)
+// (the same lists as rebuildPartials: ordered by the position of their backs, then by vehicle index)
 void Sim::updatePartials(const std::vector<int>& changed, std::vector<int>& affected) {
     std::sort(affected.begin(), affected.end());
     affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
@@ -749,7 +791,7 @@ void Sim::updatePartials(const std::vector<int>& changed, std::vector<int>& affe
         }
         std::sort(p.begin(), p.end());
         if (p.size() > 1) {
-            std::stable_sort(p.begin(), p.end(), [&](int a, int b) { return positionOnLane(a, l) < positionOnLane(b, l); });
+            std::stable_sort(p.begin(), p.end(), [&](int a, int b) { return backPositionOnLane(a, l) < backPositionOnLane(b, l); });
         }
     }
 }

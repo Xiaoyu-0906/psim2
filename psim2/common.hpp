@@ -31,11 +31,12 @@ constexpr Time NO_EVENT = std::numeric_limits<Time>::min();  // (no event schedu
 inline constexpr Time TIME2STEPS(double x) { return static_cast<Time>(x * 1000. + (x >= 0 ? 0.5 : -0.5)); }
 inline constexpr double STEPS2TIME(Time x) { return static_cast<double>(x) / 1000.; }
 
-inline double ACCEL2SPEED(double x) { return x * TS; }
-inline double SPEED2DIST(double x) { return x * TS; }
-inline double DIST2SPEED(double x) { return x / TS; }
-inline double ACCEL2DIST(double x) { return x * TS * TS; }
-inline double SPEED2ACCEL(double x) { return x / TS; }
+// macros like in SUMO: the compiler can then combine them with the rest of the expression in the same places
+#define ACCEL2SPEED(x) ((x) * TS)
+#define SPEED2DIST(x) ((x) * TS)
+#define DIST2SPEED(x) ((x) / TS)
+#define ACCEL2DIST(x) ((x) * TS * TS)
+#define SPEED2ACCEL(x) ((x) / TS)
 
 // ---- constants (SUMO config.h / StdDefs.h / MSVehicle.cpp) -----------------
 constexpr double NUMERICAL_EPS = 0.001;
@@ -131,6 +132,8 @@ enum RandPurpose : uint64_t {
     RP_LC_SIGMA = 27,           // lcSigma lateral drift of the sublane model (vehicle and step)
     RP_DEPART_POSLAT = 28,      // departPosLat="random" / "random_free", per insertion attempt
     RP_DEPART_FACTOR = 29,      // minimum factor at insertion (MSEdge::validateDepartSpeed)
+    RP_ROUTEDIST = 30,          // routeDistribution, once per vehicle
+    RP_LC_CONTRIGHT = 31,       // lcContRight, per comparison of two lanes (vehicle and step)
 };
 
 // RandHelper::randNorm (polar method), u() draws uniformly from [0, 1)

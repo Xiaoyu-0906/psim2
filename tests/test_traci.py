@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from tracicheck import HOME, session, traci, tc
+import test_sumo_cases as scenes
 
 EXAMPLE = ROOT / "examples/signal"
 LAUNCHER = ROOT / "tools/psim2-sumo"
@@ -99,6 +100,39 @@ class ControlTest(unittest.TestCase):
                         trace.append([c.trafficlight.getPhase(light), c.trafficlight.getNextSwitch(light)])
                     results.append(trace)
             self.assertEqual(results[0], results[1])
+
+    def test_client_takes_over_a_program(self):
+        """phases, durations and states set by a client; the replaced program goes on in the background"""
+        def drive(folder, binary, options):
+            seen = []
+            with session(binary, ["-n", folder / "net.xml", "-r", folder / "cars.xml", "-a", folder / "add.xml", "--no-step-log", "--no-warnings", *options]) as c:
+                light = c.trafficlight
+                links = len(light.getRedYellowGreenState("c"))
+                calls = {17: (light.setPhase, 2), 25: (light.setPhaseDuration, 9), 52: (light.setPhaseDuration, 0), 60: (light.setPhase, 0),
+                         75: (light.setRedYellowGreenState, "rG" * (links // 2)), 83: (light.setRedYellowGreenState, "Gr" * (links // 2)),
+                         110: (light.setProgram, "rules"), 131: (light.setRedYellowGreenState, "r" * links), 139: (light.setProgram, "rules"),
+                         171: (light.setPhase, 3), 172: (light.setPhaseDuration, 6), 200: (light.setRedYellowGreenState, "G" * links),
+                         260: (light.setProgram, "rules")}
+                for second in range(1, 330):
+                    c.simulationStep()
+                    if second in calls:
+                        call, value = calls[second]
+                        call("c", value)
+                    seen.append([getter("c") for getter in (light.getProgram, light.getPhase, light.getNextSwitch, light.getSpentDuration, light.getPhaseName,
+                                                            light.getPhaseDuration, light.getRedYellowGreenState)]
+                                + [(v, round(c.vehicle.getLanePosition(v), 2), round(c.vehicle.getSpeed(v), 2)) for v in sorted(c.vehicle.getIDList())])
+            return seen
+
+        programs = {"actuated": scenes.program(""), "with detectors": scenes.LOOPS + scenes.program("", params='<param key="Wc_0" value="far"/><param key="max-gap" value="2.5"/>'),
+                    "fixed times": scenes.program("").replace('type="actuated"', 'type="static"')}
+        for name, additional in programs.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                scenes.cross(folder, "--tls.set", "c")
+                (folder / "cars.xml").write_text(scenes.TRAFFIC)
+                (folder / "add.xml").write_text(f"<additional>{scenes.TestSumoCases.fill(folder, additional).replace('<phase duration="30"', '<phase name="main street" duration="30"')}</additional>")
+                expected = drive(folder, HOME / "bin/sumo", [])
+                self.assertEqual(drive(folder, LAUNCHER, ["--psim2.sumo-order"]), expected)
 
     def test_broken_client_keeps_outputs_readable(self):
         # sumo closes its XML outputs when a client breaks off inside a message. A crashed

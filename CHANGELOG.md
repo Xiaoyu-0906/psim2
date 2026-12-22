@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Model corrections
+
+Vehicle positions were compared with SUMO 1.28.0 second by second while both programs drew the same random numbers. The comparison led to the following corrections. Most of them concern particular road layouts, settings or car-following models.
+
+- Junctions: use SUMO's order of turning directions when vehicles from the same street meet, and look at the roundabout a vehicle is in instead of the street before it. Consider oncoming vehicles on lanes that both directions use. Order vehicles at all-way stops whose lights are off, and allow the lane changes that SUMO allows there. Apply `jmExtraGap`, `jmAdvance` and the stop line offsets of lanes and edges.
+- Insertion: check the arrival speed, an unsafe junction behind the end of the route and slower lanes ahead. Restore the lateral state of a vehicle that returns after a teleport and keep its gap to the vehicle behind.
+- Lane changes: apply the acceleration lane rule, `lcContRight`, `lcSigma` and negative `lcCooperativeSpeed`. Show a vehicle whose rear is still inside a junction to its new neighbors at once. Pass on the space that a blocked vehicle needs in the same step. Order vehicles that enter a lane in the same second by their rear ends. Mirror lane permissions and turning radii in left-hand networks. Let a vehicle finish a continuous change before the neighboring lane ends.
+- Sublane model: reserve the target lane when drivers react less often than the time step. Ignore negative advised speeds. Use the heading of vehicles that move sideways.
+- Car-following: correct the slope in KraussPS and the behavior of Daniel1, KraussOrig1, SmartSK, BKerner, EIDM, ACC and CACC when vehicles overlap, stand still or have a changing leader.
+- Rerouting: take the stops of the new route, use the latest travel times at the first rerouting and notice rerouters on edges that a vehicle passes within one step. Keep a lane closed until the last of several overlapping closings ends, and replan the vehicles that a closing affects.
+- Pedestrians: judge vehicles by their lateral position and cross without priority only when vehicles leave enough time. Vehicles yield to pedestrians according to their own lateral position.
+- Rail: reverse a train at the end of the line in the same step as SUMO.
+- Bus stops: respect stops that vehicles may not pass on the right.
+- Inputs that had been skipped without a message: `routeDistribution`, and `timeToTeleport` and `timeToTeleportBidi` of a vehicle type.
+
+### Traffic lights
+
+- Run the complete actuated logic of SUMO: conditions, assignments and functions, `earlyTarget` and `finalTarget`, several possible next phases, coordination, minimum and maximum green times of single links, detectors of additional files and the jam threshold. Lane-area detectors and arrival delays in conditions are reported as errors.
+- Let the program that a client replaced run on in the background, so that `setProgram` returns to its current phase. Add `getSpentDuration` and `getPhaseName`.
+
+### Messages
+
+- Stop with SUMO's message when the route of a departing vehicle is not connected or uses an edge closed to it. Previously the vehicle waited at the gap until it was teleported. `--ignore-route-errors` keeps that behavior.
+- Report vehicle devices that psim2 lacks instead of ignoring them. Warn about roads that both directions share, overtaking on the opposite side and rerouters for walking persons. Repeat the messages of the conversion at every run, also when the converted scene comes from the cache.
+- Write persons and containers in the FCD output in SUMO's order.
+
 ### Compatibility checks
 
 - Report an occupied TraCI port with the SUMO error description, the operating system's error text and the local address and port.
@@ -10,6 +36,7 @@
 
 ### Checkpoints
 
+- Apply the settings of the run that loads a state, including `--seed` and `--edits`. Report settings that cannot change at that point. Raise the size limit from 512 to 2047 MiB, which is enough for the whole of Berlin.
 - Preserve redefined defaults, speed distributions, model settings, waiting and lane-change history, trip measurements and route flags in SUMO snapshots. Keep motion values at high precision unless rounding was requested. Exclude per-worker scratch lists from native saves.
 
 - Save and load microscopic state on the command line and through the simulation domain in both TraCI transports. See [checkpoints](docs/STATE.md) for the SUMO snapshot subset, required input identity and output boundaries.

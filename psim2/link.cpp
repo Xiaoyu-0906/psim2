@@ -136,14 +136,60 @@ bool Sim::opened(int link, Time arrivalTime, double arrivalSpeed, double leaveSp
     } else if (k.state == LS_STOP && waitingTime < TIME2STEPS(wt != nullptr && wt->jmStopSignWait >= 0 ? wt->jmStopSignWait : TS)) {
         return false;
     }
+    // a lane that is also used in the other direction
+    if (net.lanes[k.lane].bidi >= 0 && !oncomingAllows(link, arrivalTime, lt, arrivalSpeed, leaveSpeed, decel, ego)) {
+        return false;
+    }
     const bool lastWasContRed = net.lastWasContState(link, LS_RED);
-    for (int foe : k.foeLinks) {
+    const bool allwayStopOff = k.allwayStopOff && net.links[net.correspondingEntryLink(link)].state == LS_ALLWAY_STOP;
+    for (int foe : allwayStopOff ? k.offFoeLinks : k.foeLinks) {
         if (blockedAtTime(foe, arrivalTime, lt, arrivalSpeed, leaveSpeed, k.lane == net.links[foe].lane, imp, decel,
                           waitingTime, ego, lastWasContRed, collectFoes, dist, egoPerson)) {
             return false;
         }
     }
     return collectFoes == nullptr || collectFoes->empty();
+}
+
+// MSLink::opened: oncoming vehicles on a lane that is used in both directions, or about to enter it with precedence
+// (the condition of the sublane model is SUMO's)
+bool Sim::oncomingAllows(int link, Time arrivalTime, Time lt, double arrivalSpeed, double leaveSpeed, double decel, int ego) const {
+    const Link& k = net.links[link];
+    const int bidi = net.lanes[k.lane].bidi;
+    const double laneWidth = net.lanes[k.lane].width;
+    double oncomingWidth = 0;
+    bool occupied = false;
+    for (int u : lanes[bidi].vehs) {
+        // (the vehicles at the start of the step; in SUMO's order some of them left the lane already)
+        if (!opt.sumoOrder || (kin[u].lane == bidi && !hasArrivedInternal(u))) {
+            occupied = true;
+            oncomingWidth = std::max(oncomingWidth, vt(u).width);
+        }
+    }
+    if (occupied && (ego < 0 || (latRes > 0 ? vt(ego).width + oncomingWidth + latRes < laneWidth : oncomingWidth > 0))) {
+        return false;
+    }
+    const int before = k.laneBefore;
+    const int priority = net.edges[net.lanes[before].edge].priority;
+    for (const IncomingLane& in : net.lanes[bidi].incoming) {
+        const int foePriority = net.edges[net.lanes[in.lane].edge].priority;
+        if (foePriority < priority || (foePriority == priority && net.lanes[in.lane].id <= net.lanes[before].id)) {
+            continue;
+        }
+        std::vector<int> foes;
+        const bool blocked = blockedAtTime(in.link, arrivalTime, lt, arrivalSpeed, leaveSpeed, false, 0, decel, 0, ego, false,
+                                           latRes > 0 ? &foes : nullptr);
+        if (blocked || !foes.empty()) {
+            oncomingWidth = 0;
+            for (int u : foes) {
+                oncomingWidth = std::max(oncomingWidth, vt(u).width);
+            }
+            if (latRes <= 0 || (ego >= 0 && vt(ego).width + oncomingWidth + latRes < laneWidth)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool Sim::blockedAtTime(int link, Time arrivalTime, Time lt, double arrivalSpeed, double leaveSpeed, bool sameTargetLane,
@@ -448,19 +494,21 @@ std::pair<int, int> Sim::firstApproachingFoe(int link, int wrapAround) const {
 // MSLink::getLeaderInfo. ego < 0: query of the pedestrian model (vehicles approaching the crossing point of
 // a crossing's exit link; gap = distance of the vehicle's back to the crossing point). Pedestrians found
 // for a vehicle are returned with veh = -1.
-// the order of SUMO's LinkDirection enum (STRAIGHT, TURN, TURN_LEFTHAND, LEFT, RIGHT, PARTLEFT, PARTRIGHT, NODIR)
+// the order of SUMO's LinkDirection: from the right to the left, then the turnarounds
 static int dirRank(char dir) {
     switch (dir) {
-        case 's': return 0;
-        case 't': return 1;
-        case 'T': return 2;
-        case 'l': return 3;
-        case 'r': return 4;
-        case 'L': return 5;
-        case 'R': return 6;
+        case 'r': return 0;
+        case 'R': return 1;
+        case 's': return 2;
+        case 'L': return 3;
+        case 'l': return 4;
+        case 't': return 5;
+        case 'T': return 6;
         default: return 7;
     }
 }
+
+thread_local Sim::LiveLanes* Sim::liveLanes = nullptr;
 
 void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& result, bool computeLC, bool isShadowLink) const {
     result.clear();
@@ -478,10 +526,27 @@ void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& re
     const bool thisInternalJunctionLink = k.isInternalJunctionLink();
     const bool exitAfterInternalJunction = net.isExitLinkAfterInternalJunction(link);
     const bool withPersons = ego >= 0 && !persons.empty();
+    LiveLanes* const live = computeLC ? liveLanes : nullptr;
+    thread_local std::vector<int> occupants;
+    auto forOccupants = [&](int lane, auto f) {
+        if (live == nullptr || !live->touched(lane)) {
+            anyVehicles(lane, f);
+            return;
+        }
+        for (int u : occupants) {
+            if (!f(u)) {
+                return;
+            }
+        }
+    };
     for (int i = 0; i < (int)k.foeLanes.size(); ++i) {
         const int foeLane = k.foeLanes[i];
+        const bool touched = live != nullptr && live->touched(foeLane);
+        if (touched) {
+            live->occupants(foeLane, occupants);
+        }
         // nothing to find on an empty foe lane (most foe lanes are)
-        if (lanes[foeLane].vehs.empty() && lanes[foeLane].partials.empty()
+        if ((touched ? occupants.empty() : lanes[foeLane].vehs.empty() && lanes[foeLane].partials.empty())
                 && (!withPersons || (pedsOnLane[foeLane].empty()
                                      && (!net.lanes[foeLane].crossing || approachingPersons[net.lanes[foeLane].incoming[0].link].empty())))) {
             continue;
@@ -516,9 +581,9 @@ void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& re
         }
         const double l2 = ego >= 0 ? et->length + 2 : 0;
         const double sagitta = ego >= 0 && k.radius != DMAX ? k.radius - std::sqrt(k.radius * k.radius - 0.25 * l2 * l2) : 0;
-        anyVehicles(foeLane, [&](int leader) {
+        forOccupants(foeLane, [&](int leader) {
             const VType& lt = vt(leader);
-            const double leaderBack = backPositionOnLane(leader, foeLane);
+            const double leaderBack = backPositionOnLane(leader, foeLane) - (ego >= 0 ? et->jmExtraGap : 0);
             const double leaderBackDist = foeDistToCrossing - leaderBack;
             const bool pastTheCrossingPoint = leaderBackDist + foeCrossingWidth + sagitta < 0;
             const bool enteredTheCrossingPoint = leaderBackDist < lt.length;
@@ -624,7 +689,8 @@ void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& re
                     }
                     gap = distToCrossing - et->minGap - leaderBackDist2 - foeCrossingWidth;
                 }
-                const bool stopAsap = isFrontOnLane(leader, foeLane) ? cannotIgnore : (sameTarget || sameSource);
+                const bool stopAsap = (isFrontOnLane(leader, foeLane) ? cannotIgnore : (sameTarget || sameSource))
+                                      || (ego >= 0 && et->jmAdvance == 0);
                 const int flags = (fromLeft ? LL_FROM_LEFT : 0) | (inTheWay ? LL_IN_THE_WAY : 0) | (sameSource ? LL_SAME_SOURCE : 0)
                                   | (sameTarget ? LL_SAME_TARGET : 0);
                 if (!jmIgnoresFoe(ego, leader)) {
@@ -637,7 +703,9 @@ void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& re
             // crossing pedestrians (keep driving if already on top of the crossing)
             const double distToPeds = distToCrossing - et->jmStoplineCrossingGap;
             const double vehWidth = et->width + PED_SAFETY_GAP;
-            const double vehCenter = foeDistToCrossing + net.lanes[k.laneBefore].width * 0.5;  // lateral position 0
+            // whether the crossing is met on the way into or out of the junction
+            const bool wayIn = k.conflicts[i].lengthBehindCrossing < net.lanes[k.laneBefore].length * 0.5;
+            const double vehCenter = foeDistToCrossing + net.lanes[k.laneBefore].width * 0.5 + KV(ego).posLat * (wayIn ? -1 : 1);
             if (distToPeds >= -PED_SAFETY_GAP && blockedAtDist(foeLane, vehCenter, vehWidth, et->jmCrossingGap, ego)) {
                 result.push_back({-1, -1, distToPeds, 0});
             } else if (net.lanes[foeLane].crossing && isInternal(KV(ego).lane)
@@ -664,12 +732,15 @@ void Sim::leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& re
     if (latRes > 0 && ego >= 0 && !isShadowLink) {
         // foes on the same edge whose paths cross
         for (int foeLane : k.sublaneFoeLanes) {
-            anyVehicles(foeLane, [&](int leader) {
+            if (live != nullptr && live->touched(foeLane)) {
+                live->occupants(foeLane, occupants);
+            }
+            forOccupants(foeLane, [&](int leader) {
                 if (leader == ego || !isInternal(KV(leader).lane)) {
                     return true;  // (a leader on a normal lane is past the conflict point)
                 }
                 const double maxLength = std::max(net.lanes[k.internalLaneBefore].length, net.lanes[foeLane].length);
-                const double gap = dist - maxLength - et->minGap + backPositionOnLane(leader, foeLane);
+                const double gap = dist - maxLength - et->minGap + backPositionOnLane(leader, foeLane) - et->jmExtraGap;
                 if (gap < -(et->minGap + vt(leader).length)) {
                     return true;  // ego is ahead of the leader
                 }
@@ -693,7 +764,8 @@ void Sim::checkWalkingAreaFoe(int ego, int link, int foeLane, std::vector<LinkLe
         return;
     }
     const VType& et = vt(ego);
-    const Shape& egoPath = net.lanes[net.links[link].internalLaneBefore].shape;  // lateral position 0
+    Shape egoPath = net.lanes[net.links[link].internalLaneBefore].shape;
+    if (KV(ego).posLat != 0) geom::move2side(egoPath, (net.lefthand ? 1 : -1) * KV(ego).posLat);
     const Pos egoPos = vehPosition(ego);
     const double egoAngle = vehAngle(ego);
     // MSLink::isInFront

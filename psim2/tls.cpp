@@ -1,22 +1,17 @@
 // Traffic lights (static and actuated) and the induction loops that drive
 // actuation. Ported from SUMO 1.28: NLJunctionControlBuilder::closeTrafficLightLogic
 // (initial phase from the offset), MSTrafficLightLogic::SwitchCommand,
-// MSSimpleTrafficLightLogic::trySwitch, MSActuatedTrafficLightLogic (init,
-// trySwitch, gapControl, duration; the default algorithm without 'next'
-// phases, switching rules or per-link min/max green) and MSInductLoop
-// (notifyMove, notifyEnter, notifyLeave, getTimeSinceLastDetection).
+// MSSimpleTrafficLightLogic::trySwitch and MSInductLoop (notifyMove, notifyEnter,
+// notifyLeave, getTimeSinceLastDetection). Actuated programs: actuated.cpp.
 //
 // Detector updates are produced as events in the move phase (each lane task
 // writes its own buffer) and applied afterwards in a fixed order.
 #include <cstdio>
-#include <set>
 #include <string_view>
 
-#include "model.hpp"
+#include "actuated.hpp"
 
 namespace ps {
-
-constexpr double DEFAULT_LENGTH_WITH_GAP = 7.5;
 
 void Sim::setTLSignals(int t) {
     const TLSDef& d = net.tls[t];
@@ -34,30 +29,6 @@ void Sim::setTLSignals(int t) {
             }
         }
     }
-}
-
-static bool weakConflict(const Network& net, const TLSDef& d, int tlIndex, const std::string& state) {
-    for (int link : d.links[tlIndex]) {
-        const int linkIndex = net.links[link].index;
-        const int junction = net.links[link].junction;
-        for (int i = 0; i < (int)d.links.size(); i++) {
-            if (i == tlIndex) {
-                continue;
-            }
-            if (state[i] == LS_GREEN_MAJOR || state[i] == LS_GREEN_MINOR) {
-                for (int foe : d.links[i]) {
-                    if (junction == net.links[foe].junction) {
-                        const Junction& J = net.junctions[junction];
-                        if (J.foesTest(linkIndex, net.links[foe].index) && net.links[foe].permissions != 0
-                                && net.lanes[net.links[foe].laneBefore].edge != net.lanes[net.links[link].laneBefore].edge) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return true;
 }
 
 // Diagnostics adapted from SUMO 1.28 MSTrafficLightLogic::init (EPL-2.0).
@@ -95,12 +66,31 @@ void Sim::warnSignalProgram(const TLSDef& d, const std::string& program,
     }
 }
 
+// the phase of a program at the given time and how long it has been running (NLJunctionControlBuilder::closeTrafficLightLogic)
+static std::pair<int, Time> initialPhase(const SignalProgram& p, Time now) {
+    Time cycle = 0;
+    for (const Phase& phase : p.phases) cycle += phase.duration;
+    Time time = (now + (p.offset >= 0 ? cycle - p.offset % cycle : -p.offset % cycle)) % cycle;
+    int step = 0;
+    while (time >= p.phases[step].duration) time -= p.phases[step++].duration;
+    return {step, time};
+}
+
 void Sim::initTLS() {
     // psim2net keeps the last definition active. NLJunctionControlBuilder
     // checks the programs in definition order, regardless of which is active.
     for (const TLSDef& d : net.tls) {
         for (const auto& p : d.alternatives) warnSignalProgram(d, p.programID, p.phases);
         warnSignalProgram(d, d.programID, d.phases);
+        // MSEdge::allowsLaneChanging: not behind a signal that asks to stop first when the network is loaded
+        const SignalProgram& own = d.alternatives.empty() ? d : d.alternatives.front();
+        if (own.phases.empty()) continue;
+        const std::string& state = own.phases[initialPhase(own, now).first].state;
+        for (size_t i = 0; i < d.links.size() && i < state.size(); ++i) {
+            for (int l : d.links[i]) {
+                if (state[i] == LS_STOP && net.links[l].via >= 0) net.edges[net.lanes[net.links[l].via].edge].allowsChanging = false;
+            }
+        }
     }
     {
         // MSTLLogicControl::switchOffAll (--tls.all-off: all logics but rail signals) and the program "off":
@@ -137,232 +127,25 @@ void Sim::initTLS() {
             initRailCrossing(t);
             continue;
         }
-        r.lastSwitch.assign(d.phases.size(), 0);
-        r.lastEnd.assign(d.phases.size(), 0);
-        // initial step and first switch (NLJunctionControlBuilder::closeTrafficLightLogic)
-        Time absDuration = 0;
-        for (const Phase& p : d.phases) {
-            absDuration += p.duration;
-        }
-        Time offset;
-        if (d.offset >= 0) {
-            offset = (now + absDuration - (d.offset % absDuration)) % absDuration;
-        } else {
-            offset = (now + ((-d.offset) % absDuration)) % absDuration;
-        }
-        int step = 0;
-        while (offset >= d.phases[step].duration) {
-            offset -= d.phases[step].duration;
-            step++;
-        }
+        r.lastSwitch.assign(d.phases.size(), now - 1);
+        r.lastEnd.assign(d.phases.size(), -1);
+        // initial step and first switch
+        const auto [step, offset] = initialPhase(d, now);
         r.step = step;
         r.nextSwitch = d.phases[step].duration - offset + now;
         r.lastSwitch[step] = now;
         // MSTLLogicControl::TLSLogicVariants::addLogic: links whose state in the net file differs from the
         // initial phase change state at the begin time (MSLink::setTLState)
         setTLSignals(t);
-        if (d.type != "actuated") {
-            continue;
-        }
-        // MSActuatedTrafficLightLogic constructor / init; the first switch is
+        // MSSimpleTrafficLightLogic and MSActuatedTrafficLightLogic: the first switch of an actuated program is
         // scheduled after the minimum duration of the initial phase
-        r.nextSwitch = d.phases[step].minDur + now;
-        r.actuated = true;
-        r.maxGap = std::stod(d.param("max-gap", "3.0"));
-        r.jamThreshold = std::stod(d.param("jam-threshold", "-1"));
-        r.passingTime = std::stod(d.param("passing-time", "1.9"));
-        r.detectorGap = std::stod(d.param("detector-gap", "2.0"));
-        r.inactiveThreshold = TIME2STEPS(std::stod(d.param("inactive-threshold", "180")));
-        const double detLength = std::stod(d.param("detector-length", "0"));
-        const int numLinks = (int)d.links.size();
-        auto minimumMinDuration = [&](int lane) {
-            Time result = std::numeric_limits<Time>::max();
-            for (int pI = 0; pI < (int)d.phases.size(); pI++) {
-                const Phase& ph = d.phases[pI];
-                for (int i = 0; i < (int)ph.state.size(); i++) {
-                    if ((ph.state[i] == LS_GREEN_MAJOR || ph.state[i] == LS_GREEN_MINOR) && i < numLinks) {
-                        for (int cand : d.lanes[i]) {
-                            if (cand == lane && ph.isActuated()) {
-                                result = std::min(result, ph.minDur);
-                            }
-                        }
-                    }
-                }
-            }
-            return result;
-        };
-        std::vector<std::pair<int, int>> laneLoop;  // (lane, loop info index)
-        auto loopOfLane = [&](int lane) {
-            for (const auto& p : laneLoop) {
-                if (p.first == lane) {
-                    return p.second;
-                }
-            }
-            return -1;
-        };
-        for (int i = 0; i < numLinks; ++i) {
-            for (int lane : d.lanes[i]) {
-                // noVehicles: no detectors on green verges, sidewalks and walking areas
-                if ((net.lanes[lane].permissions & VC_ALL) == 0 || (net.lanes[lane].permissions & VC_ALL) == VC_PEDESTRIAN) {
-                    continue;
-                }
-                if (loopOfLane(lane) >= 0) {
-                    continue;
-                }
-                const Time minDur = minimumMinDuration(lane);
-                if (minDur == std::numeric_limits<Time>::max()) {
-                    continue;
-                }
-                const double length = net.lanes[lane].length;
-                const double speed = net.lanes[lane].speed;
-                const double inductLoopPosition = std::min(r.detectorGap * speed, (STEPS2TIME(minDur) / r.passingTime + 0.5) * DEFAULT_LENGTH_WITH_GAP);
-                double ilpos = length - inductLoopPosition;
-                int placementLane = lane;
-                while (ilpos < 0 && net.lanes[placementLane].incoming.size() == 1
-                        && net.links[net.correspondingEntryLink(net.lanes[placementLane].incoming.front().link)].tls < 0) {
-                    placementLane = net.lanes[placementLane].logicalPred;
-                    ilpos += net.lanes[placementLane].length;
-                }
-                if (ilpos < 0) {
-                    ilpos = 0;
-                }
-                InductLoop loop;
-                loop.lane = placementLane;
-                loop.pos = ilpos;
-                loop.endPos = ilpos + detLength;
-                loop.lastLeaveTime = STEPS2TIME(now);
-                const int li = (int)loops.size();
-                loops.push_back(loop);
-                laneLoops[placementLane].push_back(li);
-                InductLoopInfo info;
-                info.loop = li;
-                info.lane = lane;
-                info.maxGap = r.maxGap;
-                info.jamThreshold = r.jamThreshold;
-                info.servedPhase.assign(d.phases.size(), false);
-                laneLoop.push_back({lane, (int)r.loops.size()});
-                r.loops.push_back(info);
-            }
+        if (d.type == "actuated") {
+            r.nextSwitch = d.phases[step].minDur + now;
         }
-        // assign loops to phases
-        std::vector<bool> neverMajor(numLinks, true);
-        for (const Phase& ph : d.phases) {
-            for (int i = 0; i < numLinks; i++) {
-                if (ph.state[i] == LS_GREEN_MAJOR) {
-                    neverMajor[i] = false;
-                }
-            }
-        }
-        std::vector<bool> oneLane(numLinks, false);
-        std::vector<bool> turnaround(numLinks, true);
-        for (int i = 0; i < numLinks; i++) {
-            for (int lane : d.lanes[i]) {
-                int numMotorized = 0;
-                for (int l : net.edges[net.lanes[lane].edge].lanes) {
-                    if (net.lanes[l].permissions != 0) {
-                        numMotorized++;
-                    }
-                }
-                if (numMotorized == 1) {
-                    oneLane[i] = true;
-                    break;
-                }
-            }
-            for (int link : d.links[i]) {
-                if (!net.links[link].isTurnaround()) {
-                    turnaround[i] = false;
-                    break;
-                }
-            }
-        }
-        auto hasMajor = [&](const std::string& state, const std::vector<int>& lanesAt) {
-            for (int i = 0; i < (int)state.size() && i < numLinks; i++) {
-                if (state[i] == LS_GREEN_MAJOR) {
-                    for (int cand : d.lanes[i]) {
-                        for (int lane : lanesAt) {
-                            if (lane == cand) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-            return false;
-        };
-        for (int phaseIndex = 0; phaseIndex < (int)d.phases.size(); ++phaseIndex) {
-            const Phase& ph = d.phases[phaseIndex];
-            std::vector<int> loopsForPhase;
-            if (ph.isActuated()) {
-                std::set<int> greenLinks, greenLinksPermissive;
-                std::vector<std::pair<int, std::set<int>>> loopLinks;  // (loop info index, links)
-                auto loopLinksOf = [&](int li) -> std::set<int>& {
-                    for (auto& p : loopLinks) {
-                        if (p.first == li) {
-                            return p.second;
-                        }
-                    }
-                    loopLinks.push_back({li, {}});
-                    return loopLinks.back().second;
-                };
-                for (int i = 0; i < numLinks; i++) {
-                    if (ph.state[i] == LS_GREEN_MAJOR) {
-                        greenLinks.insert(i);
-                    } else if (ph.state[i] == LS_GREEN_MINOR) {
-                        if (((neverMajor[i] || turnaround[i]) && hasMajor(ph.state, d.lanes[i])) || oneLane[i] || weakConflict(net, d, i, ph.state)) {
-                            greenLinks.insert(i);
-                        } else {
-                            greenLinksPermissive.insert(i);
-                        }
-                    }
-                    for (int lane : d.lanes[i]) {
-                        const int li = loopOfLane(lane);
-                        if (li >= 0) {
-                            loopLinksOf(li).insert(i);
-                        }
-                    }
-                }
-                for (auto& item : loopLinks) {
-                    const InductLoopInfo& info = r.loops[item.first];
-                    bool usable = true;
-                    bool foundUsable = false;
-                    for (int j : item.second) {
-                        if (greenLinks.count(j) == 0 && (info.jamThreshold <= 0 || greenLinksPermissive.count(j) == 0)) {
-                            usable = false;
-                        } else {
-                            foundUsable = true;
-                        }
-                    }
-                    if (!usable && foundUsable && info.jamThreshold > 0) {
-                        usable = true;
-                    }
-                    if (usable && info.jamThreshold <= 0) {
-                        for (int link : net.lanes[info.lane].links) {
-                            if (net.links[link].isTurnaround()) {
-                                continue;
-                            }
-                            const int next = net.links[link].lane;
-                            const int nextLoop = loopOfLane(next);
-                            if (nextLoop >= 0) {
-                                for (int j : loopLinksOf(nextLoop)) {
-                                    if (greenLinks.count(j) == 0) {
-                                        usable = false;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (usable) {
-                        loopsForPhase.push_back(item.first);
-                    }
-                }
-                // MSActuatedTrafficLightLogic iterates a std::set<MSInductLoop*>; use loop creation order
-                std::sort(loopsForPhase.begin(), loopsForPhase.end());
-            }
-            for (int li : loopsForPhase) {
-                r.loops[li].servedPhase[phaseIndex] = true;
-            }
-            r.loopsForPhase.push_back(loopsForPhase);
+        Actuated signal(*this, t);
+        signal.initCycle();
+        if (d.type == "actuated") {
+            signal.init();
         }
     }
 }
@@ -375,64 +158,26 @@ double Sim::timeSinceLastDetection(int loop) const {
     return STEPS2TIME(now) - l.lastLeaveTime;
 }
 
-// MSActuatedTrafficLightLogic::trySwitch / MSSimpleTrafficLightLogic::trySwitch
+// MSSimpleTrafficLightLogic::trySwitch
 Time Sim::tlsTrySwitch(int t) {
-    const TLSDef& d = net.tls[t];
     TLSRT& r = tlsRT[t];
     if (r.railCrossing) {
         return railCrossingUpdate(t);
     }
-    if (!r.actuated) {
-        r.step = d.phases[r.step].next.empty() ? (r.step + 1) % (int)d.phases.size() : d.phases[r.step].next.front();
-        r.lastSwitch[r.step] = now;
-        return d.phases[r.step].duration;
+    if (r.actuated) {
+        return Actuated(*this, t).trySwitch();
     }
-    r.lastTrySwitchTime = now;
-    const int origStep = r.step;
-    Time actDuration = now - r.lastSwitch[r.step];
-    const Phase& cur = d.phases[r.step];
-    // gapControl
-    double detectionGap = DMAX;
-    if (cur.isGreenPhase() && !(actDuration >= cur.maxDur)) {
-        for (int li : r.loopsForPhase[r.step]) {
-            const double actualGap = timeSinceLastDetection(r.loops[li].loop);
-            if (actualGap < r.loops[li].maxGap) {
-                detectionGap = std::min(detectionGap, actualGap);
-            }
-        }
-    }
-    if (detectionGap < DMAX) {
-        // duration()
-        Time newDuration = cur.minDur - actDuration;
-        newDuration = std::max(std::max(newDuration, TIME2STEPS(r.detectorGap - detectionGap)), (Time)1);
-        if (newDuration % 1000 != 0) {
-            const Time totalDur = newDuration + actDuration;
-            newDuration = (totalDur / 1000 + 1) * 1000 - actDuration;
-        }
-        newDuration = std::min(newDuration, cur.maxDur - actDuration);
-        return newDuration;
-    }
-    const int nextStep = (r.step + 1) % (int)d.phases.size();
-    r.step = nextStep;
-    if (r.step != origStep) {
-        r.lastEnd[origStep] = now;
-        r.lastSwitch[r.step] = now;
-        actDuration = 0;
-    }
-    if (d.phases[r.step].isGreenPhase()) {
-        for (int li : r.loopsForPhase[r.step]) {
-            r.loops[li].lastGreenTime = now;
-        }
-    }
-    const Time minRetry = r.step != origStep ? 0 : TIME2STEPS(1);
-    return std::max(minRetry, d.phases[r.step].minDur - actDuration);
+    const TLSDef& d = net.tls[t];
+    r.step = d.phases[r.step].next.empty() ? (r.step + 1) % (int)d.phases.size() : d.phases[r.step].next.front();
+    r.lastSwitch[r.step] = now;
+    return d.phases[r.step].duration;
 }
 
 // begin-of-step traffic light switches (MSTrafficLightLogic::SwitchCommand::execute)
 // the switch commands are begin-of-step events: MSEventControl::execute runs an event scheduled within the
 // current step and reschedules it at its scheduled time plus the returned offset
 void Sim::tlsStep() {
-    for (int t = 0; t < (int)tlsRT.size(); ++t) {
+    auto run = [&](int t, bool active) {
         TLSRT& r = tlsRT[t];
         while (r.nextSwitch < now + DELTA_T) {
             const int step1 = r.step;
@@ -440,11 +185,31 @@ void Sim::tlsStep() {
             while (next == 0) {
                 next = tlsTrySwitch(t);
             }
-            if (r.step != step1) {
+            if (active && r.step != step1) {
                 setTLSignals(t);
             }
             r.nextSwitch += next;
         }
+    };
+    for (int t = 0; t < (int)tlsRT.size(); ++t) {
+        run(t, true);
+    }
+    // an actuated program that a client has replaced goes on in the background (one with fixed times is caught up when it returns)
+    for (auto& [key, program] : client.inactivePrograms) {
+        const int t = key.first;
+        TraciProgram& p = program;
+        if (!p.runtime.actuated || p.runtime.nextSwitch >= now + DELTA_T) {
+            continue;
+        }
+        auto exchange = [&] {
+            std::swap(net.tls[t].programID, p.id);
+            std::swap(net.tls[t].phases, p.phases);
+            std::swap(net.tls[t].params, p.params);
+            std::swap(tlsRT[t], p.runtime);
+        };
+        exchange();
+        run(t, false);
+        exchange();
     }
 }
 
@@ -457,13 +222,18 @@ const std::vector<int>& Sim::loopsOf(int v, int lane) const {
     return lane == x.aliasLane ? laneLoops[x.aliasLoopLane] : laneLoops[lane];
 }
 
+// MSDetectorFileOutput::vehicleApplies
+bool Sim::detects(const InductLoop& d, int v) const {
+    return d.vTypes.empty() || std::count(d.vTypes.begin(), d.vTypes.end(), vt(v).id) > 0;
+}
+
 // MSInductLoop::notifyMove; positions are relative to `lane`. The move phase
 // runs at simulation time `now` (SIMTIME)
 void Sim::loopNotifyMove(int v, int lane, double oldPos, double newPos, double newSpeed, std::vector<DetEvent>& ev) const {
     const double len = vt(v).length;
     for (int li : loopsOf(v, lane)) {
         const InductLoop& d = loops[li];
-        if (newPos < d.pos) {
+        if (!detects(d, v) || newPos < d.pos) {
             continue;
         }
         if (newPos >= d.pos && oldPos < d.pos) {
@@ -487,7 +257,7 @@ void Sim::loopNotifyMove(int v, int lane, double oldPos, double newPos, double n
 void Sim::loopNotifyEnter(int v, int lane, std::vector<DetEvent>& ev) const {
     for (int li : loopsOf(v, lane)) {
         const InductLoop& d = loops[li];
-        if (backPositionOnLane(v, lane) >= d.pos) {
+        if (!detects(d, v) || backPositionOnLane(v, lane) >= d.pos) {
             continue;
         }
         if (kin[v].pos >= d.pos) {

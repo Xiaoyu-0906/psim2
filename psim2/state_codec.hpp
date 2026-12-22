@@ -5,7 +5,8 @@
 #include <type_traits>
 
 namespace ps::state {
-constexpr size_t maxImage = 512u << 20;
+// Lengths travel through int and uint32_t (zlib, the image header). The whole of Berlin takes 564 MiB.
+constexpr size_t maxImage = 2047u << 20;
 
 inline void require(bool condition, const std::string& why) {
     if (!condition) throw std::runtime_error("state: " + why);
@@ -32,7 +33,7 @@ private:
             src += n;
             left -= n;
         } else {
-            if (n > maxImage - data.size()) throw std::runtime_error("state: checkpoint exceeds 512 MiB");
+            if (n > maxImage - data.size()) throw std::runtime_error("state: checkpoint exceeds 2047 MiB");
             data.append(p, n);
         }
     }

@@ -29,6 +29,20 @@ struct Pos {
 
 constexpr Pos INVALID_POS{INVALID_DOUBLE, INVALID_DOUBLE};  // Position::INVALID
 
+// a point with its elevation (all lengths along a lane are measured with it, like in SUMO)
+struct SpatialPos {
+    double x = 0, y = 0, z = 0;
+    double distanceTo(const SpatialPos& p) const { return std::sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) + (z - p.z) * (z - p.z)); }
+    double distanceTo2D(const SpatialPos& p) const { return std::sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y)); }
+    double slopeTo2D(const SpatialPos& o) const { return std::atan2(o.z - z, distanceTo2D(o)); }
+    SpatialPos operator+(const SpatialPos& o) const { return SpatialPos{x + o.x, y + o.y, z + o.z}; }
+    SpatialPos operator-(const SpatialPos& o) const { return SpatialPos{x - o.x, y - o.y, z - o.z}; }
+    SpatialPos operator*(double f) const { return SpatialPos{x * f, y * f, z * f}; }
+    bool operator==(const SpatialPos& o) const { return x == o.x && y == o.y && z == o.z; }
+    bool valid() const { return x != INVALID_DOUBLE; }
+};
+constexpr SpatialPos INVALID_SPATIAL_POS{INVALID_DOUBLE, INVALID_DOUBLE, INVALID_DOUBLE};
+
 using Shape = std::vector<Pos>;
 
 namespace geom {
@@ -95,8 +109,8 @@ inline double angleAt2D(const Shape& s, int pos) {
     return INVALID_DOUBLE;
 }
 
-// PositionVector::intersects(p11, p12, p21, p22, withinDist = 0, ...)
-inline bool intersects(const Pos& p11, const Pos& p12, const Pos& p21, const Pos& p22, double* x, double* y) {
+// PositionVector::intersects(p11, p12, p21, p22, withinDist, ...): the segments may be extended by withinDist
+inline bool intersects(const Pos& p11, const Pos& p12, const Pos& p21, const Pos& p22, double* x, double* y, double withinDist = 0) {
     const double eps = std::numeric_limits<double>::epsilon();
     const double denominator = (p22.y - p21.y) * (p12.x - p11.x) - (p22.x - p21.x) * (p12.y - p11.y);
     const double numera = (p22.x - p21.x) * (p11.y - p21.y) - (p22.y - p21.y) * (p11.x - p21.x);
@@ -143,8 +157,10 @@ inline bool intersects(const Pos& p11, const Pos& p12, const Pos& p21, const Pos
     if (std::fabs(p12.x - p22.x) < eps && std::fabs(p12.y - p22.y) < eps) {
         mua = 1.;
     } else {
+        const double offseta = withinDist / p11.distanceTo2D(p12);
+        const double offsetb = withinDist / p21.distanceTo2D(p22);
         const double mub = numerb / denominator;
-        if (mua < 0 || mua > 1 || mub < 0 || mub > 1) {
+        if (mua < -offseta || mua > 1 + offseta || mub < -offsetb || mub > 1 + offsetb) {
             return false;
         }
     }
@@ -474,12 +490,34 @@ inline Shape getSubpart(const Shape& s, double beginOffset, double endOffset) {
     return ret;
 }
 
-// PositionVector::move2side (2D, without the sharp angle warnings): shifted by amount to the right
+// PositionVector::removeDoublePoints(minDist, assertLength = true)
+inline void removeDoublePoints(Shape& s, double minDist) {
+    size_t last = 0;
+    for (size_t i = 1; i < s.size() && s.size() > 2;) {
+        if (!(s[last].distanceTo2D(s[i]) < minDist)) {
+            last = i++;
+        } else if (i + 1 == s.size()) {
+            s.erase(s.begin() + last);  // (the last point stays)
+            break;
+        } else {
+            s.erase(s.begin() + i);
+        }
+    }
+}
+
+inline double angleDiff(double a1, double a2);
+
+// PositionVector::move2side (2D, maxExtension = 100): shifted by amount to the right
 inline void move2side(Shape& s, double amount) {
-    if (s.size() < 2 || length2D(s) == 0 || amount == 0) {
+    if (s.size() < 2) {
+        return;
+    }
+    removeDoublePoints(s, 0.1);
+    if (length2D(s) == 0 || amount == 0) {
         return;
     }
     Shape shape;
+    std::vector<size_t> recheck;
     for (size_t i = 0; i < s.size(); ++i) {
         if (i == 0) {
             if (s[0] != s[1]) {
@@ -493,15 +531,40 @@ inline void move2side(Shape& s, double amount) {
             const Pos& from = s[i - 1];
             const Pos& me = s[i];
             const Pos& to = s[i + 1];
-            const Pos o1 = sideOffset(from, me, amount);
-            const Pos o2 = sideOffset(me, to, amount);
-            double x, y;
-            if (intersects(from - o1, me - o1, me - o2, to - o2, &x, &y)) {
-                shape.push_back(Pos{x, y});
+            const double next = me.distanceTo2D(to);
+            const double prev = from.distanceTo2D(me);
+            const Pos ahead = prev > 0 ? me + (me - from) * (next / prev) : me;
+            const double dev = ahead.distanceTo2D(to);
+            if (std::fabs(dev) < 0.1) {
+                shape.push_back(me - sideOffset(from, to, amount));  // nearly straight
+            } else if (std::fabs(dev - 2 * next) < 0.1) {
+                shape.push_back(prev > 0 ? me + (me - from) * (amount / prev) : me);  // turning back
             } else {
-                shape.push_back(me - sideOffset(from, to, amount));  // (parallel segments)
+                const Pos o1 = sideOffset(from, me, amount);
+                const Pos o2 = sideOffset(me, to, amount);
+                double x, y;
+                if (!intersects(from - o1, me - o1, me - o2, to - o2, &x, &y, 100)) {
+                    recheck.push_back(i);
+                    continue;
+                }
+                shape.push_back(Pos{x, y});
+            }
+            const double angle = angleDiff(from.angleTo2D(me), me.angleTo2D(to));
+            if (std::fabs(angle) > 0.001) {
+                const double radius = (prev + next) / angle;
+                if ((radius < 0 && -radius < amount * 1.8) || std::fabs(deg(angle)) > 170) {
+                    recheck.push_back(i);
+                }
             }
         }
+    }
+    if (!recheck.empty()) {
+        // leave out points that would be clipped
+        shape = s;
+        for (size_t i = recheck.size(); i-- > 0;) {
+            shape.erase(shape.begin() + recheck[i]);
+        }
+        move2side(shape, amount);
     }
     s = shape;
 }

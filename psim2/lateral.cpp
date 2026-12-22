@@ -143,8 +143,78 @@ double Sim::latOffset(int v, int lane) const {
             return latOffset(v, k.shadowLane) + ls.shadowFurtherPosLat[i] - k.posLat;
         }
     }
-    // (maneuver reservations on the further lanes' neighbors: not modelled)
+    // a maneuver reservation beside one of the further lanes
+    const double maneuverDist = maneuverDistOf(v);
+    if (maneuverDist != 0) {
+        const int dir = maneuverDist < 0 ? -1 : 1;
+        for (int i = 0; i < k.nFurther(); ++i) {
+            if (parallelLane(k.further[i], dir) == lane) {
+                return ls.furtherPosLat[i] - k.posLat + dir * 0.5 * (net.lanes[k.further[i]].width + L.width);
+            }
+        }
+    }
     return 0;
+}
+
+// MSAbstractLaneChangeModel::determineTargetLane: the neighboring lane that the lateral maneuver enters (-1: none, or
+// the vehicle is already its shadow)
+int Sim::targetLane(int v, int& dir) const {
+    dir = 0;
+    const double maneuverDist = maneuverDistOf(v);
+    if (maneuverDist == 0) {
+        return -1;
+    }
+    const Kin& k = KV(v);
+    const double halfVehWidth = 0.5 * vt(v).width;
+    const double halfLaneWidth = 0.5 * net.lanes[k.lane].width;
+    if (k.posLat - halfVehWidth + maneuverDist < -halfLaneWidth) {
+        dir = -1;
+    } else if (k.posLat + halfVehWidth + maneuverDist > halfLaneWidth) {
+        dir = 1;
+    } else {
+        return -1;
+    }
+    const int target = parallelLane(k.lane, dir);
+    return target == k.shadowLane ? -1 : target;
+}
+
+// MSAbstractLaneChangeModel::updateTargetLane, MSLane::sortManeuverReservations. The reservations follow from the
+// state after the last lane changes, so they are collected when the lane is planned.
+void Sim::maneuverReservations(int lane, std::vector<Reservation>& found) const {
+    found.clear();
+    const double length = net.lanes[lane].length;
+    for (int side = -1; side <= 1; side += 2) {
+        const int beside = parallelLane(lane, side);
+        if (beside < 0) {
+            continue;
+        }
+        int dir;
+        for (int v : lanes[beside].vehs) {
+            if (maneuverDistOf(v) != 0 && targetLane(v, dir) == lane) {
+                found.push_back({v, backPositionOnLane(v, lane)});
+            }
+        }
+        // further target lanes: the neighbors of the lanes behind the vehicle
+        for (int v : lanes[beside].partials) {
+            if (maneuverDistOf(v) == 0 || targetLane(v, dir) < 0 || dir != -side) {
+                continue;
+            }
+            const Kin& k = KV(v);
+            double leftLength = vt(v).length - k.pos;
+            for (int i = 0; i < k.nFurther(); ++i) {
+                const double furtherLength = net.lanes[k.further[i]].length;
+                leftLength -= furtherLength;
+                if (k.further[i] == beside) {
+                    const bool last = i + 1 == k.nFurther();
+                    found.push_back({v, !last ? -leftLength : length == furtherLength ? k.backPos : k.backPos / furtherLength * length});
+                    break;
+                }
+            }
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const Reservation& a, const Reservation& b) {
+        return a.back != b.back ? a.back < b.back : a.veh < b.veh;
+    });
 }
 
 // MSVehicle::lateralDistanceToLane: the minimum lateral distance to move fully onto the neighboring lane

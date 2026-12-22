@@ -2565,8 +2565,8 @@ std::vector<PedObstacle> Sim::getVehicleObstacles(int lane, int dir, const PStat
             // moving vehicles block space along their path
             vo.xFwd = vehXMax;
             vo.xBack = vehXMin;
-            // relY increases from left to right (the other way around from vehicles); lateral position 0
-            const double vehYmax = 0.5 * (net.lanes[lane].width + t.width - striping.stripeWidth);
+            // relY increases from left to right (the other way around from vehicles)
+            const double vehYmax = 0.5 * (net.lanes[lane].width + t.width - striping.stripeWidth) - kin[u].posLat;
             const double vehYmin = vehYmax - t.width;
             for (int st = std::max(0, stripeOf(vehYmin)); st < std::min(stripeOf(vehYmax) + 1, stripes); ++st) {
                 const PedObstacle prior = vehObs[st];
@@ -2583,7 +2583,21 @@ std::vector<PedObstacle> Sim::getVehicleObstacles(int lane, int dir, const PStat
     return vehObs;
 }
 
-// MSVehicle::computeAngle (lateral position 0, no lane changing maneuver)
+// MSAbstractLaneChangeModel::calcAngleOffset: the change of the heading of a vehicle that moves sideways
+double Sim::lcAngleOffset(int v) const {
+    if (lat.empty()) return 0;
+    const double speedLat = veh[v].lc.speedLat;
+    const double previous = lat[v].previousAngleOffset;
+    if (std::fabs(speedLat) < NUMERICAL_EPS && std::fabs(previous * 180 / M_PI) < NUMERICAL_EPS) return 0;
+    const double speed = kin[v].speed;
+    const double length = vt(v).length;
+    if (length < std::sqrt(SPEED2DIST(speedLat) * SPEED2DIST(speedLat) + SPEED2DIST(speed) * SPEED2DIST(speed))) {
+        return std::atan2(speedLat, speed);
+    }
+    return previous + std::asin((std::sin(M_PI / 2 - previous) * (SPEED2DIST(speedLat) - std::tan(previous) * SPEED2DIST(speed))) / length);
+}
+
+// MSVehicle::computeAngle
 double Sim::vehAngle(int v) const {
     const Pos p1 = vehPosition(v);
     // MSVehicle::computeAngle: an articulated vehicle (a train) has the heading of its first part
@@ -2591,14 +2605,16 @@ double Sim::vehAngle(int v) const {
     Pos p2 = t.locomotiveLength > 0 ? vehPositionAtOffset(v, -std::min(t.locomotiveLength, t.length)) : vehBackPosition(v);
     if (!p2.valid()) {
         // the back reaches out of the network: the start of the last further lane (or of the lane)
-        const Lane& B = net.lanes[kin[v].nFurther() > 0 ? kin[v].further[kin[v].nFurther() - 1] : kin[v].lane];
-        p2 = geom::positionAtOffset(B.shape, 0, 0);
+        const bool further = kin[v].nFurther() > 0;
+        const Lane& B = net.lanes[further ? kin[v].further[kin[v].nFurther() - 1] : kin[v].lane];
+        p2 = geom::positionAtOffset(B.shape, 0, further && sublane ? -lat[v].furtherPosLat.back() : -kin[v].posLat);
     }
+    const double offset = (net.lefthand ? -1 : 1) * lcAngleOffset(v);
     if (p1 != p2) {
-        return p2.angleTo2D(p1);
+        return p2.angleTo2D(p1) + offset;
     }
     const Lane& L = net.lanes[kin[v].lane];
-    return geom::rotationAtOffset(L.shape, L.horizontalOffset(kin[v].pos));
+    return geom::rotationAtOffset(L.shape, L.horizontalOffset(kin[v].pos)) + offset;
 }
 
 // MSVehicle::getPosition(offset) with validatePosition: behind the front, on the further lanes if needed
@@ -2607,44 +2623,44 @@ Pos Sim::vehPositionAtOffset(int v, double offset) const {
     const Kin& k = kin[v];
     const Lane& L = net.lanes[k.lane];
     if (k.pos + offset >= 0) {
-        return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos + offset), 0);
+        return L.position(k.pos + offset, (net.lefthand ? 1 : -1) * k.posLat);
     }
     double lastLength = k.pos;
     for (int i = 0; i < k.nFurther(); ++i) {
         const Lane& F = net.lanes[k.further[i]];
         offset += lastLength;
         if (F.length + offset >= 0) {
-            return geom::positionAtOffset(F.shape, F.horizontalOffset(F.length + offset), 0);
+            return F.position(F.length + offset, -k.posLat);
         }
         lastLength = F.length;
     }
     return INVALID_POS;
 }
 
-// MSVehicle::getPosition / getBackPosition (lateral position 0, not parking)
-// MSVehicle::getPosition (with the lateral position in sublane mode)
+// MSVehicle::getPosition (not parking)
 Pos Sim::vehPosition(int v) const {
     const Kin& k = KV(v);
     const Lane& L = net.lanes[k.lane];
-    return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos), (net.lefthand ? 1 : -1) * k.posLat);
+    return L.position(k.pos, (net.lefthand ? 1 : -1) * k.posLat);
 }
 
+// MSVehicle::getBackPosition
 Pos Sim::vehBackPosition(int v) const {
     const Kin& k = kin[v];
     const double length = vt(v).length;
+    const double side = net.lefthand ? 1 : -1;
+    const Lane& L = net.lanes[k.lane];
     if (k.pos >= length) {
-        const Lane& L = net.lanes[k.lane];
-        return geom::positionAtOffset(L.shape, L.horizontalOffset(k.pos - length), 0);
+        return L.position(k.pos - length, side * k.posLat);
     }
-    if (k.nFurther() > 0) {
+    if (k.nFurther() > 0 && !veh[v].lc.isChangingLanes()) {
         // truncate to 0 if the vehicle starts on an edge that is shorter than its length
         const int back = k.further[k.nFurther() - 1];
         const double backPos = std::max(0.0, backPositionOnLane(v, back));
-        const Lane& L = net.lanes[back];
-        return geom::positionAtOffset(L.shape, L.horizontalOffset(backPos), 0);
+        const Lane& F = net.lanes[back];
+        return F.position(backPos, side * (sublane ? lat[v].furtherPosLat.back() : k.posLat));
     }
-    const Lane& L = net.lanes[k.lane];
-    return geom::positionAtOffset(L.shape, 0, 0);
+    return geom::positionAtOffset(L.shape, 0, side * k.posLat);
 }
 
 // vehicles on lanes crossing a shared walking area as dummy pedestrians (MSPModel_Striping::moveInDirection)
@@ -2702,7 +2718,7 @@ void Sim::addWalkingAreaVehicleFoes(int lane, const WalkingAreaPath& path, int d
                 const double yDist = vehYmax - vehYmin;
                 for (double d = striping.stripeWidth; d < yDist; d += striping.stripeWidth) {
                     const double relDist = d / yDist;
-                    const Pos between{yMinPos.x * relDist + yMaxPos.x * (1 - relDist), yMinPos.y * relDist + yMaxPos.y * (1 - relDist)};
+                    const Pos between = (yMinPos * relDist) + (yMaxPos * (1 - relDist));
                     addVehicleFoe(u, between, dir * xWidth, striping.stripeWidth);
                 }
             }
@@ -2742,10 +2758,121 @@ void Sim::writePersonInfo(int pi) {
 }
 
 // persons in fcd output: walking persons at their striping position, waiting persons at the roadside
-void Sim::writePersonFcd(bool xml) {
+// MSFCDExport::writeTransportable: where a person or container is
+Sim::PersonPoint Sim::personPoint(int pi) const {
+    const Person& q = persons[pi];
+    const PStage& s = q.plan[q.step];
+    int edge;
+    double pos, speed, angle;
+    Pos xy;
+    if (s.kind == PStage::WALKING && pedNonInteracting) {
+        // MSPModel_NonInteracting::PState::getPosition / getAngle / getSpeed
+        edge = stageEdge(s);
+        pos = niEdgePos(s);
+        speed = walkMaxSpeed(pi, s);
+        int lane = getSidewalk(net, edge, types[q.type].vclass);
+        if (lane < 0) {
+            lane = net.edges[edge].lanes.front();
+        }
+        const Lane& L = net.lanes[lane];
+        const double lateralOffset = L.allows(VC_PEDESTRIAN) ? 0 : 3.;  // MSPModel::SIDEWALK_OFFSET
+        xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), lateralOffset);
+        angle = geom::rotationAtOffset(net.lanes[net.edges[edge].lanes[0]].shape, pos) + (s.niEndPos < s.niBeginPos ? M_PI : 0);
+        if (angle > M_PI) {
+            angle -= 2 * M_PI;
+        }
+    } else if (s.kind == PStage::WALKING && s.pstate >= 0) {
+        const PState& p = pstates[s.pstate];
+        edge = stageEdge(s);
+        pos = p.edgePos;
+        speed = p.speed;
+        xy = pedPosition(p);
+        angle = pedAngle(p);
+    } else if (s.kind == PStage::DRIVING) {
+        // MSStageDriving::getPosition / getAngle / getSpeed
+        edge = stageEdge(s);
+        pos = stageEdgePos(pi, q.step);
+        if (s.vehicle >= 0) {
+            const int v = s.vehicle;
+            speed = kin[v].speed;
+            xy = vehPositionParked(v);
+            angle = vehAngleParked(v);
+        } else {
+            speed = 0;
+            const Lane& L = net.lanes[net.edges[s.waitingEdge].lanes[0]];
+            if (s.originStop >= 0 && net.lanes[busStops[s.originStop].lane].edge == s.waitingEdge) {
+                xy = stopWaitPosition(s.originStop, pi);
+                angle = geom::rotationAtOffset(L.shape, s.waitingPos) + busStops[s.originStop].angle;
+            } else {
+                xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(s.waitingPos), 3.);
+                angle = geom::rotationAtOffset(L.shape, s.waitingPos) + M_PI / 2;
+            }
+        }
+    } else if (s.kind == PStage::ACCESS) {
+        // MSPersonStage_Access::getPosition / getAngle / getSpeed: along the straight path (on the stop's edge)
+        edge = s.destinationStop >= 0 ? net.lanes[busStops[s.destinationStop].lane].edge : s.destination;
+        pos = s.arrivalPos;
+        const double len = s.accessFrom.distanceTo2D(s.accessTo);
+        const Time dur = s.accessArrival - s.departed;
+        xy = geom::positionAtOffset2D(s.accessFrom, s.accessTo, dur > 0 ? len * (double)(now - s.departed) / (double)dur : 0.);
+        angle = s.accessFrom.angleTo2D(s.accessTo);
+        speed = s.accessDist / STEPS2TIME(std::max((Time)1, dur));
+    } else {
+        // MSStageWaiting::getPosition / getAngle (at a stop: the waiting position there)
+        edge = s.destination;
+        pos = s.arrivalPos;
+        speed = 0;
+        const Lane& L = net.lanes[net.edges[edge].lanes[0]];
+        if (s.kind == PStage::WAITING && s.destinationStop >= 0) {
+            xy = stopWaitPosition(s.destinationStop, pi);
+            angle = geom::rotationAtOffset(L.shape, pos) + busStops[s.destinationStop].angle;
+        } else {
+            xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), 3.);
+            angle = geom::rotationAtOffset(L.shape, pos) + (s.destinationStop >= 0 ? busStops[s.destinationStop].angle : M_PI / 2);
+        }
+    }
+    return PersonPoint{edge, pos, speed, angle, xy};
+}
+
+void Sim::writePersonXml(int pi, const PersonPoint& p) {
+    const Person& q = persons[pi];
+    const Lane& first = net.lanes[net.edges[p.edge].lanes.front()];
+    double elevation = 0, offset = 0, slope = 0;
+    first.elevationAtOffset(p.pos, elevation, offset, &slope);
+    const int digits = sumoPrecision();
+    std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.*f\" y=\"%.*f\"", q.container ? "container" : "person",
+                 xmlEscape(q.id).c_str(), digits, p.xy.x, digits, p.xy.y);
+    if (net.haveElevation) std::fprintf(xmlFcd.file, " z=\"%.*f\"", digits, elevation);
+    std::fprintf(xmlFcd.file, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" edge=\"%s\" slope=\"%.*f\"/>\n",
+                 digits, geom::naviDegree(p.angle), xmlEscape(types[q.type].id).c_str(), digits, p.speed, digits, p.pos,
+                 xmlEscape(net.edges[p.edge].id).c_str(), digits, slope);
+}
+
+// MSFCDExport::write: the persons and containers that are not in a vehicle, by edge, position on it and id
+void Sim::writePersonsXml() {
+    std::vector<std::pair<int, PersonPoint>> found;
+    for (int pi = 0; pi < (int)persons.size(); ++pi) {
+        const Person& q = persons[pi];
+        if (q.departed && !q.terminated && !q.arrived && !(q.plan[q.step].kind == PStage::DRIVING && q.plan[q.step].vehicle >= 0)) {
+            found.emplace_back(pi, personPoint(pi));
+        }
+    }
+    std::sort(found.begin(), found.end(), [&](const auto& a, const auto& b) {
+        const Person& p = persons[a.first];
+        const Person& q = persons[b.first];
+        if (p.container != q.container) return q.container;
+        if (a.second.edge != b.second.edge) return a.second.edge < b.second.edge;
+        return a.second.pos != b.second.pos ? a.second.pos < b.second.pos : p.id < q.id;
+    });
+    for (const auto& [pi, point] : found) {
+        writePersonXml(pi, point);
+    }
+}
+
+void Sim::writePersonFcd() {
     std::vector<int> ps;
     for (int pi = 0; pi < (int)persons.size(); ++pi) {
-        if (persons[pi].departed && !persons[pi].terminated && !persons[pi].arrived && (xml || !persons[pi].container)) {
+        if (persons[pi].departed && !persons[pi].terminated && !persons[pi].arrived && !persons[pi].container) {
             ps.push_back(pi);
         }
     }
@@ -2757,89 +2884,9 @@ void Sim::writePersonFcd(bool xml) {
                 && veh[s.vehicle].status != VehStatus::PARKING) {
             continue;  // (riders of vehicles that are not on the road or parking are not written)
         }
-        int edge;
-        double pos, speed, angle;
-        Pos xy;
-        if (s.kind == PStage::WALKING && pedNonInteracting) {
-            // MSPModel_NonInteracting::PState::getPosition / getAngle / getSpeed
-            edge = stageEdge(s);
-            pos = niEdgePos(s);
-            speed = walkMaxSpeed(pi, s);
-            int lane = getSidewalk(net, edge, types[q.type].vclass);
-            if (lane < 0) {
-                lane = net.edges[edge].lanes.front();
-            }
-            const Lane& L = net.lanes[lane];
-            const double lateralOffset = L.allows(VC_PEDESTRIAN) ? 0 : 3.;  // MSPModel::SIDEWALK_OFFSET
-            xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), lateralOffset);
-            angle = geom::rotationAtOffset(net.lanes[net.edges[edge].lanes[0]].shape, pos) + (s.niEndPos < s.niBeginPos ? M_PI : 0);
-            if (angle > M_PI) {
-                angle -= 2 * M_PI;
-            }
-        } else if (s.kind == PStage::WALKING && s.pstate >= 0) {
-            const PState& p = pstates[s.pstate];
-            edge = stageEdge(s);
-            pos = p.edgePos;
-            speed = p.speed;
-            xy = pedPosition(p);
-            angle = pedAngle(p);
-        } else if (s.kind == PStage::DRIVING) {
-            // MSStageDriving::getPosition / getAngle / getSpeed
-            edge = stageEdge(s);
-            pos = stageEdgePos(pi, q.step);
-            if (s.vehicle >= 0) {
-                const int v = s.vehicle;
-                speed = kin[v].speed;
-                xy = vehPositionParked(v);
-                angle = vehAngleParked(v);
-            } else {
-                speed = 0;
-                const Lane& L = net.lanes[net.edges[s.waitingEdge].lanes[0]];
-                if (s.originStop >= 0 && net.lanes[busStops[s.originStop].lane].edge == s.waitingEdge) {
-                    xy = stopWaitPosition(s.originStop, pi);
-                    angle = geom::rotationAtOffset(L.shape, s.waitingPos) + busStops[s.originStop].angle;
-                } else {
-                    xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(s.waitingPos), 3.);
-                    angle = geom::rotationAtOffset(L.shape, s.waitingPos) + M_PI / 2;
-                }
-            }
-        } else if (s.kind == PStage::ACCESS) {
-            // MSPersonStage_Access::getPosition / getAngle / getSpeed: along the straight path (on the stop's edge)
-            edge = s.destinationStop >= 0 ? net.lanes[busStops[s.destinationStop].lane].edge : s.destination;
-            pos = s.arrivalPos;
-            const double len = s.accessFrom.distanceTo2D(s.accessTo);
-            const Time dur = s.accessArrival - s.departed;
-            xy = geom::positionAtOffset2D(s.accessFrom, s.accessTo, dur > 0 ? len * (double)(now - s.departed) / (double)dur : 0.);
-            angle = s.accessFrom.angleTo2D(s.accessTo);
-            speed = s.accessDist / STEPS2TIME(std::max((Time)1, dur));
-        } else {
-            // MSStageWaiting::getPosition / getAngle (at a stop: the waiting position there)
-            edge = s.destination;
-            pos = s.arrivalPos;
-            speed = 0;
-            const Lane& L = net.lanes[net.edges[edge].lanes[0]];
-            if (s.kind == PStage::WAITING && s.destinationStop >= 0) {
-                xy = stopWaitPosition(s.destinationStop, pi);
-                angle = geom::rotationAtOffset(L.shape, pos) + busStops[s.destinationStop].angle;
-            } else {
-                xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), 3.);
-                angle = geom::rotationAtOffset(L.shape, pos) + (s.destinationStop >= 0 ? busStops[s.destinationStop].angle : M_PI / 2);
-            }
-        }
-        if (xml) {
-            const Lane& first = net.lanes[net.edges[edge].lanes.front()];
-            double elevation = 0, offset = 0, slope = 0;
-            first.elevationAtOffset(pos, elevation, offset, &slope);
-            const int digits = sumoPrecision();
-            std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.*f\" y=\"%.*f\"", q.container ? "container" : "person",
-                         xmlEscape(q.id).c_str(), digits, xy.x, digits, xy.y);
-            if (net.haveElevation) std::fprintf(xmlFcd.file, " z=\"%.*f\"", digits, elevation);
-            std::fprintf(xmlFcd.file, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" edge=\"%s\" slope=\"%.*f\"/>\n",
-                         digits, geom::naviDegree(angle), xmlEscape(types[q.type].id).c_str(), digits, speed, digits, pos, xmlEscape(net.edges[edge].id).c_str(), digits, slope);
-        } else {
-            std::fprintf(pfcdFile, "%.*f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", sumoPrecision(), STEPS2TIME(now), q.id.c_str(), net.edges[edge].id.c_str(), pos,
-                         xy.x, xy.y, geom::naviDegree(angle), speed);
-        }
+        const PersonPoint p = personPoint(pi);
+        std::fprintf(pfcdFile, "%.*f,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f\n", sumoPrecision(), STEPS2TIME(now), q.id.c_str(), net.edges[p.edge].id.c_str(), p.pos,
+                     p.xy.x, p.xy.y, geom::naviDegree(p.angle), p.speed);
     }
 }
 

@@ -112,6 +112,7 @@ struct LatPos {
 };
 struct LatState : LatPos {
     std::vector<int> noShadow;
+    double previousAngleOffset = 0;  // MSAbstractLaneChangeModel::myPreviousAngleOffset (heading while moving sideways)
 };
 
 struct LCAdvice {
@@ -215,8 +216,12 @@ struct Stop {
 // MSCFModel::VehicleVariables of the car-following models with state, and MSVehicle::myTimeSinceStartup
 // (Sim::cfVars, allocated when a vehicle type needs them; written only by the vehicle's own task)
 // the vehicle whose own planning or speed decision runs on this thread: models with state that SUMO also
-// changes in followSpeed (SmartSK) change it only for this vehicle
+// changes in followSpeed (SmartSK, ACC, CACC) change it only for this vehicle
 extern thread_local int cfOwner;
+// --sumo-order, while lanes are changed and vehicles are inserted (serial then): as in SUMO, the speeds computed
+// for a possible gap to any vehicle also change the state of its model
+extern bool cfAnyOwner;
+inline bool cfOwns(int v) { return v == cfOwner || cfAnyOwner; }
 // MSGlobals::gComputeLC: true while this thread computes lane changes
 extern thread_local bool cfComputeLC;
 // the edge whose lane changer runs on this thread (its vehicles are read live, see Sim::snapRead)
@@ -327,6 +332,7 @@ struct VehExtra {
     int fullRoute = -1;           // with arrivalEdge: the whole route (driveways are built along it), until rerouted
     std::vector<int> dwOldRoute;  // the route before a rerouter changed it in this move (driveway entries before it)
     int insertionChecks = -1;     // the vehicle's insertionChecks (-1: the option)
+    Time stopUntilOffset = 0;     // MSBaseVehicle::myStopUntilOffset (the cycle times of the assigned routes)
     // carFollowModel.ignoreIDs / ignoreTypes, junctionModel.ignoreIDs / ignoreTypes (vehicle parameters)
     std::vector<std::string> cfIgnoreIDs, cfIgnoreTypes, jmIgnoreIDs, jmIgnoreTypes;
     // departPosLat / arrivalPosLat (DepartPosLatDefinition, ArrivalPosLatDefinition)
@@ -465,6 +471,7 @@ struct Veh {
     bool departTriggered = false;  // depart="triggered": inserted when a person boards
     bool departSplit = false;      // depart="split": inserted when the train it splits from reaches its stop
     bool registeredWaiting = false;  // MSVehicle::myAmRegisteredAsWaiting (a triggered stop waits)
+    bool routeChecked = false;     // the route was found to be connected (MSBaseVehicle::ROUTE_UNCHECKED)
     bool jumping = false;        // in the vehicle transfer after a stop with jump
     uint32_t randomSeed = 0;     // MSBaseVehicle::myRandomSeed (murmur3 of the id and SUMO's seed)
     std::string tripId;          // the tripId parameter (empty: the vehicle id)
@@ -495,7 +502,7 @@ struct Veh {
 // ---------------------------------------------------------------------------
 struct LaneRT {
     std::vector<int> vehs;      // rear (0) to front (back()), like MSLane::myVehicles
-    std::vector<int> partials;  // vehicles whose back reaches onto this lane, sorted by position on this lane
+    std::vector<int> partials;  // vehicles whose back reaches onto this lane, sorted by the position of their backs
     double brutto = 0;          // MSLane::myBruttoVehicleLengthSum
     double netto = 0;
     std::vector<int> outbox;    // vehicles that moved onto another lane in the move phase
@@ -528,7 +535,8 @@ struct InductLoop {
     double pos = 0;
     double endPos = 0;
     std::vector<std::pair<int, double>> onDet;  // (vehicle, entry time)
-    double lastLeaveTime = 0;
+    double lastLeaveTime = -3600;               // (MSInductLoop: long ago, a new loop has no influence on the lights)
+    std::vector<std::string> vTypes;            // the vehicle types it detects (empty: all)
 };
 
 // a vehicle's contribution to the edge data of a lane in one step (MSMeanData_Net)
@@ -565,6 +573,18 @@ struct TLSRT {
     std::vector<InductLoopInfo> loops;
     std::vector<std::vector<int>> loopsForPhase;  // indices into loops
     Time lastTrySwitchTime = 0;
+    Time cycleTime = 0;
+    bool coordinated = false;
+    bool forced = false;       // TraCI has set the end of the phase (myTraCISwitch)
+    bool multiTarget = false;  // some phase has several successors
+    std::vector<char> decidedByRules;  // per phase: earlyTarget and finalTarget of the successors decide (mySwitchingRules)
+    // per phase: a successor and the green phases reached fastest that way (myTargets)
+    std::vector<std::map<int, std::vector<int>>> targets;
+    std::vector<std::vector<int>> crossingsForPhase;  // links of pedestrian crossings with green
+    std::vector<Time> linkGreen, linkRed, linkMaxGreen, linkMinGreen;
+    std::map<std::string, std::string> conditions;  // changed by the assignments
+    std::map<std::string, double> variables;        // set by the assignments (the bottom of myStack)
+    std::map<std::string, int> detectors;           // the names usable in conditions -> Sim::loops
     // rail crossing (MSRailCrossing): phases G, y, r, u
     bool railCrossing = false;
     Time timeGap = 15000, minGreenTime = 5000, openingDelay = 3000, openingTime = 3000, yellowTime = 5000;
@@ -575,7 +595,7 @@ struct LCMessage {
     int receiver;
     int kind;  // 0 = inform (advice + state flags), 1 = blocker length
     double value;
-    int flags;
+    int flags;  // kind 1: whether the receiver has to compute its left space
 };
 
 struct GapReading {
@@ -613,6 +633,7 @@ struct BusStop {
     int numWaitingPersons = 0;
     std::vector<char> spotUsed;  // MSStoppingPlace::myWaitingSpots (free spots), built with waitingCapacity
     bool checkPersonCapacity = true;  // bus and train stops
+    bool allowOvertakeRight = true;   // (parameter) vehicles may pass a stopped bus on the right
     char category = 'B';  // B: bus / train stop, C: container stop, E: charging station (MSNet::myStoppingPlaces)
     struct Access {       // MSStoppingPlace::Access (the access from another pedestrian lane)
         int lane;
@@ -719,6 +740,7 @@ struct Options {
     int threads = 1;
     double begin = 0;
     double end = -1;
+    std::vector<std::vector<std::string>> given;  // the arguments, one entry per option with its values
     double timeToTeleport = 300;
     double timeToTeleportBidi = -1;
     Time disconnectedTimeout = -1;  // zero is active, negative uses the ordinary timeout
@@ -798,6 +820,8 @@ struct Options {
     Time maxDepartDelay = -1;                  // --max-depart-delay (-1: vehicles are never skipped)
     int maxNumVehicles = -1;                   // --max-num-vehicles (-1: no limit)
     bool tlsAllOff = false;                    // --tls.all-off
+    double tlsJamThreshold = -1;               // --tls.actuated.jam-threshold
+    double tlsDetectorLength = 0;              // --tls.actuated.detector-length
     bool useStopStarted = false;               // --use-stop-started
     bool removeGridlocked = false;             // --time-to-teleport.remove
     Time laneChangeDuration = 0;               // --lanechange.duration (continuous lane changing)
@@ -954,6 +978,7 @@ struct FlowDef {
     int type = -1;
     std::string typeName;  // a type or a type distribution (sampled per vehicle)
     int route = -1;
+    std::string routeName;  // a route or a route distribution (sampled per vehicle)
     std::string speedFactor = "-";  // given speedFactor of the vehicles ("-": from the type)
     Time begin = 0;
     Time end = 0;
@@ -993,7 +1018,7 @@ struct CriticalFollowerDistanceInfo;
 
 class Sim {
 public:
-    explicit Sim(const Options& o) : opt(o), pool(o.threads, !o.embedded) {}
+    explicit Sim(const Options& o) : opt(o), started(o), pool(o.threads, !o.embedded) {}
     void load(const std::string& file);
     void loadRecord(const std::vector<std::string>& tok, size_t line);
     void run();
@@ -1023,12 +1048,17 @@ public:
     void observeWaiting();
 
     Options opt;
+    const Options started;  // as given to this run (opt also holds the settings of a loaded state)
     Network net;
     std::vector<VType> types;
     std::vector<std::vector<int>> routes;  // edge sequences
     // Like flow stops, these need the vehicle class and departure time at insertion.
     std::unordered_map<int, std::vector<std::vector<std::string>>> routeStops;
+    // the stops (STOP format) and the cycleTime of the routes that rerouters assign
+    std::unordered_map<int, std::vector<std::vector<std::string>>> rerouteStops;
+    std::unordered_map<int, Time> routePeriods;
     std::vector<BusStop> busStops;
+    bool stopsForbidOvertaking = false;  // a stop with allowOvertakeRight="0"
     std::unordered_map<std::string, int> busStopIdx;
     // MSNet::myNamedStoppingPlaces: (category, name) -> stopping places in load order
     std::map<std::pair<char, std::string>, std::vector<int>> namedStops;
@@ -1039,12 +1069,16 @@ public:
     void addVehicle(Veh x, int type, const std::string& speedFactor);
     // vTypeDistribution: (type, probability) per distribution id
     std::unordered_map<std::string, std::vector<std::pair<int, double>>> typeDists;
+    std::unordered_map<std::string, std::vector<std::pair<int, double>>> routeDists;
+    int resolveRoute(const std::string& id, uint64_t a, uint64_t b) const;
     int resolveType(const std::string& id, uint64_t a, uint64_t b) const;
     void parseVehicleLine(const std::vector<std::string>& tok);
     void parseFlowLine(const std::vector<std::string>& tok);
     void parseStopLine(const std::vector<std::string>& tok);
     void parseVehicleOptions(const std::vector<std::string>& tok);
     void addStop(Veh& x, int type, const std::vector<std::string>& tok, Time departDesired);
+    bool readStop(const Veh& x, const std::vector<std::string>& tok, Time departDesired, Stop& s, bool& fit) const;
+    void addRouteStops(int v, int assigned);
     int stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const Stop& s, const Stop* prevStop) const;
     void generateFlows();
     void resolveArrival(int v);
@@ -1162,6 +1196,7 @@ public:
     void slChanged(int v);
     int computeSublaneShift(int prevEdge, int curEdge) const;
     bool isSL(int v) const { return vt(v).lcModel == 2 || (vt(v).lcModel == 0 && latRes > 0); }  // MSLCM_SL2015
+    bool acceptsAdvice(int v, double speed) const { return speed >= 0 || !isSL(v); }  // inform() of the lane change model
     std::vector<LatPos> latSnap;  // their copy for reads across edges in the lane-change phase (as kinSnap)
     std::vector<double> lcManeuverSnap, lcSpeedLatSnap;  // (the lateral maneuver of the vehicles, ditto)
     const LatPos& LV(int v) const { return snapRead(v) ? latSnap[v] : lat[v]; }
@@ -1180,6 +1215,8 @@ public:
     void cfUpdateStartup(int v, double vSafe);  // MSVehicle::executeMove: myTimeSinceStartup
     bool passingMinor(int v) const;
     double cfSlope(int v) const;  // MSVehicle::getSlope (degrees)
+    SpatialPos besideShadow(int v, SpatialPos p, double pos) const;
+    SpatialPos vehFront(int v) const;
     double lcComputeSpeedLat(int v, double maneuverDist, bool urgent) const;
     double estimateLCDuration(int v, double speed, double remainingManeuverDist, double decel, bool urgent) const;
     Time lcRemainingTime(int v) const;
@@ -1189,6 +1226,13 @@ public:
     int parallelLane(int lane, int offset) const;
     int shadowLaneFor(int v, int lane, double posLat) const;
     void updateShadowLane(int v);
+    int targetLane(int v, int& dir) const;                  // MSAbstractLaneChangeModel::determineTargetLane
+    // the vehicles beside `lane` that are moving onto it (MSLane::myManeuverReservations), sorted by position
+    struct Reservation {
+        int veh;
+        double back;
+    };
+    void maneuverReservations(int lane, std::vector<Reservation>& found) const;
     double centerOnEdge(int v, int lane) const;
     double latOffset(int v, int lane) const;               // MSVehicle::getLatOffset
     double rightSideOnEdge(int v, int lane = -1) const { return centerOnEdge(v, lane) - 0.5 * vt(v).width; }
@@ -1213,7 +1257,7 @@ public:
     double eidmFreeSpeed(int v, double speed, double seen, double maxSpeed, bool onInsertion, cf::CalcReason usage) const;
     double eidmFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv);
     void eidmInternalSpeedLimit(int v, double oldV);
-    std::pair<int, double> vehicleLeader(int v, double dist) const;  // MSVehicle::getLeader (without crossing foes)
+    int vehicleLeader(int v, double dist) const;  // the vehicle of MSVehicle::getLeader (-1: none within dist)
     void setCarFollowModel(VType& t, const std::vector<std::string>& tok);
     void initCarFollowModel(VType& t);
     double cfParam(const VType& t, const char* key, double deflt) const;
@@ -1225,7 +1269,7 @@ public:
     double cfStopSpeed(int v, double speed, double gap, double decel = -1, cf::CalcReason usage = cf::CalcReason::CURRENT,
                        int lane = -1) const;
     double cfFreeSpeed(int v, double speed, double seen, double maxSpeed, bool onInsertion = false, int lane = -1) const;
-    double cfInsertionFollowSpeed(int v, double speed, double gap, double predSpeed, double predMaxDecel, int pred) const;
+    double cfInsertionFollowSpeed(int v, double speed, double gap, double predSpeed, double predMaxDecel, int pred, bool computeLC = false) const;
     double cfInsertionStopSpeed(int v, double speed, double gap, int lane = -1) const;
     double cfMaxNextSpeed(int v, double speed) const;
     double cfMaxNextSafeMin(int v, double speed) const;  // MSCFModel::maxNextSafeMin
@@ -1388,7 +1432,7 @@ public:
             }
         }
     }
-    double missingRearGap(int lane, int leader, double backOffset, double leaderSpeed) const;
+    double missingRearGap(int lane, int leader, double backOffset, double leaderSpeed);
 
     // lane queries (lanes.cpp)
     int succLinkSec(int v, int nRouteSuccs, int fromLane, const std::vector<int>& conts) const;  // -1 = link end
@@ -1404,6 +1448,7 @@ public:
     // ego -1: no vehicle (insertion checks, pedestrians); dist: distance of ego to the link (-1 = unknown)
     // egoPerson: the person asking (ego -1)
     // posLat: the lateral position of ego to check (sublane model; default: its current one)
+    bool oncomingAllows(int link, Time arrivalTime, Time leaveTime, double arrivalSpeed, double leaveSpeed, double decel, int ego) const;
     bool opened(int link, Time arrivalTime, double arrivalSpeed, double leaveSpeed, double vehLength, double impatience,
                 double decel, Time waitingTime, int ego, bool ignoreRed = false, std::vector<int>* collectFoes = nullptr,
                 double dist = -1, int egoPerson = -1, const double* posLat = nullptr) const;
@@ -1439,6 +1484,16 @@ public:
         double latOffset = 0;  // the leader's lateral offset on the foe lane (sublane model)
     };
     void leaderInfo(int link, int ego, double dist, std::vector<LinkLeader>& result, bool computeLC, bool isShadowLink = false) const;
+    // The lanes as the lane changer of this thread is changing them. SUMO's lane lists change with every vehicle,
+    // `lanes` is updated at the end of a stage: queries made while lanes are being changed ask here first.
+    struct LiveLanes {
+        virtual ~LiveLanes() = default;
+        virtual bool touched(int lane) = 0;                              // `lanes` may be out of date for this lane
+        virtual void occupants(int lane, std::vector<int>& result) = 0;  // as anyVehicles, rear to front
+        virtual const std::vector<int>& unprocessed(int lane) = 0;       // MSLane::myVehicles
+        virtual const std::vector<int>& partials(int lane, std::vector<int>& buf) = 0;  // MSLane::myPartialVehicles
+    };
+    static thread_local LiveLanes* liveLanes;  // nullptr outside of lane changing
     bool isLeader(int ego, int link, int other, double gap) const;
 
     // movement (move.cpp)
@@ -1468,6 +1523,7 @@ public:
     void checkRewindLinkLanes(int v, double lengthsInFront, std::vector<DriveItem>& lfLinks) const;
     double cooperativeHelpSpeed(int v, int lane, double distToLaneEnd) const;
     Time arrivalTimeAt(int v, double seen, double vv, double arrivalSpeed) const;
+    void noticeClosings();
     void processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& vSafeMinDist);
     void executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>& stopEv, std::vector<EdSample>* eds, std::vector<SensorMove>* samples,
                      std::vector<DriveWayEvent>* dwEv);
@@ -1514,10 +1570,13 @@ public:
     void loopNotifyLeave(int v, int lane, std::vector<DetEvent>& ev) const;
     void applyDetEvents(std::vector<DetEvent>& ev);
     double timeSinceLastDetection(int loop) const;
+    bool detects(const InductLoop& loop, int v) const;
 
     // insertion (insert.cpp)
     void insertVehicles();
     bool tryInsert(int v);
+    void checkRoute(int v) const;
+    bool hasUnsafeLink(int lane) const;
     bool isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming);
     double safeInsertionSpeedSL(int v, int lane, double seen, const LeaderInfo& leaders, double speed) const;
     double insertionPosLat = 0;  // the lateral position of the vehicle being inserted (insertion is serial)
@@ -2021,6 +2080,10 @@ public:
     std::vector<char> lcCheckOpened;  // MSLaneChanger::checkOpened per edge
     size_t nLaneChangesTotal = 0;
     bool laneAccel(int lane) const { return net.lanes[lane].accel; }
+    // MSLane::getVehicleStopOffset
+    double vehicleStopOffset(int v, int lane) const {
+        return (net.lanes[lane].stopOffsetClasses & veh[v].vclass) != 0 ? net.lanes[lane].stopOffset : 0;
+    }
     void computeEdgeLevels();
     void changeLanes();
     std::vector<int> lcEdgeColor, lcColorRank;   // static color of each lane-changing edge, position in it
@@ -2045,6 +2108,7 @@ public:
         }
     }
     void applyLCMessage(const LCMessage& m);
+    double lcDistToLaneEnd(int v) const;
 
     // runtime edits (edit.cpp). Requests are queued from any thread and applied
     // single-threaded at the start of the next step, before any parallel phase.
@@ -2053,14 +2117,15 @@ public:
         int target;
         double value = 0;
         bool speedModified = true;  // MSLane::setMaxSpeed defaults to a dynamic override.
-        bool transient = false;  // a permission change of a rerouter (MSLane::setPermissions with a transient id)
+        int closing = -1;     // LANE_PERMISSIONS: the closing of a rerouter (MSLane::setPermissions with a transient id)
+        bool reopen = false;  // ... and its end (MSLane::resetPermissions)
         std::vector<Phase> phases;
     };
     std::vector<EditRequest> pendingEdits;
     std::vector<std::pair<Time, EditRequest>> scheduledEdits;  // --edits file, by time
     size_t nextScheduledEdit = 0;
     long long seenNetVersion = 0;
-    void loadEdits(const std::string& file);
+    void loadEdits(const std::string& file, bool restart = false);
     void applyEdits();
 
     // emulation of MSEdgeControl::myActiveLanes (only with --sumo-order, for
@@ -2362,11 +2427,20 @@ public:
     Pos vehPosition(int v) const;
     Pos vehBackPosition(int v) const;
     double vehAngle(int v) const;
+    double lcAngleOffset(int v) const;
     Pos vehPositionAtOffset(int v, double offset) const;
     void checkWalkingAreaFoe(int ego, int link, int foeLane, std::vector<LinkLeader>& result) const;
     // output
     void writePersonInfo(int pi);
-    void writePersonFcd(bool xml = false);
+    struct PersonPoint {
+        int edge;
+        double pos, speed, angle;
+        Pos xy;
+    };
+    PersonPoint personPoint(int pi) const;
+    void writePersonXml(int pi, const PersonPoint& p);
+    void writePersonsXml();
+    void writePersonFcd();
     // non-interacting pedestrian model (--pedestrian.model nonInteracting)
     bool pedNonInteracting = false;
     std::map<std::pair<Time, uint64_t>, int> niEvents;  // MoveToNextEdge events (time, insertion order) -> person

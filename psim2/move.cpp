@@ -174,6 +174,10 @@ void Sim::checkLinkLeader1(int v, int link, int lane, double seen, DriveItem* la
     const int myPred = net.lanes[myLane].logicalPred;
     for (const LinkLeader& ll : leaders) {
         const int leader = ll.veh;
+        if (v == traceVeh) {
+            std::fprintf(stderr, "    link leader %s: %s gap=%.3f crossing=%.3f flags=%d\n", net.lanes[net.links[link].viaOrLane()].id.c_str(),
+                         leader >= 0 ? veh[leader].id.c_str() : "pedestrian", ll.gap, ll.distToCrossing, (int)ll.flags);
+        }
         // jmIgnoreJunctionFoeProb
         const double ignoreProb = vt(v).jmIgnoreJunctionFoeProb;
         if (ignoreProb > 0 && ignoreProb >= rand01(opt.seed, (uint64_t)v * 1000003ULL + (uint64_t)(leader + 1), (uint64_t)step,
@@ -636,18 +640,19 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         const Link& L = net.links[link];
         const bool yellowOrRed = L.haveRed() || L.haveYellow();
         double laneStopOffset;
-        const double majorStopOffset = std::max(t.jmStoplineGap >= 0 ? t.jmStoplineGap : DIST_TO_STOPLINE_EXPECT_PRIORITY, 0.);
+        const double stopLine = vehicleStopOffset(v, lane);
+        const double majorStopOffset = std::max(t.jmStoplineGap >= 0 ? t.jmStoplineGap : DIST_TO_STOPLINE_EXPECT_PRIORITY, stopLine);
         const double stopDecel = yellowOrRed && !isRail ? std::max(std::min(TLS_YELLOW_MIN_DECEL, t.emergencyDecel), t.decel) : t.decel;
         const double brakeDist = cfBrakeGap(v, k.speed, stopDecel, 0);
         const bool canBrakeBeforeLaneEnd = seen >= brakeDist;
-        const bool canBrakeBeforeStopLine = seen >= brakeDist;
+        const bool canBrakeBeforeStopLine = seen - stopLine >= brakeDist;
         if (yellowOrRed) {
             laneStopOffset = majorStopOffset;
         } else if (L.havePriority()) {
             laneStopOffset = std::min(L.visibility - POSITION_EPS, majorStopOffset);
         } else {
             // stop before a pedestrian crossing that is a foe of the link
-            double minorStopOffset = std::max(0., t.jmStoplineCrossingGap - L.distToFoePedCrossing);
+            double minorStopOffset = std::max(stopLine, t.jmStoplineCrossingGap - L.distToFoePedCrossing);
             if (L.state == LS_ALLWAY_STOP) {
                 minorStopOffset = std::max(minorStopOffset, t.jmStoplineGap >= 0 ? t.jmStoplineGap : 0.);
             } else {
@@ -683,8 +688,9 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
         } else {
             vv = std::min(vv, vehMaxSpeed(v));
         }
-        // slow down to finish a continuous lane change before a turn
-        if (x.lc.isChangingLanes() && (L.dir == 'l' || L.dir == 'r')) {
+        // slow down to finish a continuous lane change before a turn or before the shadow lane ends
+        if (x.lc.isChangingLanes() && (L.dir == 'l' || L.dir == 'r'
+                                       || (k.shadowLane >= 0 && parallelLane(L.viaOrLane(), shadowDirection(v)) < 0))) {
             const double timeRemaining = STEPS2TIME(lcRemainingTime(v));
             const double va = std::max(cfStopSpeed(v, k.speed, seen - POSITION_EPS), (seen - POSITION_EPS) / timeRemaining);
             vv = std::min(va, vv);
@@ -995,7 +1001,7 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             const Link& L = net.links[link];
             const bool yellow = L.haveYellow();
             const bool canBrake = dpi.distance > cfBrakeGap(v, k.speed, t.decel, 0.) || (!BALLISTIC && k.speed < ACCEL2SPEED(t.decel));
-            const bool beyondStopLine = dpi.distance < 0;  // lane stop offset is 0
+            const bool beyondStopLine = dpi.distance < vehicleStopOffset(v, L.laneBefore);
             const bool ignoreRedLink = beyondStopLine || (control && !(control->speedMode & VehicleControl::RED_LIGHT))
                                       || ignoreSignal(t, L, now, canBrake);
             if (yellow && canBrake && !ignoreRedLink) {
@@ -1072,11 +1078,9 @@ void Sim::processLinkApproaches(int v, double& vSafe, double& vSafeMin, double& 
             }
             vSafe = dpi.vLinkWait;
             if (link >= 0 || x.stopDist < (net.lanes[k.lane].length - k.pos)) {
-                if (vSafe < k.speed) {
+                if (vSafe < k.speed || vSafe < HALTING_SPEED) {
                     x.haveToWaitOnNextLink = true;
                 }
-            } else if (vSafe < HALTING_SPEED) {
-                x.haveToWaitOnNextLink = true;
             }
             break;
         }
@@ -1149,6 +1153,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     x.oldLane = k.lane;
     x.oldPos = k.pos;
     x.jcPassed = -1;
+    if (!lat.empty()) lat[v].previousAngleOffset = lcAngleOffset(v);  // (with the speeds of the last step)
     const size_t dwEvFirst = dwEv != nullptr ? dwEv->size() : 0;
     // lanes touched at the start of the step (for detectors): further lanes and the current lane
     thread_local std::vector<int> touched;
@@ -1284,6 +1289,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     thread_local std::vector<double> enteredOffset;
     if (measureMovement) enteredOffset.clear();
     double enterOffset = 0;
+    int reroutedOnTheWay = -1;  // the last lane entered whose rerouters were consulted before the vehicle went on
     if (k.pos > net.lanes[k.lane].length) {
         if (!onLastEdge(v)) {
             int approachedLane = k.lane;
@@ -1313,7 +1319,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                     }
                     approachedLane = L.viaOrLane();
                     if (L.haveRed() && (!control || (control->speedMode & VehicleControl::RED_LIGHT))
-                            && !ignoreSignal(t, L, now, false) && dpi.distance >= 0 && !reverseTrain) {
+                            && !ignoreSignal(t, L, now, false) && dpi.distance >= vehicleStopOffset(v, L.laneBefore) && !reverseTrain) {
                         emergency = true;  // "because of a red traffic light"
                         break;
                     }
@@ -1401,6 +1407,13 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
                         const double range2 = (net.lanes[approachedLane].width - t.width) * 0.5 + overlap;
                         k.posLat *= range2 / range;
                     }
+                    if (dwEv == nullptr && k.pos > net.lanes[approachedLane].length && approachedLane < (int)laneRerouters.size()
+                            && !laneRerouters[approachedLane].empty() && !hasArrivedInternal(v)) {
+                        // MSVehicle::enterLaneAtMove: rerouters of an edge passed within this step act on the way
+                        x.ex().rrActive.clear();
+                        rerouterEnter(v, approachedLane, false);
+                        reroutedOnTheWay = static_cast<int>(passedLanes.size() - firstEntry) - 1;
+                    }
                     if (hasArrivedInternal(v)) {
                         break;
                     }
@@ -1484,7 +1497,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
         if (haveDwEnter) {
             routeBefore = routes[x.route];
         }
-        for (int i = 0; i < nEntered; ++i) {
+        for (int i = reroutedOnTheWay + 1; i < nEntered; ++i) {
             if (VehExtra* e = x.exq()) {
                 e->rrActive.clear();  // the reminders of the lane left
             }

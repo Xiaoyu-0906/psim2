@@ -123,7 +123,7 @@ void Sim::saveState(const std::string& path) {
         }
     }
     const auto contents = state::xml(*this, state::encode(*this));
-    if (contents.size() > (768u << 20)) throw std::runtime_error("state XML exceeds 768 MiB");
+    if (contents.size() > (2047u << 20)) throw std::runtime_error("state XML exceeds 2047 MiB");
     publishFile(path, contents);
 }
 
@@ -136,7 +136,7 @@ void Sim::loadState(const std::string& path) {
     std::string data;
     int n;
     while ((n = gzread(input.get(), buffer, sizeof(buffer))) > 0) {
-        if (data.size() + n > (768u << 20)) throw std::runtime_error("state XML exceeds 768 MiB");
+        if (data.size() + n > (2047u << 20)) throw std::runtime_error("state XML exceeds 2047 MiB");
         data.append(buffer, n);
     }
     if (gzclose(input.release()) != Z_OK || n < 0) throw std::runtime_error("cannot read state " + path);

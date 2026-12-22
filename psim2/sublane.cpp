@@ -66,36 +66,6 @@ struct SublaneChanger : LaneChanger {
     const SLState& SL(int v) const { return s.sl[v]; }
 
     // ---- lane queries during lane changing ---------------------------------------------------
-    // MSLane::AnyVehicleIterator (downstream): the lanes of this edge as they are being changed (unprocessed
-    // vehicles, then the processed ones), merged with the partial occupants by position
-    template <class F>
-    void anyVehiclesLC(int lane, F f) {
-        ChangeElem* ce = elemOf(lane);
-        std::vector<int> buf;
-        const std::vector<int>& p = partialsLC(lane, buf);
-        const std::vector<int>& vehs = s.lanes[lane].vehs;
-        const size_t nWork = ce == nullptr ? vehs.size() : ce->work.size();
-        const size_t nFull = ce == nullptr ? vehs.size() : nWork + ce->done.size();
-        auto full = [&](size_t i) {
-            return ce == nullptr ? vehs[i] : (i < nWork ? ce->work[i] : ce->done[ce->done.size() - 1 - (i - nWork)]);
-        };
-        size_t i1 = 0, i2 = 0;
-        while (i1 < nFull || i2 < p.size()) {
-            bool takeFull;
-            if (i1 == nFull) {
-                takeFull = false;
-            } else if (i2 == p.size()) {
-                takeFull = true;
-            } else {
-                takeFull = pos(full(i1)) < posOnLane(p[i2], lane);
-            }
-            const int u = takeFull ? full(i1++) : p[i2++];
-            if (!f(u)) {
-                return;
-            }
-        }
-    }
-
     // MSLane::getLastVehicleInformation, getFirstVehicleInformation, getFollowersOnConsecutive (allSublanes)
     LeaderInfo lastVehicleInfo(int lane, int ego, double latOffset, double minPos, int ignore = -1) {
         return s.lastVehicleInformationT(lane, ego, latOffset, minPos, ignore, [this](int l, auto f) { anyVehiclesLC(l, f); });
@@ -451,7 +421,15 @@ struct SublaneChanger : LaneChanger {
             const double latOffset = net.lanes[k.lane].rightSideOnEdge - net.lanes[shadowLane].rightSideOnEdge;
             se[net.lanes[shadowLane].index].ahead.addLeader(v, false, latOffset);
         }
-        // (maneuver reservations of vehicles with longer action steps: not modelled)
+        if (!changedToNewLane && s.actionStepLength(v) > DELTA_T) {
+            // the maneuver reservation on the lane that the vehicle may enter before its next action
+            int dir;
+            const int target = s.targetLane(v, dir);
+            if (target >= 0 && edgeOf(target) == edgeOf(source)) {
+                const double actionStepDist = dir * T(v).maxSpeedLat * s.actionStepLengthSecs(v);
+                se[candi + dir].ahead.addLeader(v, false, s.latOffset(v, target) + actionStepDist);
+            }
+        }
         if (completedManeuver) {
             // MSVehicle::setAngle(.., straightenFurther): the further lanes are straightened
             int next = k.lane;
@@ -791,7 +769,7 @@ struct SublaneChanger : LaneChanger {
         if (t.lcStrategic < 0) {
             laDist = -1e3;  // never a strategic change
         }
-        const double roundaboutBonus = roundaboutDistBonus(v, t.lcCooperativeRoundabout < 0 ? t.lcCooperative : t.lcCooperativeRoundabout, curr, neigh, best);
+        const double roundaboutBonus = roundaboutDistBonus(v, t.lcCooperativeRoundabout, curr, neigh, best);
         currentDist += roundaboutBonus;
         neighDist += roundaboutBonus;
         ret = checkStrategicChange(v, ret, neighLane, laneOffset, leaders, neighLeaders, curr, neigh, best, bestLaneOffset, changeToBest,
@@ -1270,9 +1248,7 @@ struct SublaneChanger : LaneChanger {
             }
         } else {
             // VARIANT_20 (noOvertakeRight)
-            const int stoppedLeader = getStopped(neighLeaders);
-            if (left && avoidOvertakeRight(v, true) && neighLeaders.hasVehicles()) {
-                (void)stoppedLeader;
+            if (left && avoidOvertakeRight(v, getStopped(neighLeaders), true) && neighLeaders.hasVehicles()) {
                 // a slower leader on the left: do not overtake but rather move left (unless congested)
                 const CLeaderDist cld = getSlowest(neighLeaders);
                 const int nv = cld.first;
@@ -1363,7 +1339,7 @@ struct SublaneChanger : LaneChanger {
                              double& currentDist, double& latDist) {
         bool mustOvertake = false;
         const int stoppedLeader = getStopped(leaders);
-        const bool checkOverTakeRight = avoidOvertakeRight(v, true);
+        const bool checkOverTakeRight = avoidOvertakeRight(v, stoppedLeader, true);
         int rightmost;
         int leftmost;
         const bool curHasStopped = stoppedLeader >= 0;

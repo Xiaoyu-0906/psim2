@@ -18,13 +18,18 @@ Line types (tokens separated by single spaces, shapes as x,y;x,y;...):
   REQ junction index response foes cont
   CONN fromLane toLane via dir state tl linkIndex visibility keepClear indirect
   TLS id type programID offset          (type rail_signal / rail_crossing: no phases)
-  PHASE tls duration minDur maxDur state
+  PHASE tls duration minDur maxDur state [next name [earliestEnd latestEnd earlyTarget finalTarget]]   ('-': not given)
   TLPARAM tls key value
+  TLCOND tls id value                    (condition of an actuated program)
+  TLFUNC tls id nArgs
+  TLASSIGN tls function|- id check value
+  TLLOOP id lane pos length vType...     (induction loop of the additional files an actuated program refers to)
   ROUNDABOUT edge
   NETVERSION major minor
 """
 import gzip
 import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -36,6 +41,9 @@ CLASS_ORDER = ["private", "emergency", "authority", "army", "vip", "pedestrian",
 VCLASS_BITS = {c: 1 << i for i, c in enumerate(CLASS_ORDER)}
 ALL_SUMO_CLASSES = set(CLASS_ORDER)
 ALL_MASK = (1 << len(CLASS_ORDER)) - 1
+# the classes that drive on roads
+ROAD_CLASSES = ALL_MASK & ~sum(VCLASS_BITS[c] for c in ("pedestrian", "wheelchair", "tram", "rail_urban", "rail", "rail_electric",
+                                                        "rail_fast", "subway", "cable_car", "ship", "aircraft", "container", "drone"))
 
 
 def scene_token(value):
@@ -64,6 +72,18 @@ def perm_mask(allow, disallow):
         if c in classes:
             m |= b
     return m
+
+
+def stop_offset(el):
+    """(offset, classes) of the first stopOffset element of a lane or an edge (StopOffset::StopOffset)"""
+    child = el.find("stopOffset")
+    if child is None:
+        return None
+    if child.get("vClasses") is not None and child.get("exceptions") is not None:
+        raise ValueError("Simultaneous specification of vClasses and exceptions is not allowed")
+    if child.get("value") is None:
+        raise ValueError("StopOffset requires an offset value")
+    return child.get("value"), perm_mask(child.get("vClasses"), child.get("exceptions"))
 
 
 def change_mask(value):
@@ -133,8 +153,76 @@ def junction_edges(net_path):
     return res
 
 
-def conditional_phase(phase, signal_type):
-    return bool(phase.get("earliestEnd") or phase.get("latestEnd") or (phase.get("next") and signal_type == "actuated"))
+def signal_program(el):
+    """The attributes, phases and parameters of a tlLogic. The conditions, assignments and functions of an
+    actuated program are kept with the attributes."""
+    attrs = dict(el.attrib)
+    if attrs.get("type") == "actuated":
+        def assignments(parent):
+            return [(a.get("id"), a.get("check"), a.get("value")) for a in parent.findall("assignment")]
+        conditions = [(c.get("id"), c.get("value")) for c in el.findall("condition")]
+        for name in {c[0] for c in conditions}:
+            if sum(c[0] == name for c in conditions) > 1:
+                raise ValueError(f"Duplicate condition '{name}' in tlLogic '{el.get('id')}'")
+        attrs["_rules"] = (conditions, assignments(el),
+                           [(f.get("id"), int(f.get("nArgs")), assignments(f)) for f in el.findall("function")])
+    return attrs, [dict(p.attrib) for p in el.findall("phase")], [(p.get("key"), p.get("value")) for p in el.findall("param")]
+
+
+RULE_DETECTOR = re.compile(r"(?:^|[\s(,!-])([zawd]):([^\s(),]+)")
+
+
+def rule_detectors(attrs, phases):
+    """(function, detector) pairs in the conditions of an actuated program"""
+    conditions, assignments, functions = attrs.get("_rules", ((), (), ()))
+    texts = [value for _, value in conditions]
+    for _, check, value in [a for f in functions for a in f[2]] + list(assignments):
+        texts += [check, value]
+    for p in phases:
+        texts += [p.get("earlyTarget"), p.get("finalTarget")]
+    return [m for text in texts for m in RULE_DETECTOR.findall(text or "")]
+
+
+def signal_loops(programs, detectors):
+    """The induction loops of the additional files that actuated programs use: instead of their own detectors
+    (a parameter with the lane id) or in conditions."""
+    detectors = detectors or {}
+    names = []
+    for attrs, phases, params in programs:
+        if attrs.get("type") != "actuated":
+            continue
+        for function, name in rule_detectors(attrs, phases):
+            if function == "d":
+                raise ValueError(f"the arrival delay 'd:{name}' in a condition of tlLogic '{attrs['id']}' is not supported")
+            if name in detectors and "file" in detectors[name] and detectors[name]["_tag"] in ("e2Detector", "laneAreaDetector"):
+                raise ValueError(f"the lane area detector '{name}' in a condition of tlLogic '{attrs['id']}' is not supported")
+            names.append(name)
+        names += [value for _, value in params]
+    return {name: detectors[name] for name in dict.fromkeys(names)
+            if name in detectors and detectors[name]["_tag"] in ("e1Detector", "inductionLoop")}
+
+
+def loop_line(name, a, lane, type_groups):
+    # NLDetectorBuilder::buildInductLoop, getPositionChecking
+    size, pos, length = float(lane["length"]), float(a["pos"]), float(a.get("length", 0))
+    friendly = a.get("friendlyPos") in ("true", "1")
+    pos += size if pos < 0 else 0
+    if friendly:
+        pos = min(max(pos, 0), size)
+        length = min(length, size)
+        pos = min(pos, size - length)
+    if pos < 0 or length < 0 or pos + length > size:
+        raise ValueError(f"The position of e1Detector '{name}' lies beyond the lane's '{a['lane']}' end.")
+    for key in ("nextEdges", "detectPersons"):
+        if a.get(key):
+            raise ValueError(f"induction loop '{name}' controls a traffic light: {key} is not supported")
+    types = expand_types(a.get("vTypes", ""), type_groups)
+    return " ".join(["TLLOOP", scene_token(name), a["lane"], repr(pos), repr(length)] + [scene_token(t) for t in types]) + "\n"
+
+
+def expand_types(names, groups):
+    """a detector for a vTypeDistribution detects its members"""
+    return [t for name in names.split() for t in [name] + [m[0] for m in (groups or {}).get(name, ())]]
 
 
 def check_program(tid, pid, phases):
@@ -155,13 +243,15 @@ def check_program(tid, pid, phases):
                 raise ValueError(f"Illegal character '{c}' in {name} in phase {i}")
 
 
-def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False, additional_limits=None, begin=0):
+def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False, additional_limits=None, begin=0,
+            detectors=None, type_groups=None):
     """used_edges: set of normal edge ids routes use (None = keep everything).
     tls_override: traffic light programs loaded after the net (additional files), id -> (attrs, phases, params);
     the last loaded program of a traffic light is the active one (MSTLLogicControl::TLSLogicVariants::addLogic).
     no_internal: SUMO's --no-internal-links (NLHandler: the connections run from normal lane to normal lane without
     via lanes, junctions have no internal lanes and internal junctions are not built; the unconnected internal
-    edges are left out)."""
+    edges are left out).
+    detectors: the detectors of the additional files, id -> attributes; type_groups: vTypeDistribution -> members"""
     edges, lanes_of, junctions, conns, tls = {}, {}, {}, [], {}
     programs = {}
     def keep_program(tid, item):
@@ -172,6 +262,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
         programs.setdefault(tid, {})[pid] = item
         tls[tid] = item
 
+    opposite = 0
     speed_limits = {}
     roundabout_edges = set()
     cur = None
@@ -194,8 +285,13 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 for limit in el.findall("restriction"):
                     speed_limits.setdefault(el.get("id"), {})[limit.get("vClass")] = limit.get("speed")
             elif el.tag == "lane" and cur is not None:
-                lanes_of[cur].append(dict(el.attrib))
+                lanes_of[cur].append(dict(el.attrib, _stopOffset=stop_offset(el)))
+                opposite += el.find("neigh") is not None
             elif el.tag == "edge":
+                # NLEdgeControlBuilder::applyDefaultStopOffsetsToLanes
+                default = stop_offset(el)
+                for ln in lanes_of.get(cur, ()):
+                    ln["_stopOffset"] = ln["_stopOffset"] or default
                 cur = None
                 el.clear()
             elif el.tag == "junction":
@@ -204,14 +300,15 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 junctions[d["id"]] = d
                 el.clear()
             elif el.tag == "tlLogic":
-                keep_program(el.get("id"), (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
-                                     [(p.get("key"), p.get("value")) for p in el.findall("param")]))
+                keep_program(el.get("id"), signal_program(el))
             elif el.tag == "connection":
                 conns.append(dict(el.attrib))
                 el.clear()
             elif el.tag == "roundabout":
                 roundabout_edges.update(el.get("edges", "").split())
 
+    if opposite:
+        print("Warning: the network allows overtaking on the opposite side for %d lanes, psim2 does not." % opposite, file=sys.stderr)
     for kind, limits in (additional_limits or {}).items():
         speed_limits.setdefault(kind, {}).update(limits)
 
@@ -219,10 +316,13 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
         """edges inside a junction: internal lanes, pedestrian crossings and walking areas (':<junction>_...')"""
         return edges[eid].get("function") in ("internal", "crossing", "walkingarea")
 
+    overrides = list(tls_override.items() if isinstance(tls_override, dict) else (tls_override or []))
+    loops = signal_loops([p for group in programs.values() for p in group.values()] + [p for _, p in overrides], detectors)
     if used_edges is None:
         # NLHandler::openJunction drops internal junctions together with the via lanes.
         keep_junctions = {k for k, j in junctions.items() if not (no_internal and j.get("type") == "internal")}
     else:
+        used_edges = set(used_edges) | {a["lane"].rsplit("_", 1)[0] for a in loops.values()}
         missing = [e for e in used_edges if e not in edges]
         if missing:
             raise ValueError("routes use unknown edges: %s" % missing[:5])
@@ -267,6 +367,11 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             lane_ids.add(ln["id"])
 
     bidi_edge, bidi_lane = bidi_lanes(edges, lanes_of, version)
+    shared = sum(1 for eid in keep_edges if edges[eid].get("function", "normal") == "normal" for ln in lanes_of[eid]
+                 if ln["id"] in bidi_lane and perm_mask(ln.get("allow"), ln.get("disallow")) & ROAD_CLASSES)
+    if shared:
+        print("Warning: %d road lanes are shared by both directions. psim2 handles oncoming traffic on one lane only for "
+              "railways, so the traffic there can differ from SUMO." % shared, file=sys.stderr)
     out = open(out_path, "w")
     out.write("NETVERSION %d %d TLS_ESCAPES\n" % version)
     if lefthand:
@@ -296,13 +401,21 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             lanes = sorted(lanes, key=lambda ln: int(ln["index"]))
         for ln in lanes:
             shape = ";".join(",".join(p.split(",")[:2]) for p in ln["shape"].split())
+            change = [change_mask(ln.get("changeLeft")), change_mask(ln.get("changeRight"))]
+            if lefthand:
+                # NLHandler: 'left' always means the lane with the higher index, which is on the right here
+                change.reverse()
             out.write("LANE %s %s %s %s %s %s %d %d %d %s\n" % (
                 ln["id"], eid, ln["index"], ln["speed"], ln["length"], ln.get("width", "3.2"),
                 perm_mask(ln.get("allow"), ln.get("disallow")),
-                change_mask(ln.get("changeLeft")), change_mask(ln.get("changeRight")), shape))
+                change[0], change[1], shape))
             zs = [p.split(",")[2] if len(p.split(",")) > 2 else "0" for p in ln["shape"].split()]
             if any(float(z) != 0 for z in zs):
                 out.write("LANEZ %s %s\n" % (ln["id"], ",".join(zs)))  # the elevation of the shape points
+            if ln.get("acceleration") in ("true", "1"):
+                out.write("ACCELLANE %s\n" % ln["id"])  # MSLane::isAccelLane
+            if ln["_stopOffset"]:
+                out.write("STOPOFFSET %s %s %d\n" % ((ln["id"],) + ln["_stopOffset"]))
             for cls, speed in speed_limits.get(e.get("type"), {}).items():
                 out.write("LIMIT %s %s %s\n" % (ln["id"], cls, speed))
             n_lanes += 1
@@ -341,8 +454,12 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             c.get("visibility", "-"), c.get("keepClear", "1").replace("true", "1").replace("false", "0"),
             c.get("indirect", "0").replace("true", "1").replace("false", "0")))
         n_conns += 1
+    for name, a in loops.items():
+        lane = next((ln for ln in lanes_of.get(a["lane"].rsplit("_", 1)[0], ()) if ln["id"] == a["lane"]), None)
+        if lane is None:
+            raise ValueError(f"The lane with the id '{a['lane']}' is not known (while building e1Detector '{name}').")
+        out.write(loop_line(name, a, lane, type_groups))
     extra_params = {}
-    overrides = tls_override.items() if isinstance(tls_override, dict) else (tls_override or [])
     for tid, (attrs, phases, params) in overrides:
         if not phases and attrs.get("programID") == "off":
             # NLJunctionControlBuilder: the program "off" is an MSOffTrafficLightLogic (psim2 builds its phase)
@@ -395,16 +512,29 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
             out.write(f"{tag} {scene_token(tid)} {attrs.get('type', 'static')} {scene_token(program_id)} {offset}\n")
             for p in phases:
                 d = p["duration"]
-                if conditional_phase(p, attrs.get("type")):
-                    raise ValueError("unsupported conditional phase switching at tls " + tid)
                 max_default = "2147483.647" if p.get("minDur") is not None else d
                 suffix = ""
-                if p.get("next") or p.get("name"):
+                rules = [p.get(key) for key in ("earliestEnd", "latestEnd", "earlyTarget", "finalTarget")]
+                if p.get("next") or p.get("name") or any(rules):
                     suffix = " " + (",".join(p.get("next","").split()) or "-") + " " + (p.get("name","").encode().hex() or "-")
+                if any(rules):
+                    suffix += "".join(" " + (scene_token(value) if value else "-") for value in rules)
                 tag = "PHASE" if active else "ALTPHASE"
                 out.write(f"{tag} {scene_token(tid)} {d} {p.get('minDur',d)} {p.get('maxDur',max_default)} {p['state']}{suffix}\n")
             for k, v in params:
+                if k == "vTypes" and attrs.get("type") == "actuated":
+                    v = " ".join(expand_types(v, type_groups))
                 out.write(f"{'TLPARAM' if active else 'ALTPARAM'} {scene_token(tid)} {scene_token(k)} {scene_token(v)}\n")
+            if active and "_rules" in attrs:
+                conditions, assignments, functions = attrs["_rules"]
+                for item in conditions:
+                    out.write("TLCOND %s %s %s\n" % tuple(map(scene_token, (tid, *item))))
+                for item in assignments:
+                    out.write("TLASSIGN %s - %s %s %s\n" % tuple(map(scene_token, (tid, *item))))
+                for name, n, body in functions:
+                    out.write("TLFUNC %s %s %d\n" % (scene_token(tid), scene_token(name), n))
+                    for item in body:
+                        out.write("TLASSIGN %s %s %s %s %s\n" % tuple(map(scene_token, (tid, name, *item))))
     for eid in sorted(roundabout_edges & keep_edges):
         out.write("ROUNDABOUT %s\n" % eid)
     out.close()

@@ -33,8 +33,21 @@ It cannot undo output already written to a file.
   the initial load. They are outside the exact replay guarantee. Avoid offsets
   with devices, rail, persons, controls, transfers and adaptive signals.
 - Keep the converted scene, integration settings, measurements and enabled
-  outputs the same. The seed, pending demand, controls, model state, road
-  and signal state, detector windows and cumulative metrics are restored.
+  outputs the same. Pending demand, controls, model state, road and signal
+  state, detector windows and cumulative metrics are restored.
+- Settings given to the loading run hold, as in SUMO: the seed, the teleport
+  and jam times, impatience, collision handling and the insertion limits.
+  Settings that are not given come from the saved run, so the same command
+  continues it exactly. Another `--seed` starts a different future at the
+  loaded moment: driving behavior is drawn anew, and vehicles that are not
+  built yet draw a new speed factor and arrival place. The demand itself
+  (types, routes, departure times, pedestrians) stays as the saved run drew
+  it. A state saved with `--save-state.rng` keeps its random numbers.
+  Other settings that differ, such as the lateral resolution, the
+  lane-change schedule or the rerouting device, stop the run with a message.
+- Loading the same state again within one session repeats the same future.
+  SUMO continues its generators from load to load unless `--save-state.rng`
+  is set, so its episodes differ. Start runs with different seeds to vary them.
   File paths, end time, process, threads, locks and stream handles belong
   to the receiving run. A new file has its own header and closing tags.
   Compare streamed rows from the checkpoint forward, including the next
@@ -44,7 +57,7 @@ It cannot undo output already written to a file.
   processing instructions with a checked header and a compressed typed
   record. Do not strip these or edit the XML projection to change native
   state. CRC32 detects mismatched inputs but provides no authentication.
-  The uncompressed record limit is 512 MiB and the XML limit is 768 MiB.
+  The uncompressed record and the XML may each take up to 2047 MiB.
   Saving needs temporary memory and a writable directory for atomic rename.
   Extend state_fields.inc and bump the archive revision when changing the
   persisted schema. Include a cross-process cut in the regression tests.

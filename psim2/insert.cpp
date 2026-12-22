@@ -289,7 +289,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
         // the end of a teleport (NOTIFICATION_TELEPORT)
         x.lastBestLanesEdge = -1;
         x.lastBestLanesInternalLane = -1;
-        // MSLCM_LC2013::resetState
+        // resetState of the lane change models
         LCState& lc = x.lc;
         lc.ownState = 0;
         lc.speedGainProbLeft = 0;
@@ -300,6 +300,9 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
         lc.lookAheadSpeed = 0;  // LOOK_AHEAD_MIN_SPEED
         lc.advices.clear();
         lc.dontBrake = false;
+        if (latRes > 0) {
+            sl[v].speedGainProbRight = sl[v].speedGainProbLeft = sl[v].keepRightProb = 0;
+        }
         // stops already passed on this edge are skipped
         while (!x.stops.empty() && x.stops.front().routeIdx == x.routeIdx && net.lanes[x.stops.front().lane].edge == net.lanes[lane].edge
                && x.stops.front().endPos < pos) {
@@ -424,6 +427,16 @@ bool Sim::checkForPedestrians(int v, int lane, double& speed, double& dist, doub
     return true;
 }
 
+// MSLane::hasUnsafeLink
+bool Sim::hasUnsafeLink(int lane) const {
+    for (const int link : net.lanes[lane].links) {
+        if (!net.links[link].havePriority() || net.links[link].state == LS_ZIPPER) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming) {
     Veh& x = veh[v];
     Kin& k = kin[v];
@@ -504,7 +517,16 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
     while ((seen < dist || (isRail && firstRailSignal < 0)) && ri < conts.size()) {
         const int link = succLinkSec(v, nRouteSuccs, currentLane, conts);
         if (link < 0) {
-            if (net.lanes[currentLane].edge != routes[x.route].back()) {
+            const bool lastEdge = net.lanes[currentLane].edge == routes[x.route].back();
+            if (lastEdge && x.arrivalSpeed >= 0) {
+                const double remaining = seen + x.arrivalPos - net.lanes[currentLane].length;
+                const double arrivalSpeed = cfFreeSpeed(v, speed, remaining, x.arrivalSpeed, true);
+                if (checkFailure(v, speed, dist, arrivalSpeed, patchSpeedSpecial, IC_ARRIVAL_SPEED, true)) {
+                    return fail();
+                }
+            }
+            // the lane does not continue, or the route ends but may be extended by a rerouter (MSLane::mayContinue)
+            if (!lastEdge || (hasRerouters() && !laneRerouters[currentLane].empty() && hasUnsafeLink(currentLane))) {
                 if (checkFailure(v, speed, dist, cfInsertionStopSpeed(v, speed, seen), patchSpeedSpecial, IC_JUNCTION, true)) {
                     return fail();
                 }
@@ -537,7 +559,7 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
             }
             const bool error = L.state == LS_MINOR || L.state == LS_EQUAL || L.state == LS_STOP || L.state == LS_ALLWAY_STOP
                                || neverGreen;
-            const double laneStopOffset = std::max(0., t.jmStoplineCrossingGap - L.distToFoePedCrossing);
+            const double laneStopOffset = std::max(vehicleStopOffset(v, lane), t.jmStoplineCrossingGap - L.distToFoePedCrossing);
             const double remaining = seen - laneStopOffset;
             if (checkFailure(v, speed, dist, cfInsertionStopSpeed(v, speed, remaining), patchSpeedSpecial, IC_JUNCTION, error)) {
                 return fail();
@@ -592,9 +614,21 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
             return fail();
         }
         const double freeSpeed = cfFreeSpeed(v, speed, seen, laneVehMaxSpeed(nextLane, v), true);
-        if (freeSpeed < speed && patchSpeedSpecial) {
-            speed = freeSpeed;
-            dist = cfBrakeGap(v, speed) + t.minGap;
+        if (freeSpeed < speed) {
+            if (patchSpeedSpecial) {
+                speed = freeSpeed;
+                dist = cfBrakeGap(v, speed) + t.minGap;
+            } else if ((insertionChecksOf(v) & IC_SPEED_LIMIT) != 0) {
+                // the given speed is too high for a slower lane ahead
+                if (!opt.ignoreRouteErrors) {
+                    std::fprintf(stderr, "Error: Vehicle '%s' will not be able to depart using the given velocity (slow lane ahead), time=%.2f.\n",
+                                 x.id.c_str(), STEPS2TIME(now));
+                    descheduled.push_back(v);
+                    return fail();
+                }
+                std::fprintf(stderr, "Warning: Vehicle '%s' is inserted too fast and will violate the speed limit on a lane '%s', time=%.2f.\n",
+                             x.id.c_str(), net.lanes[nextLane].id.c_str(), STEPS2TIME(now));
+            }
         }
         const Time lt = leaveTime(link, arrivalTime, speed, speed, t.length);
         if (hasApproachingFoe(link, arrivalTime, lt, speed, t.decel)) {
@@ -651,6 +685,9 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
                     }
                 }
             }
+        }
+        if (!blocked && followers.numFreeSublanes() > 0 && (insertionChecksOf(v) & IC_LEADER_GAP) != 0) {
+            blocked = missingRearGap(lane, v, backOffset, speed) > 0;
         }
         k.speed = keepSpeed;
         if (blocked) {
@@ -725,21 +762,55 @@ double Sim::departPosLatOf(int v, int lane, int attempt) const {
     }
 }
 
+// MSBaseVehicle::hasValidRoute: every edge leads to the next one and can be used
+void Sim::checkRoute(int v) const {
+    const Veh& x = veh[v];
+    const std::vector<int>& route = routes[x.route];
+    const bool ignoreTransient = x.ignoreTransientPermissions();
+    auto changed = [&](int e) {
+        const std::vector<int>& ls = net.edges[e].lanes;
+        return std::any_of(ls.begin(), ls.end(), [&](int l) { return net.hadPermissionChanges(l); });
+    };
+    auto fail = [&](const std::string& reason) {
+        throw std::runtime_error("Vehicle '" + x.id + "' has no valid route. " + reason);
+    };
+    for (size_t i = 0; i + 1 < route.size(); ++i) {
+        const int e = route[i], next = route[i + 1];
+        if (net.allowedLanes(e, next, x.vclass) == nullptr
+                && std::none_of(x.stops.begin(), x.stops.end(), [&](const Stop& s) { return s.jump >= 0 && s.routeIdx == (int)i; })
+                && (!ignoreTransient || (!changed(e) && !changed(next)))) {
+            fail("No connection between edge '" + net.edges[e].id + "' and edge '" + net.edges[next].id + "'.");
+        }
+    }
+    for (const int e : route) {
+        if (!net.edgeAllows(e, x.vclass, ignoreTransient)) {
+            fail("Edge '" + net.edges[e].id + "' prohibits.");
+        }
+    }
+}
+
 bool Sim::tryInsert(int v) {
     Veh& x = veh[v];
     const int e = routes[x.route][x.routeIdx];  // (routeIdx: the departEdge)
     const Edge& edge = net.edges[e];
-    if (insertFailedOnEdge[e] == (int)edge.lanes.size() && !opt.eagerInsert && !x.departSplit) {
-        return false;  // whichever lane is chosen, it already refused a vehicle in this step
-    }
+    // MSBaseVehicle::getRouteValidity
     if (net.edgeVersionPermissions && !net.edgeAllows(e, x.vclass, x.ignoreTransientPermissions())) {
-        // MSBaseVehicle::hasValidRouteStart: not allowed to depart on any lane of the edge (closed meanwhile)
+        // hasValidRouteStart: not allowed to depart on any lane of the edge (closed meanwhile)
         if (!opt.ignoreRouteErrors) {
             throw std::runtime_error("Vehicle '" + x.id + "' is not allowed to depart on any lane of edge '" + edge.id + "'.");
         }
         x.status = VehStatus::REMOVED;
         releaseVehicle(v);
         return false;
+    }
+    if (!x.routeChecked) {
+        if (!x.forceReroute && (!opt.ignoreRouteErrors || isInternal(net.edges[routes[x.route].front()].lanes.front()))) {
+            checkRoute(v);
+        }
+        x.routeChecked = true;
+    }
+    if (insertFailedOnEdge[e] == (int)edge.lanes.size() && !opt.eagerInsert && !x.departSplit) {
+        return false;  // whichever lane is chosen, it already refused a vehicle in this step
     }
     // MSEdge::getDepartLane
     int lane = -1;
@@ -1041,6 +1112,10 @@ void Sim::vehicleBuilt(int v) {
 
 void Sim::insertVehicles() {
     loadRoutesStep();
+    struct AnyOwner {
+        explicit AnyOwner(bool on) { cfAnyOwner = on; }
+        ~AnyOwner() { cfAnyOwner = false; }
+    } anyOwner(opt.sumoOrder);
     // MSInsertionControl::checkCandidates: the vehicles waiting too long for their departure are skipped
     auto discard = [&](int v) {
         veh[v].status = VehStatus::REMOVED;

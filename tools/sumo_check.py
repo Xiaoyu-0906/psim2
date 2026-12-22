@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import psim2scen as scene
 
 
-DEMAND = set("person personFlow container containerFlow flow route trip vType vTypeDistribution vehicle".split())
+DEMAND = set("person personFlow container containerFlow flow route routeDistribution trip vType vTypeDistribution vehicle".split())
 ADDITIONAL = DEMAND | set("""
     busStop chargingStation containerStop deadlock parkingArea preference railSignalConstraints
     rerouter taz tlLogic tlLogics trainStop type variableSpeedSign edgeData laneData e1Detector inductionLoop
@@ -25,7 +25,7 @@ TYPE_ATTRIBUTES = set("""
     emergencyDecel apparentDecel laneChangeModel carFollowModel impatience actionStepLength maxSpeedLat
     jmDriveAfterRedTime jmDriveRedSpeed jmDriveAfterYellowTime jmIgnoreFoeProb jmIgnoreFoeSpeed
     jmIgnoreJunctionFoeProb jmCrossingGap jmStoplineGap jmStoplineGapMinor jmStoplineCrossingGap jmTimegapMinor
-    jmAllwayStopWait jmStopSignWait jmIgnoreKeepClearTime lcMaxSpeedLatStanding lcMaxSpeedLatFactor latAlignment speedFactorPremature
+    jmAllwayStopWait jmStopSignWait jmAdvance jmExtraGap timeToTeleport timeToTeleportBidi jmIgnoreKeepClearTime lcMaxSpeedLatStanding lcMaxSpeedLatFactor latAlignment speedFactorPremature
     personCapacity containerCapacity boardingDuration loadingDuration boardingFactor probability parkingBadges scale
     mass massFactor maxPower maxTraction resCoef_constant resCoef_linear resCoef_quadratic curveResistance
     curveIntegration roeckl_sharp_radius roeckl_numerator roeckl_numerator_sharp roeckl_offset roeckl_offset_sharp
@@ -105,6 +105,8 @@ class Report:
         self.edges = set()
         self.signals = {}
         self.program_sources = []
+        self.signal_detectors = set()
+        self.area_detectors = set()
         self.measurements = []
         self.prefix = ""
 
@@ -159,11 +161,15 @@ class Report:
                     if parent is None:
                         continue
                     tag = el.tag
-                    if tag == "param" and el.get("key") == "has.taxi.device" and scene.sumo_bool(el.get("value", "false")):
-                        self.add("vehicle device", "has.taxi.device", path)
-                    if tag == "phase" and parent == "tlLogic" and scene.psim2net.conditional_phase(
-                            el.attrib, stack[-2].get("type", "static")):
-                        self.add("signal phase", "conditional switching", path, stack[-2].get("id", ""))
+                    device = scene.unsupported_device(el)
+                    if device is not None:
+                        self.add("vehicle device", f"has.{device}.device", path)
+                    if tag in ("phase", "condition", "assignment"):
+                        for key in ("earlyTarget", "finalTarget", "value", "check"):
+                            for function, name in scene.psim2net.RULE_DETECTOR.findall(el.get(key, "")):
+                                self.signal_detectors.add((function, name, path))
+                    if tag in ("e2Detector", "laneAreaDetector"):
+                        self.area_detectors.add(el.get("id"))
                     if role == "net-file":
                         if tag == "edge" and el.get("id"):
                             self.edges.add(el.get("id"))
@@ -202,7 +208,7 @@ class Report:
                             self.add("vType attribute", key, path)
                     elif parent in ("person", "personFlow", "container", "containerFlow") and tag not in STAGES:
                         self.add("stage", tag, path)
-                    elif parent in ("vehicle", "flow", "trip") and tag not in ("stop", "route", "param"):
+                    elif parent in ("vehicle", "flow", "trip") and tag not in ("stop", "route", "routeDistribution", "param"):
                         self.add("vehicle element", tag, path)
                     if role == "route-files":
                         if len(stack) == 2 and tag not in DEMAND:
@@ -251,6 +257,11 @@ class Report:
             for name, base in sources.get(role, []):
                 if name:
                     self.scan(base / name, role, launcher)
+        for function, name, path in sorted(self.signal_detectors, key=str):
+            if function == "d":
+                self.add("signal condition", "d:" + name, path, "the arrival delay is not supported")
+            elif name in self.area_detectors:
+                self.add("signal condition", name, path, "lane area detectors are not supported")
         for source, path in self.program_sources:
             for key in ([source] if source else self.signals):
                 if key not in self.signals or self.signals[key].startswith("rail_"):

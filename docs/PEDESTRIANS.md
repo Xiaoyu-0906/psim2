@@ -32,6 +32,8 @@ the completed pedestrian step. Use `--psim2.sumo-order` for serial comparison.
 * Transfers depend on stop access, line IDs and available vehicles. Taxi
   dispatch and E1 person counts are unavailable. Check mixed crossings,
   disconnected walks and incomplete transfers against SUMO for your network.
+* Rerouters act on vehicles only. A rerouter that would also redirect walking
+  persons produces a warning.
 
 The walking model and router are in `psim2/peds.cpp` and `psim2/pedrouter.cpp`.
 Boarding and transfers use `transport.cpp`, `trips.cpp` and `intermodal.cpp`.

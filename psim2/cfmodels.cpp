@@ -12,6 +12,7 @@
 namespace ps {
 
 thread_local int cfOwner = -1;
+bool cfAnyOwner = false;
 thread_local bool cfComputeLC = false;
 thread_local int lcOwnEdge = -1;
 
@@ -357,37 +358,59 @@ double Sim::railCurveResistance(int v) const {
 }
 
 // MSVehicle::getSlope: from the back to the front position
+// MSVehicle::interpolateLateralZ: between the elevations of the lane and of the shadow lane
+SpatialPos Sim::besideShadow(int v, SpatialPos p, double pos) const {
+    const Kin& k = kin[v];
+    if (k.shadowLane >= 0 && p.valid()) {
+        const Lane& shadow = net.lanes[k.shadowLane];
+        const SpatialPos beside = shadow.spatialPosition(std::max(0., pos), 0);
+        if (beside.valid() && p.z != beside.z) {
+            const double relative = std::fabs(k.posLat) / ((net.lanes[k.lane].width + shadow.width) * 0.5);
+            p.z = (1 - relative) * p.z + relative * beside.z;
+        }
+    }
+    return p;
+}
+
+// MSVehicle::getPosition with the elevation
+SpatialPos Sim::vehFront(int v) const {
+    const Kin& k = kin[v];
+    const SpatialPos front = net.lanes[k.lane].spatialPosition(k.pos, (net.lefthand ? 1 : -1) * k.posLat);
+    return sublane || veh[v].lc.isChangingLanes() ? besideShadow(v, front, k.pos) : front;
+}
+
 double Sim::cfSlope(int v) const {
     const Kin& k = kin[v];
     if (!net.haveElevation || k.lane < 0 || veh[v].status != VehStatus::RUNNING) {
         return 0;
     }
-    auto point = [&](int lane, double pos, double& z, Pos& xy) {
-        const Lane& L = net.lanes[lane];
-        const double g = L.interpolateLanePosToGeometryPos(pos);
-        if (L.z.empty()) {
-            z = 0;
-            xy = geom::positionAtOffset2D(L.shape, g);
-        } else {
-            double off2D;
-            L.elevationAtOffset(g, z, off2D);
-            xy = geom::positionAtOffset2D(L.shape, off2D);
-        }
-    };
-    double z1, z2;
-    Pos p1, p2;
-    point(k.lane, k.pos, z1, p1);
-    const double backOnLane = k.pos - vt(v).length;
-    if (backOnLane >= 0 || k.nFurther() == 0) {
-        point(k.lane, std::max(0., backOnLane), z2, p2);
+    const Lane& L = net.lanes[k.lane];
+    const double side = net.lefthand ? 1 : -1;
+    const double length = vt(v).length;
+    const SpatialPos front = vehFront(v);
+    // MSVehicle::getBackPosition
+    SpatialPos back;
+    if (k.pos >= length) {
+        back = L.spatialPosition(k.pos - length, side * k.posLat);
+    } else if (k.nFurther() > 0 && !veh[v].lc.isChangingLanes()) {
+        const int lane = k.further[k.nFurther() - 1];
+        back = net.lanes[lane].spatialPosition(std::max(0., backPositionOnLane(v, lane)), side * (sublane ? lat[v].furtherPosLat.back() : k.posLat));
     } else {
-        point(k.further[k.nFurther() - 1], std::max(0., k.backPos), z2, p2);
+        back = L.spatialPosition(0, side * k.posLat);
     }
-    const double d = p1.distanceTo2D(p2);
-    if (d == 0 && z1 == z2) {
-        return 0;
+    if (sublane) {
+        back = besideShadow(v, back, k.pos - length);
     }
-    return std::atan2(z1 - z2, d) * 180. / M_PI;
+    if (!back.valid()) {
+        // the back reaches out of the network
+        if (k.nFurther() > 0) {
+            back = net.lanes[k.further[k.nFurther() - 1]].spatialPosition(0, -(sublane ? lat[v].furtherPosLat.back() : k.posLat));
+        }
+        if (!back.valid()) {
+            back = L.spatialPosition(0, k.posLat);
+        }
+    }
+    return front == back ? L.slope(k.pos) : geom::deg(back.slopeTo2D(front));
 }
 
 // ---------------------------------------------------------------------------
@@ -497,9 +520,14 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
                            cf::CalcReason usage, bool computeLC, int lane) const {
     switch (t.cfm) {
         case CFM::KRAUSS:
-        case CFM::KRAUSS_PS:
         case CFM::KRAUSSX:
             return cf::followSpeed(t, speed, gap, predSpeed, predMaxDecel, computeLC);
+        case CFM::KRAUSS_PS: {
+            // MSCFModel_Krauss::followSpeed with the slope-dependent maximum of MSCFModel_KraussPS::maxNextSpeed
+            const double vsafe = cf::maximumSafeFollowSpeed(t, gap, speed, predSpeed, predMaxDecel, false, computeLC);
+            const double vmax = cfMaxNextSpeed(v, speed);
+            return BALLISTIC ? std::max(std::min(vsafe, vmax), cf::minNextSpeedEmergency(t, speed)) : std::min(vsafe, vmax);
+        }
         case CFM::RAIL: {
             // MSCFModel_Rail::followSpeed (moving block): a safety distance similar to CIR-ELKE (LZB) from 30 km/h
             if (speed >= 30 / 3.6) {
@@ -514,7 +542,7 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
                 return std::max(std::min(cf::maximumSafeFollowSpeed(t, gap, speed, predSpeed, predMaxDecel, false, computeLC || cfComputeLC),
                                          cfMaxNextSpeed(v, speed)), cfMinNextSpeed(v, speed));
             }
-            return std::min(cf::kraussOrig1Vsafe(t, t.cfp[K_TAU_DECEL], gap, predSpeed), cfMaxNextSpeed(v, speed));
+            return cf::min2(cf::kraussOrig1Vsafe(t, t.cfp[K_TAU_DECEL], gap, predSpeed), cfMaxNextSpeed(v, speed));
         case CFM::IDM:
         case CFM::IDMM:
             return idmV(t, cfv(v), gap, speed, predSpeed, laneVehMaxSpeed(lane >= 0 ? lane : kin[v].lane, v));
@@ -577,7 +605,7 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
             return wiedemannV(v, predSpeed, gap, pred >= 0 ? kin[pred].accel : 0);
         case CFM::BKERNER: {
             const double vMax = cfMaxNextSpeed(v, speed);
-            return std::min(kernerV(v, speed, vMax, gap, predSpeed), vMax);
+            return cf::min2(kernerV(v, speed, vMax, gap, predSpeed), vMax);
         }
         case CFM::PWAGNER2009: {
             if (predSpeed == 0 && gap < 0.01) {
@@ -603,7 +631,7 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
         case CFM::SMART_SK: {
             CFVars* vars = cfv(v);
             const std::vector<double>& p = t.cfp;
-            const bool own = v == cfOwner;
+            const bool own = cfOwns(v);
             if (own && (gap - vars->gOld) < p[SK_MAX_DELTA_GAP]) {
                 const double tTauTest = gap / speed;
                 if (tTauTest < vars->headway && tTauTest > TS) {
@@ -614,7 +642,7 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
             if (speed <= 0.0 && vsafe < p[SK_S2S]) {
                 vsafe = 0;
             }
-            const double vNew = std::max(cfSpeedAfterMaxDecel(v, speed), std::min(vsafe, cfMaxNextSpeed(v, speed)));
+            const double vNew = cf::max2(cfSpeedAfterMaxDecel(v, speed), cf::min2(vsafe, cfMaxNextSpeed(v, speed)));
             if (own) {
                 vars->gOld = gap;
                 vars->ggOld[(int)vNew] = gap;
@@ -622,7 +650,7 @@ double Sim::cfFollowSpeedT(const VType& t, int v, double speed, double gap, doub
             return vNew;
         }
         case CFM::DANIEL1:
-            return std::min(cf::kraussOrig1Vsafe(t, t.cfp[0], gap, predSpeed), cfMaxNextSpeed(v, speed));
+            return cf::min2(cf::daniel1Vsafe(t, t.cfp[0], gap, predSpeed), cfMaxNextSpeed(v, speed));
         case CFM::NASCH:
             return naschVsafe(v, speed, gap);
         case CFM::EIDM: {
@@ -661,7 +689,7 @@ double Sim::cfStopSpeed(int v, double speed, double gap, double decel, cf::CalcR
             if (BALLISTIC) {
                 return std::min(cf::maximumSafeStopSpeedBallistic(t, gap, decel, speed, false, -1), cfMaxNextSpeed(v, speed));
             }
-            return std::min(cf::kraussOrig1Vsafe(t, t.cfp[K_TAU_DECEL], gap, 0.), cfMaxNextSpeed(v, speed));
+            return cf::min2(cf::kraussOrig1Vsafe(t, t.cfp[K_TAU_DECEL], gap, 0.), cfMaxNextSpeed(v, speed));
         case CFM::IDM:
         case CFM::IDMM: {
             if (gap < 0.01) {
@@ -689,7 +717,7 @@ double Sim::cfStopSpeed(int v, double speed, double gap, double decel, cf::CalcR
             return std::min(cf::maximumSafeStopSpeed(t, gap, decel, speed, false, actionStepLengthSecs(v), true), cfMaxNextSpeed(v, speed));
         case CFM::BKERNER: {
             const double vMax = cfMaxNextSpeed(v, speed);
-            return std::min(kernerV(v, speed, vMax, gap, 0), vMax);
+            return cf::min2(kernerV(v, speed, vMax, gap, 0), vMax);
         }
         case CFM::PWAGNER2009: {
             if (gap < 0.01) {
@@ -709,16 +737,16 @@ double Sim::cfStopSpeed(int v, double speed, double gap, double decel, cf::CalcR
         }
         case CFM::SMART_SK: {
             CFVars* vars = cfv(v);
-            if (v == cfOwner && (gap - vars->gOld) < t.cfp[SK_MAX_DELTA_GAP]) {
+            if (cfOwns(v) && (gap - vars->gOld) < t.cfp[SK_MAX_DELTA_GAP]) {
                 const double tTauTest = gap / speed;
                 if (tTauTest < vars->headway && tTauTest > TS) {
                     vars->headway = tTauTest;
                 }
             }
-            return std::max(cfSpeedAfterMaxDecel(v, speed), std::min(smartSKVsafe(t, vars, gap, 0), cfMaxNextSpeed(v, speed)));
+            return cf::max2(cfSpeedAfterMaxDecel(v, speed), cf::min2(smartSKVsafe(t, vars, gap, 0), cfMaxNextSpeed(v, speed)));
         }
         case CFM::DANIEL1:
-            return std::min(cf::kraussOrig1Vsafe(t, t.cfp[0], gap, 0), cfMaxNextSpeed(v, speed));
+            return cf::min2(cf::daniel1Vsafe(t, t.cfp[0], gap, 0), cfMaxNextSpeed(v, speed));
         case CFM::NASCH:
             return naschVsafe(v, speed, gap);
         default:
@@ -758,7 +786,8 @@ double Sim::cfFreeSpeed(int v, double speed, double seen, double maxSpeed, bool 
     return cf::freeSpeed(speed, t.decel, seen, maxSpeed, onInsertion, actionStepLengthSecs(v));
 }
 
-double Sim::cfInsertionFollowSpeed(int v, double speed, double gap, double predSpeed, double predMaxDecel, int pred) const {
+double Sim::cfInsertionFollowSpeed(int v, double speed, double gap, double predSpeed, double predMaxDecel, int pred,
+                                   bool computeLC) const {
     const VType& t = vt(v);
     switch (t.cfm) {
         case CFM::IDM:
@@ -773,12 +802,12 @@ double Sim::cfInsertionFollowSpeed(int v, double speed, double gap, double predS
             if (speed2 - speed3 < ACCEL2SPEED(1)) {
                 return speed2;
             }
-            return cfInsertionFollowSpeed(v, speed2, gap, predSpeed, predMaxDecel, pred);
+            return cfInsertionFollowSpeed(v, speed2, gap, predSpeed, predMaxDecel, pred, computeLC);
         }
         case CFM::NASCH:
             return naschVsafe(v, speed, gap);
         case CFM::EIDM:
-            return eidmMaximumSafeFollowSpeed(t, gap, speed, predSpeed, predMaxDecel, true, false);
+            return eidmMaximumSafeFollowSpeed(t, gap, speed, predSpeed, predMaxDecel, true, computeLC);
         case CFM::ACC: {
             // a stationary value of followSpeed
             double res = speed;
@@ -796,7 +825,7 @@ double Sim::cfInsertionFollowSpeed(int v, double speed, double gap, double predS
             double damping = 0.8;
             for (int i = 0; i < 50; ++i) {
                 const double vCACC = caccV(v, pred, gap, res, predSpeed, speed);
-                const double vSafe = cf::maximumSafeFollowSpeed(t, gap, res, predSpeed, predMaxDecel, true, false);
+                const double vSafe = cf::maximumSafeFollowSpeed(t, gap, res, predSpeed, predMaxDecel, true, computeLC);
                 const double a = std::min(vCACC, vSafe) - res;
                 res = res + damping * a;
                 damping *= 0.9;
@@ -807,7 +836,8 @@ double Sim::cfInsertionFollowSpeed(int v, double speed, double gap, double predS
             return res;
         }
         default:
-            return cf::insertionFollowSpeed(t, speed, gap, predSpeed, predMaxDecel);
+            return computeLC ? cf::maximumSafeFollowSpeed(t, gap, speed, predSpeed, predMaxDecel, true, true)
+                             : cf::insertionFollowSpeed(t, speed, gap, predSpeed, predMaxDecel);
     }
 }
 
@@ -1027,8 +1057,8 @@ double Sim::kernerV(int v, double speed, double vfree, double gap, double predSp
                          : speed + std::max(ACCEL2SPEED(-t.decel), std::min(ACCEL2SPEED(t.accel), predSpeed - speed));
     const double td = p[BK_TAU_DECEL];
     const double vsafe = -1. * td + std::sqrt(td * td + predSpeed * predSpeed + 2. * t.decel * gap);
-    const double va = std::max(0., std::min({vfree, vsafe, vcond})) + cfv(v)->rnd;
-    return std::max(0., std::min({vfree, va, speed + ACCEL2SPEED(t.accel), vsafe}));
+    const double va = cf::max2(0., cf::min2(vcond, cf::min2(vfree, vsafe))) + cfv(v)->rnd;                         // (MIN3)
+    return cf::max2(0., cf::min2(cf::min2(vfree, va), cf::min2(speed + ACCEL2SPEED(t.accel), vsafe)));  // (MIN4)
 }
 
 double Sim::smartSKVsafe(const VType& t, const CFVars* vars, double gap, double predSpeed) const {
@@ -1046,7 +1076,7 @@ double Sim::accV(int v, int block, double gap, double speed, double predSpeed, d
     CFVars* vars = cfv(v);
     const double vErr = speed - desSpeed;
     bool setControlMode = false;
-    if (vars->accLastUpdate != now && v == cfOwner) {
+    if (vars->accLastUpdate != now && cfOwns(v)) {
         vars->accLastUpdate = now;
         setControlMode = true;
     }
@@ -1086,7 +1116,7 @@ double Sim::caccV(int v, int pred, double gap, double speed, double predSpeed, d
     CFVars* vars = cfv(v);
     const double vErr = speed - desSpeed;
     bool setControlMode = false;
-    if (vars->accLastUpdate != now && v == cfOwner) {
+    if (vars->accLastUpdate != now && cfOwns(v)) {
         vars->accLastUpdate = now;
         setControlMode = true;
     }
@@ -1331,39 +1361,81 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
 // EIDM (MSCFModel_EIDM): IIDM with reaction time (action points), estimation errors (Wiener processes),
 // coolness, drive-off term and a look-ahead internal desired speed
 // ---------------------------------------------------------------------------
-// MSVehicle::getLeader (the junction foes of getLeaderOnConsecutive are not considered)
-std::pair<int, double> Sim::vehicleLeader(int v, double dist) const {
+// MSVehicle::getLeader: the next vehicle on the lane, otherwise the first one ahead along the best lanes
+// (MSLane::getLeaderOnConsecutive, with the lanes inside junctions and the foes at the links)
+int Sim::vehicleLeader(int v, double dist) const {
     const Kin& k = kin[v];
-    const std::vector<int>& vs = lanes[k.lane].vehs;
+    LiveLanes* const live = cfComputeLC ? liveLanes : nullptr;
+    const std::vector<int>& vs = live != nullptr ? live->unprocessed(k.lane) : lanes[k.lane].vehs;
     auto it = std::find(vs.begin(), vs.end(), v);
     if (it != vs.end() && it + 1 != vs.end()) {
-        const int lead = *(it + 1);
-        return {lead, backPositionOnLane(lead, k.lane) - k.pos - vt(v).minGap};
+        return *(it + 1);
     }
     double seen = net.lanes[k.lane].length - k.pos;
-    for (int lane : bestContinuation(v)) {
-        if (lane == k.lane || lane < 0) {
-            continue;
+    if (seen > dist && !isInternal(k.lane)) {
+        return -1;
+    }
+    thread_local std::vector<int> buf;
+    auto partialsOf = [&](int l) -> const std::vector<int>& { return live != nullptr ? live->partials(l, buf) : lanes[l].partials; };
+    if (!partialsOf(k.lane).empty()) {
+        // only its back is still on this lane
+        const int pred = partialsOf(k.lane).front();
+        if (seen - (net.lanes[k.lane].length - backPositionOnLane(pred, k.lane)) - vt(v).minGap > 0) {
+            return pred;
         }
-        if (seen > dist) {
+    }
+    const std::vector<int>& conts = bestContinuation(v);
+    thread_local std::vector<LinkLeader> leaders;
+    int view = 1;
+    int lane = k.lane;
+    do {
+        int link = succLinkSec(v, view, lane, conts);
+        if (link < 0 && routeEdge(v, view) >= 0 && net.edges[routeEdge(v, view)].lanes.size() == 1) {
+            // lanes are unambiguous on the next route edge, continue beyond the best lanes
+            for (int l : net.lanes[lane].links) {
+                if (net.links[l].lane == net.edges[routeEdge(v, view)].lanes.front()) {
+                    link = l;
+                    break;
+                }
+            }
+        }
+        if (link < 0) {
             break;
         }
+        leaderInfo(link, v, seen, leaders, cfComputeLC);
         int best = -1;
-        double bestBack = DMAX;
-        anyVehicles(lane, [&](int u) {
-            const double b = backPositionOnLane(u, lane);
-            if (u != v && b < bestBack) {
-                bestBack = b;
-                best = u;
+        double shortestGap = DMAX;
+        for (const LinkLeader& ll : leaders) {
+            double gap = ll.gap;  // (a pedestrian has no vehicle)
+            if (ll.veh >= 0) {
+                if (!isLeader(v, link, ll.veh, ll.gap)) {
+                    continue;
+                }
+                gap += cfBrakeGap(ll.veh, kin[ll.veh].speed, vt(ll.veh).decel, 0);
             }
-            return true;
-        });
-        if (best >= 0) {
-            return {best, seen + bestBack - vt(v).minGap};
+            if (gap < shortestGap) {
+                shortestGap = gap;
+                best = ll.veh;
+            }
+        }
+        if (shortestGap != DMAX) {
+            return best;
+        }
+        const bool nextInternal = net.links[link].via >= 0;
+        lane = net.links[link].viaOrLane();
+        const std::vector<int>& vehs = live != nullptr ? live->unprocessed(lane) : lanes[lane].vehs;
+        if (!vehs.empty() || !partialsOf(lane).empty()) {  // MSLane::getLastAnyVehicle
+            return !vehs.empty() ? vehs.front() : partialsOf(lane).front();
+        }
+        if (laneVehMaxSpeed(lane, v) < k.speed) {
+            dist = cfBrakeGap(v, laneVehMaxSpeed(lane, v));
         }
         seen += net.lanes[lane].length;
-    }
-    return {-1, -1};
+        if (!nextInternal) {
+            view++;
+        }
+    } while (seen <= dist || isInternal(lane));
+    return -1;
 }
 
 double Sim::eidmV(int v, double gap2pred, double egoSpeed, double predSpeed, double desSpeed, bool respectMinGap, int update,
@@ -1371,7 +1443,7 @@ double Sim::eidmV(int v, double gap2pred, double egoSpeed, double predSpeed, dou
     const VType& t = vt(v);
     const std::vector<double>& p = t.cfp;
     CFVars* vars = cfv(v);
-    const bool own = v == cfOwner;
+    const bool own = cfOwns(v);
     const int iterations = (int)p[E_ITER];
     double v0 = std::max(NUMERICAL_EPS, desSpeed);
     if (vars->v0_old == 0) {
@@ -1479,7 +1551,7 @@ double Sim::eidmV(int v, double gap2pred, double egoSpeed, double predSpeed, dou
         acc = iidm(estSpeed, s, estGap, Accel_estSpeed);
         // coolness (EIDM) when the gap jumps to a smaller value
         if (vars->minaccel > wantedacc - NUMERICAL_EPS && usage == cf::CalcReason::CURRENT) {
-            const int leader = vehicleLeader(v, estGap + 25).first;
+            const int leader = vehicleLeader(v, estGap + 25);
             if (leader >= 0 && lastrespectMinGap && estleaderSpeed >= SPEED_EPS) {
                 a_leader = std::min(kin[leader].accel, Accel_estSpeed);
                 if (estGap > s * 3 / 2) {

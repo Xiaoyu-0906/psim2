@@ -451,6 +451,21 @@ class Launcher(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("cyclic", r.stdout + r.stderr)
 
+    def test_warnings_at_every_run(self):
+        """what the conversion had to say is repeated when its result comes from the cache"""
+        back = """<edge id="ba" from="b" to="a"><lane id="ba_0" index="0" speed="10" length="100" shape="100,0 0,0"/></edge><junction id="a\""""
+        self.net.write_text(NETWORK.replace('shape="0,0 100,0"/>', 'shape="0,0 100,0"><neigh lane="ba_0"/></lane>').replace('<junction id="a"', back))
+        (self.input / "r.xml").write_text('<routes><person id="p" depart="0"><walk edges="ab"/></person></routes>')
+        (self.input / "a.xml").write_text('<additional><rerouter id="r" edges="ab"><interval begin="0" end="9">'
+                                          '<destProbReroute id="ab"/></interval></rerouter></additional>')
+        seen = [self.launch("-n", self.net, "-r", self.input / "r.xml", "-a", self.input / "a.xml", "-e", "2") for _ in range(3)]
+        for run in seen:
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("overtaking on the opposite side", run.stderr)
+            self.assertIn("walking persons keep theirs", run.stderr)
+            self.assertEqual(run.stderr, seen[0].stderr)
+        self.assertEqual(len(list(self.cache.glob("*.psim2"))), 1)
+
     def test_shared_cache(self):
         # Stage the real launcher. A test-only engine entry serializes simulations while
         # all eight independent launcher processes prepare the same cold conversion concurrently.

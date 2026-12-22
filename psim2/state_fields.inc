@@ -17,7 +17,8 @@ inline void fields(Codec& a, VType& x) {
     a(x.loadingDuration, x.boardingFactor, x.jmIgnoreKeepClearTime, x.impatience, x.jmDriveAfterRedTime);
     a(x.jmDriveAfterYellowTime, x.jmDriveRedSpeed, x.timegapCrossing, x.jmIgnoreFoeProb, x.jmIgnoreFoeSpeed);
     a(x.jmIgnoreJunctionFoeProb, x.jmCrossingGap, x.jmStoplineGap, x.jmStoplineGapMinor);
-    a(x.jmStoplineCrossingGap, x.jmTimegapMinor, x.jmAllwayStopWait, x.jmStopSignWait, x.lcStrategic);
+    a(x.jmExtraGap, x.lcContRight, x.timeToTeleport, x.timeToTeleportBidi);
+    a(x.jmStoplineCrossingGap, x.jmTimegapMinor, x.jmAllwayStopWait, x.jmStopSignWait, x.jmAdvance, x.lcStrategic);
     a(x.lcCooperative, x.lcSpeedGain, x.lcKeepRight, x.lcLookaheadLeft, x.lcSpeedGainRight);
     a(x.lcSpeedGainLookahead, x.lcSpeedGainRemainTime, x.lcSpeedGainUrgency, x.lcCooperativeSpeed);
     a(x.lcKeepRightAcceptanceTime, x.lcOvertakeDeltaSpeedFactor, x.lcAssertive, x.lcCooperativeHelpTime);
@@ -41,7 +42,7 @@ inline void fields(Codec& a, ConflictInfo& x) {
 inline void fields(Codec& a, Link& x) {
     a(x.laneBefore, x.lane, x.via, x.dir, x.state, x.offState, x.lastGreenState, x.lastStateChange, x.tls);
     a(x.tlIndex, x.visibility, x.length, x.keepClear, x.indirect, x.permissions, x.index, x.hasFoes, x.amCont);
-    a(x.amContOff, x.internalLaneBefore, x.junction, x.foeLinks, x.foeLanes, x.conflicts, x.radius);
+    a(x.amContOff, x.internalLaneBefore, x.junction, x.foeLinks, x.foeLanes, x.allwayStopOff, x.offFoeLinks, x.conflicts, x.radius);
     a(x.parallelRight, x.parallelLeft, x.lateralShift, x.sublaneFoeLinks, x.sublaneFoeLinks2);
     a(x.sublaneFoeLanes, x.walkingAreaFoe, x.walkingAreaFoeExit, x.havePedestrianCrossingFoe);
     a(x.distToFoePedCrossing);
@@ -52,7 +53,7 @@ inline void fields(Codec& a, IncomingLane& x) {
 inline void fields(Codec& a, Lane& x) {
     a(x.id, x.edge, x.index, x.speed, x.length, x.width, x.rightSideOnEdge, x.speedLimits, x.rightmostSublane);
     a(x.permissions, x.origPermissions, x.changeLeft, x.changeRight, x.internal, x.crossing, x.walkingArea);
-    a(x.speedModified, x.accel, x.dead, x.shape, x.z, x.lengthGeometryFactor, x.links, x.incoming);
+    a(x.speedModified, x.accel, x.stopOffset, x.stopOffsetClasses, x.dead, x.shape, x.z, x.lengthGeometryFactor, x.links, x.incoming);
     a(x.approaching, x.logicalPred, x.canonicalPred, x.canonicalSucc, x.maxBrakeDist, x.bidi);
 }
 inline void fields(Codec& a, Edge& x) {
@@ -65,20 +66,29 @@ inline void fields(Codec& a, Junction& x) {
     a(x.logic, x.internalJ);
 }
 inline void fields(Codec& a, Phase& x) {
-    a(x.duration, x.minDur, x.maxDur, x.state, x.next, x.name);
+    a(x.duration, x.minDur, x.maxDur, x.state, x.next, x.name, x.earliestEnd, x.latestEnd, x.earlyTarget, x.finalTarget);
+}
+inline void fields(Codec& a, SignalAssignment& x) {
+    a(x.id, x.check, x.value);
+}
+inline void fields(Codec& a, SignalFunction& x) {
+    a(x.nArgs, x.assignments);
+}
+inline void fields(Codec& a, SignalLoop& x) {
+    a(x.lane, x.pos, x.length, x.vTypes);
 }
 inline void fields(Codec& a, SignalProgram& x) {
-    a(x.type, x.programID, x.offset, x.phases, x.params);
+    a(x.type, x.programID, x.offset, x.phases, x.params, x.conditions, x.assignments, x.functions);
 }
 inline void fields(Codec& a, TLSDef& x) {
     a(static_cast<SignalProgram&>(x));
     a(x.id, x.alternatives, x.links, x.lanes, x.railLinks);
 }
 inline void fields(Codec& a, Network& x) {
-    a(x.lanes, x.speedLimits, x.edges, x.links, x.junctions, x.tls, x.laneIdx, x.edgeIdx, x.junctionIdx);
+    a(x.lanes, x.speedLimits, x.edges, x.links, x.junctions, x.tls, x.signalLoops, x.laneIdx, x.edgeIdx, x.junctionIdx);
     a(x.tlsIdx, x.version, x.escapedTLS, x.netVersion, x.allEdgesChangeLanes, x.lateralResolution, x.lefthand);
     a(x.usingInternalLanes, x.usedClasses, x.usedIgnoring, x.edgeVersionPermissions);
-    a(x.haveTransientPermissions, x.haveElevation, x.routingTypes, x.routingTypeIdx);
+    a(x.haveTransientPermissions, x.permissionChanges, x.haveElevation, x.routingTypes, x.routingTypeIdx);
 }
 inline void fields(Codec& a, SensorMove& x) {
     a(x.veh, x.lane, x.offset, x.entered, x.left);
@@ -155,7 +165,7 @@ inline void fields(Codec& a, LatPos& x) {
 }
 inline void fields(Codec& a, LatState& x) {
     a(static_cast<LatPos&>(x));
-    a(x.noShadow);
+    a(x.noShadow, x.previousAngleOffset);
 }
 inline void fields(Codec& a, LCAdvice& x) {
     a(x.accel, x.flag);
@@ -208,7 +218,7 @@ inline void fields(Codec& a, VehExtra& x) {
     a(x.parkingBadges, x.parkingParams, x.parkingMemory, x.waitIntervals, x.lastLaneEntryTime, x.jumpEdge);
     a(x.jumpProceed, x.riders, x.hadPersonDevice, x.hadContainerDevice, x.ridersStopped, x.cargo);
     a(x.cargoStopped, x.line, x.otPrio, x.otMaxDelay, x.crMaxDelay, x.arrivalIdx, x.fullRoute, x.dwOldRoute);
-    a(x.insertionChecks, x.cfIgnoreIDs, x.cfIgnoreTypes, x.jmIgnoreIDs, x.jmIgnoreTypes, x.departPosLatProc);
+    a(x.insertionChecks, x.stopUntilOffset, x.cfIgnoreIDs, x.cfIgnoreTypes, x.jmIgnoreIDs, x.jmIgnoreTypes, x.departPosLatProc);
     a(x.arrivalPosLatProc, x.departPosLat, x.arrivalPosLat);
 }
 inline void fields(Codec& a, VehExtraPtr& x) {
@@ -241,7 +251,7 @@ inline void fields(Codec& a, EdgeRT& x) {
     a(x.lastBlockedBackPos, x.lastBlockedWaiting);
 }
 inline void fields(Codec& a, InductLoop& x) {
-    a(x.lane, x.pos, x.endPos, x.onDet, x.lastLeaveTime);
+    a(x.lane, x.pos, x.endPos, x.onDet, x.lastLeaveTime, x.vTypes);
 }
 inline void fields(Codec& a, EdSample& x) {
     a(x.lane, x.sampled, x.dist, x.wait);
@@ -255,6 +265,8 @@ inline void fields(Codec& a, InductLoopInfo& x) {
 inline void fields(Codec& a, TLSRT& x) {
     a(x.step, x.lastSwitch, x.lastEnd, x.nextSwitch, x.actuated, x.maxGap, x.passingTime, x.detectorGap);
     a(x.jamThreshold, x.inactiveThreshold, x.loops, x.loopsForPhase, x.lastTrySwitchTime, x.railCrossing);
+    a(x.cycleTime, x.coordinated, x.forced, x.multiTarget, x.decidedByRules, x.targets, x.crossingsForPhase);
+    a(x.linkGreen, x.linkRed, x.linkMaxGreen, x.linkMinGreen, x.conditions, x.variables, x.detectors);
     a(x.timeGap, x.minGreenTime, x.openingDelay, x.openingTime, x.yellowTime, x.spaceGap);
 }
 inline void fields(Codec& a, LCMessage& x) {
@@ -271,7 +283,7 @@ inline void fields(Codec& a, LaneChangeEvent& x) {
 }
 inline void fields(Codec& a, BusStop& x) {
     a(x.id, x.lane, x.startPos, x.endPos, x.parkingLength, x.parkingFactor, x.endPositions, x.lastFreePos);
-    a(x.lastParking, x.waitingCapacity, x.angle, x.numWaitingPersons, x.spotUsed, x.checkPersonCapacity);
+    a(x.lastParking, x.waitingCapacity, x.angle, x.numWaitingPersons, x.spotUsed, x.checkPersonCapacity, x.allowOvertakeRight);
     a(x.category, x.accesses, x.name, x.loadOrder);
 }
 inline void fields(Codec& a, BusStop::Access& x) {
@@ -356,6 +368,8 @@ template<class F> void visitOptions(F field) {
     field(&Options::maxDepartDelay);
     field(&Options::maxNumVehicles);
     field(&Options::tlsAllOff);
+    field(&Options::tlsJamThreshold);
+    field(&Options::tlsDetectorLength);
     field(&Options::useStopStarted);
     field(&Options::removeGridlocked);
     field(&Options::laneChangeDuration);
@@ -418,7 +432,7 @@ inline void fields(Codec& a, DriveWayEvent& x) {
     a(x.veh, x.lane, x.aux, x.enter, x.oldRoute);
 }
 inline void fields(Codec& a, FlowDef& x) {
-    a(x.id, x.type, x.typeName, x.route, x.speedFactor, x.begin, x.end, x.poisson, x.value, x.number, x.proto);
+    a(x.id, x.type, x.typeName, x.route, x.routeName, x.speedFactor, x.begin, x.end, x.poisson, x.value, x.number, x.proto);
     a(x.stops);
 }
 inline void fields(Codec& a, RouterProhibition& x) {
@@ -442,7 +456,10 @@ template<class F> void visitSim(F field, Codec* archive = nullptr) {
     field(&Sim::types);
     field(&Sim::routes);
     field(&Sim::routeStops);
+    field(&Sim::rerouteStops);
+    field(&Sim::routePeriods);
     field(&Sim::busStops);
+    field(&Sim::stopsForbidOvertaking);
     field(&Sim::busStopIdx);
     field(&Sim::namedStops);
     field(&Sim::typeIdx);
@@ -450,6 +467,7 @@ template<class F> void visitSim(F field, Codec* archive = nullptr) {
     field(&Sim::flows);
     field(&Sim::lastFlow);
     field(&Sim::typeDists);
+    field(&Sim::routeDists);
     field(&Sim::veh);
     field(&Sim::kin);
     field(&Sim::lanes);
@@ -737,7 +755,7 @@ inline void fields(Codec& a, Sim::DwLookup& x) {
     a(x.link, x.firstIt, x.tailLen, x.dw, x.tailHash);
 }
 inline void fields(Codec& a, Sim::EditRequest& x) {
-    a(x.kind, x.target, x.value, x.speedModified, x.transient, x.phases);
+    a(x.kind, x.target, x.value, x.speedModified, x.closing, x.reopen, x.phases);
 }
 inline void fields(Codec& a, Sim::TripStats& x) {
     a(x.count, x.distance, x.speed, x.duration, x.waiting, x.loss, x.delay);

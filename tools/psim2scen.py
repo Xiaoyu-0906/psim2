@@ -40,6 +40,8 @@ def sumo_bool(v):
 
 def parse_time(v):
     """SUMO time values: seconds or human readable [[d:]h:]m:s (SUMOTime string2time)"""
+    if "(" in v:  # Distribution_Parameterized: the duration of a stop
+        raise ValueError("random durations are not supported (%s)" % v)
     if ":" not in v:
         return float(v)
     parts = [float(p) for p in v.split(":")]
@@ -150,6 +152,7 @@ LC_ATTRS = ("lcStrategic", "lcCooperative", "lcSpeedGain", "lcKeepRight", "lcAss
             "lcSpeedGainLookahead", "lcSpeedGainRemainTime", "lcSpeedGainUrgency", "lcCooperativeSpeed",
             "lcKeepRightAcceptanceTime", "lcOvertakeDeltaSpeedFactor", "lcCooperativeHelpTime", "lcCooperativeHelpThreshold",
             "lcCooperativeMinSpeed", "lcStrategicLookahead", "lcExperimental1", "lcCooperativeRoundabout", "lcOvertakeRight",
+            "lcContRight",
             # SL2015 (sublane model)
             "lcSublane", "lcPushy", "lcPushyGap", "lcImpatience", "lcTimeToImpatience", "lcAccelLat", "lcTurnAlignmentDistance",
             "lcLaneDiscipline", "lcSigma", "lcMaxDistLatStanding", "lcOpposite", "minGapLat")
@@ -228,11 +231,14 @@ def type_line(t, sigma_override, speeddev_override):
                       ("jmIgnoreFoeSpeed", "jmIgnoreFoeSpeed"), ("jmIgnoreJunctionFoeProb", "jmIgnoreJunctionFoeProb"),
                       ("jmCrossingGap", "jmCrossingGap"), ("jmStoplineGap", "jmStoplineGap"),
                       ("jmStoplineGapMinor", "jmStoplineGapMinor"), ("jmStoplineCrossingGap", "jmStoplineCrossingGap"),
-                      ("jmTimegapMinor", "jmTimegapMinor"), ("jmAllwayStopWait", "jmAllwayStopWait"),
-                      ("jmStopSignWait", "jmStopSignWait")):
+                      ("jmTimegapMinor", "jmTimegapMinor"), ("jmAllwayStopWait", "jmAllwayStopWait"), ("jmExtraGap", "jmExtraGap"),
+                      ("jmStopSignWait", "jmStopSignWait"), ("jmAdvance", "jmAdvance")):
         if t.get(attr) is not None:
             # SUMOVehicleParserHelper: impatience "off" is the lowest double, so it never becomes positive
             params[key] = -sys.float_info.max if attr == "impatience" and t[attr] == "off" else float(t[attr])
+    for attr in ("timeToTeleport", "timeToTeleportBidi"):
+        if t.get(attr) is not None:
+            params[attr] = parse_time(t[attr])
     if "jmIgnoreKeepClearTime" in t:
         params["jmIgnoreKeepClearTime"] = keep_clear_time(t["jmIgnoreKeepClearTime"])
     # SUMOVTypeParameter::initRailVisualizationParameters: the locomotive length (minimum length after a split)
@@ -337,6 +343,24 @@ ROUTE_COLORS = {
     "0,255,255": "cyan", "255,0,255": "magenta", "255,128,0": "orange", "255,255,255": "white",
     "0,0,0": "black", "128,128,128": "grey", "0,0,0,0": "invisible",
 }
+
+# Devices that change how vehicles drive. Those that only write output are left out.
+UNSUPPORTED_DEVICES = {
+    "bluelight": "vehicles making way for emergency vehicles", "driverstate": "driver perception errors",
+    "friction": "road friction", "glosa": "speed advice at traffic lights", "stationfinder": "searching charging stations",
+    "taxi": "taxi dispatch", "toc": "transitions of control",
+}
+
+
+def unsupported_device(el):
+    """Name of the unsupported device that a <param> switches on, else None."""
+    if el.tag != "param":
+        return None
+    name = (el.get("key") or "").split(".")
+    if len(name) != 3 or name[0] != "has" or name[2] != "device" or name[1] not in UNSUPPORTED_DEVICES:
+        return None
+    return name[1] if sumo_bool(el.get("value", "false")) else None
+
 
 def load_schedule(sources, begin, step, ahead):
     """SUMORouteLoaderControl::loadNext for independent demand files.
@@ -484,7 +508,7 @@ def main(argv=None, *, quiet=False):
     ap.add_argument("--interactive-demand", action="store_true", help="retain named routes and types for TraCI")
     ap.add_argument("--record-routes", action="store_true", help="retain explicit vehicle and stop fields for XML route output")
     ap.add_argument("--unsupported-devices", choices=("reject", "warn", "skip"), default="skip",
-                    help="how to handle unsupported taxi-dispatch devices")
+                    help="how to handle vehicle devices that change traffic and are not implemented")
     ap.add_argument("--default-speeddev", type=float, help="SUMO --default.speeddev")
     ap.add_argument("--sigma", type=float)
     ap.add_argument("--use-stop-ended", action="store_true", help="SUMO --use-stop-ended")
@@ -541,6 +565,7 @@ def main(argv=None, *, quiet=False):
     vias = {}            # vehicle / flow id -> via edges
     veh_speed_factor = {}  # vehicle / flow id -> the given speedFactor
     route_stops = {}     # id -> [stop attrs]
+    route_cycles = {}    # id -> cycleTime
     vehicles = []        # (depart, order, id, type, route, departLane, departSpeed, departPos, arrivalPos, stops, untilOffset,
     #                       arrivalLane, arrivalSpeed)
     flows = []           # random flows: (begin, order, id, type, route, departLane, departSpeed, departPos, arrivalPos,
@@ -650,6 +675,8 @@ def main(argv=None, *, quiet=False):
         """MSRouteHandler::closeRoute: a route with repeat is driven repeat + 1 times, the 'until' times of its
         stops shift by cycleTime per repetition"""
         repeat = int(el.get("repeat", "0"))
+        if float(el.get("cycleTime", "0")) > 0:
+            route_cycles[rid] = float(el.get("cycleTime"))
         if repeat <= 0:
             return
         edges, stops = list(routes[rid]), list(route_stops[rid])
@@ -664,6 +691,41 @@ def main(argv=None, *, quiet=False):
                             raise ValueError("Cannot repeat stops with '%s' in route %s because no cycleTime is defined." % (key, rid))
                         st[key] = repr(float(st[key]) + period * (i + 1))
                 route_stops[rid].append(st)
+
+    route_dists = {}  # routeDistribution id -> [(route id, probability)]
+
+    def route_distribution(did, el):
+        """MSRouteHandler::openRouteDistribution: psim2 draws one of the routes per vehicle"""
+        if did in route_dists or did in routes:
+            raise ValueError("Another route (or distribution) with the id '%s' exists." % did)
+        members = []
+        def add(rid, prob):
+            if rid not in routes or rid in route_dists:
+                raise ValueError("Unknown route '%s' in distribution '%s'." % (rid, did))
+            if route_stops.get(rid) or rid in implicit_routes:
+                raise ValueError("routeDistribution %s: stops on its routes are not supported" % did)
+            if prob < 0:
+                raise ValueError("routeDistribution %s: negative probability" % did)
+            members.append((rid, prob))
+        probs = [float(p) for p in el.get("probabilities", "").split()]
+        for i, rid in enumerate(el.get("routes", "").split()):
+            add(rid, probs[i] if i < len(probs) else 1.0)
+        for r in el.findall("route"):
+            rid = r.get("refId")
+            if rid is None:
+                rid = "%s#%d" % (did, len(members))
+                if r.get("edges") is None:
+                    raise ValueError("Route '%s' has no edges." % rid)
+                routes[rid] = r.get("edges").split()
+                route_stops[rid] = [stop_dict(s) for s in r.findall("stop")]
+                repeat_route(rid, r)
+            add(rid, float(r.get("probability", "1")))
+        if sum(p for _, p in members) <= 0:
+            raise ValueError("Route distribution '%s' is empty." % did)
+        route_dists[did] = members
+        # (whatever needs a route before the draw, such as the used edges, sees the most likely one)
+        routes[did] = routes[max(members, key=lambda m: m[1])[0]]
+        route_stops[did] = []
 
     additional_files = a.additional.split(",") if a.additional else []
     route_files = [r for r in a.routes.split(",") if r]
@@ -719,20 +781,21 @@ def main(argv=None, *, quiet=False):
         load_sources.append([])
         with open_xml(path) as f:
             stack = []
-            warned_taxi = False
+            warned_devices = set()
             for ev, el in ET.iterparse(f, events=("start", "end")):
                 if ev == "start":
                     stack.append(el)
                     continue
                 stack.pop()
                 parent = stack[-1] if stack else None
-                if (el.tag == "param" and el.get("key") == "has.taxi.device" and
-                        a.unsupported_devices != "skip" and not warned_taxi and sumo_bool(el.get("value", "false"))):
-                    message = f"{path}: has.taxi.device requires taxi dispatch, which psim2 does not implement"
+                device = unsupported_device(el) if a.unsupported_devices != "skip" else None
+                if device is not None and device not in warned_devices:
+                    message = (f"{path}: has.{device}.device requires {UNSUPPORTED_DEVICES[device]}, "
+                               "which psim2 does not implement")
                     if a.unsupported_devices == "reject":
                         raise ValueError(message)
                     print("Warning: " + message, file=sys.stderr)
-                    warned_taxi = True
+                    warned_devices.add(device)
                 # An ignored calibrator's flow is a target rate, never an independent demand source.
                 if parent is not None and parent.tag == "calibrator":
                     el.clear()
@@ -889,8 +952,12 @@ def main(argv=None, *, quiet=False):
                     if is_container:
                         container_ids.update(q[2] for q in persons[first_new:])
                     el.clear()
-                elif el.tag == "route" and parent is not None and parent.tag in ("vehicle", "flow"):
+                elif el.tag == "route" and parent is not None and parent.tag in ("vehicle", "flow", "routeDistribution"):
                     pass  # handled with the parent
+                elif el.tag == "routeDistribution":
+                    if parent is None or parent.tag not in ("vehicle", "flow"):
+                        route_distribution(el.get("id"), el)
+                        el.clear()
                 elif el.tag == "route":
                     route_stops[el.get("id")] = [stop_dict(s) for s in el.findall("stop")]
                     if el.get("edges") is None:
@@ -939,6 +1006,11 @@ def main(argv=None, *, quiet=False):
                     rid = el.get("route")
                     stops = [stop_dict(s) for s in el.findall("stop")]
                     nested = el.find("route")
+                    if el.find("routeDistribution") is not None:
+                        rid = "!%s" % el.get("id")
+                        route_distribution(rid, el.find("routeDistribution"))
+                    if rid in route_dists and el.get("arrivalEdge") is not None:
+                        raise ValueError("%s %s: arrivalEdge with a routeDistribution is not supported" % (el.tag, el.get("id")))
                     if rid is None and nested is None:
                         # a trip: implicit route from (via) to, routed before the insertion
                         from_, to_ = el.get("from"), el.get("to")
@@ -1264,6 +1336,9 @@ def main(argv=None, *, quiet=False):
             used_types.add(k)
     used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
+    from sumo_check import ANNOTATIONS, TYPE_ATTRIBUTES  # (sumo_check imports this module)
+    for name in sorted({k for u in used_types for k in types.get(u, {}) if not k.startswith("_")} - TYPE_ATTRIBUTES - ANNOTATIONS):
+        print("Warning: psim2 does not support the vType attribute '%s', it has no effect." % name, file=sys.stderr)
     used_routes = sorted({v[4] for v in vehicles} | {f[4] for f in flows} | set(full_route_of.values())
                          | {r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "ROUTE"})
     if a.interactive_demand:
@@ -1272,12 +1347,15 @@ def main(argv=None, *, quiet=False):
             return edge.endswith(("-source", "-sink")) and edge.rsplit("-", 1)[0] in tazs_def
         used_routes = sorted(set(used_routes) | {rid for rid in routes if not rid.startswith("!")
                                                  and not any(map(connector, routes[rid]))})
+    used_route_dists = [r for r in used_routes if r in route_dists]
+    used_routes = sorted({r for r in used_routes if r not in route_dists} | {m for d in used_route_dists for m, _ in route_dists[d]})
     used_edges = set()
     for r in used_routes:
         used_edges.update(routes[r])
     busstops = {}
     parkareas = {}  # id -> (attributes, [space attributes])
     tls_override = []
+    detectors = {}  # used by actuated traffic lights
     speed_limits = {}
     deadlocks = []  # rail signal deadlock hints (signal ids)
     constraints = []  # rail signal constraints (signal, kind, tripId, foe signal, limit, active, foe trips)
@@ -1288,7 +1366,8 @@ def main(argv=None, *, quiet=False):
                     if el.tag in ("busStop", "trainStop", "containerStop", "chargingStation"):
                         # (vehicles stop at container stops and charging stations like at bus stops)
                         busstops[el.get("id")] = dict(el.attrib, _tag=el.tag,
-                                                      _access=[dict(c.attrib) for c in el.findall("access")])
+                                                      _access=[dict(c.attrib) for c in el.findall("access")],
+                                                      _params={p.get("key"): p.get("value") for p in el.findall("param")})
                         el.clear()
                     elif el.tag == "parkingArea":
                         parkareas[el.get("id")] = (dict(el.attrib), [dict(c.attrib) for c in el.findall("space")])
@@ -1310,12 +1389,24 @@ def main(argv=None, *, quiet=False):
                         for limit in el.findall("restriction"):
                             speed_limits.setdefault(el.get("id"), {})[limit.get("vClass")] = limit.get("speed")
                     elif el.tag == "tlLogic":
-                        tls_override.append((el.get("id"), (dict(el.attrib), [dict(p.attrib) for p in el.findall("phase")],
-                                                      [(p.get("key"), p.get("value")) for p in el.findall("param")])))
+                        tls_override.append((el.get("id"), psim2net.signal_program(el)))
+                    elif el.tag in ("e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector"):
+                        detectors[el.get("id")] = dict(el.attrib, _tag=el.tag)
     used_stops = set()
     used_pas = {r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "PARK"}
     used_stops.update(r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "STATION")
-    for v in vehicles + [f[:9] + (f[11],) for f in flows]:
+    if persons and any(k not in ("PARK", "STATION", "OVERTAKE") for _, ivs in rerouters for _, _, items in ivs for k, _, _ in items) \
+            and any(s[0] in ("walk", "trip") for q in persons for s in q[6]):
+        print("Warning: rerouters change only the routes of vehicles in psim2, walking persons keep theirs.", file=sys.stderr)
+    # the stops of the routes that rerouters assign (MSBaseVehicle::replaceRoute adds them to the vehicle)
+    reroute_stops = {r: [dict(s) for s in route_stops[r]] for r in sorted({r for _, ivs in rerouters for _, _, items in ivs
+                                                                          for k, r, _ in items if k == "ROUTE"})
+                     if route_stops.get(r)}
+    for r, stops in reroute_stops.items():
+        for s in stops:
+            if s.get("index", "end") != "end" or s.get("lane", "").startswith(":"):
+                raise ValueError("rerouter: route '%s' with a stop inside a junction or with an index is not supported" % r)
+    for v in vehicles + [f[:9] + (f[11],) for f in flows] + [(None, None, r) + (None,) * 6 + (s,) for r, s in reroute_stops.items()]:
         for s in v[9]:
             for key in ("trainStop", "containerStop", "chargingStation"):
                 if key in s and "busStop" not in s:
@@ -1462,7 +1553,8 @@ def main(argv=None, *, quiet=False):
     netfile = a.out + ".net.tmp"
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
     full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
-    info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin)
+    info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin,
+                            detectors, type_dists)
     with open(a.out, "w") as out:
         out.write("STEP %g\n" % a.step)
         if a.report_loads:
@@ -1523,6 +1615,8 @@ def main(argv=None, *, quiet=False):
                                                                   b.get("angle", "90"),
                                                                   {"containerStop": "C", "chargingStation": "E"}.get(b["_tag"], "B"),
                                                                   load_order[sid], b.get("name", "")))
+            if not sumo_bool(b["_params"].get("allowOvertakeRight", "true")):
+                out.write("BSPARAM %s allowOvertakeRight 0\n" % sid)  # MSAbstractLaneChangeModel::avoidOvertakeRight
             for acc in b["_access"]:
                 # NLTriggerBuilder::addAccess: position (or random, doors, carriage), length (-1: the distance)
                 out.write("BSACCESS %s %s %s %s %d\n" % (sid, acc["lane"], acc.get("pos", "0"), acc.get("length", "-1"),
@@ -1548,6 +1642,15 @@ def main(argv=None, *, quiet=False):
             if a.interactive_demand and not r.startswith("!"):
                 for st in route_stops.get(r, ()):
                     out.write("ROUTESTOP %s %s\n" % (r, named_stop(st)))
+        for r, stops in reroute_stops.items():
+            for s in stops:
+                until = "D%r" % parse_time(s["until"]) if s.get("until") is not None else "-"
+                out.write("RRSTOP %s %s %r %s %s %s %s%s\n" % (r, stop_place(s), parse_time(s.get("duration", "0")), until, stop_parking(s),
+                                                             s.get("tripId", "-"), s.get("speed", "0"), stop_extras(s, 0)))
+        for r in sorted({r for _, ivs in rerouters for _, _, items in ivs for k, r, _ in items if k == "ROUTE"} & set(route_cycles)):
+            out.write("RRCYCLE %s %r\n" % (r, route_cycles[r]))
+        for r in used_route_dists:
+            out.write("ROUTEDIST %s %s\n" % (r, " ".join("%s %r" % (m, p) for m, p in route_dists[r])))
         for sid, sign_lanes, steps in speed_signs:
             out.write("VSS %s %s %s\n" % (sid, ",".join(sign_lanes), " ".join(steps)))
         for attrs, intervals in rerouters:

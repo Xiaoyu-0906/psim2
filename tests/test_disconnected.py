@@ -39,3 +39,22 @@ class TestDisconnected(unittest.TestCase):
                         self.assertEqual("disconnected" in ref[0][0], gap >= 0)
                     for n in (1, 4):
                         self.assertEqual(ref, run(LAUNCHER, args, n))
+
+    def test_broken_route_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            subprocess.run([Path(SUMO).with_name("netgenerate"), "--grid", "--grid.number", "4", "--grid.length", "250",
+                            "--no-turnarounds", "-o", "net.xml"], cwd=tmp, timeout=30, check=True, capture_output=True)
+            for name, edges in {"gap": "A0A1 A1A2 B1C1 C1D1", "connected": "A0A1 A1A2 A2B2"}.items():
+                (folder / f"{name}.xml").write_text(
+                    f'<routes><vehicle id="v" depart="5"><route edges="{edges}"/></vehicle></routes>')
+            for name, options, code in [("gap", [], 1), ("gap", ["--ignore-route-errors"], 0), ("connected", [], 0)]:
+                with self.subTest(name, options=options):
+                    seen = []
+                    for binary in (SUMO, LAUNCHER):
+                        run = subprocess.run([binary, "-n", "net.xml", "-r", f"{name}.xml", "--end", "30", "--no-step-log",
+                                              "--duration-log.disable", *options], cwd=tmp, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(run.returncode, code, run.stderr)
+                        seen.append([line for line in run.stderr.splitlines() if "no valid route" in line])
+                    self.assertEqual(*seen)
+                    self.assertEqual(len(seen[0]), code)

@@ -7,7 +7,7 @@ endif
 endif
 .PHONY: all clean
 CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -Wno-unused-parameter
-SRC := measurements.cpp xml_output.cpp traci.cpp traci_domains.cpp net.cpp lateral.cpp leaderinfo.cpp lanes.cpp link.cpp move.cpp cfmodels.cpp tls.cpp stops.cpp insert.cpp transfer.cpp lc.cpp sublane.cpp edit.cpp demand.cpp pedrouter.cpp peds.cpp routing.cpp rerouter.cpp parking.cpp rail.cpp jcollision.cpp transport.cpp intermodal.cpp trips.cpp sim.cpp main.cpp
+SRC := measurements.cpp xml_output.cpp traci.cpp traci_domains.cpp net.cpp lateral.cpp leaderinfo.cpp lanes.cpp link.cpp move.cpp cfmodels.cpp tls.cpp actuated.cpp stops.cpp insert.cpp transfer.cpp lc.cpp sublane.cpp edit.cpp demand.cpp pedrouter.cpp peds.cpp routing.cpp rerouter.cpp parking.cpp rail.cpp jcollision.cpp transport.cpp intermodal.cpp trips.cpp sim.cpp main.cpp
 HDR := measurements.hpp xml_output.hpp traci.hpp traci_codec.hpp traci_constants.hpp scene.hpp common.hpp geom.hpp cf.hpp net.hpp ped.hpp pedrouter.hpp model.hpp threadpool.hpp railtypes.hpp intermodal.hpp lc.hpp sublanequery.hpp
 # object files per source (make -j compiles them in parallel; every object depends on all headers)
 SRC += traci_vehicle.cpp traci_stops.cpp induction.cpp vehicle_output.cpp options.cpp

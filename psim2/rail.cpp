@@ -2223,11 +2223,8 @@ double Sim::checkReversal(int v, bool& canReverse, double speedThreshold, double
     }
     const VType& t = vt(v);
     // the train must be fully on bidirectional edges that allow the reversal
-    // Routes contain normal edges; internal junction lanes do not consume route entries.
-    int neededFutureRoute = 1;
-    for (int i = 0; i < k.nFurther(); ++i) {
-        if (!isInternal(k.further[i])) ++neededFutureRoute;
-    }
+    // (SUMO also counts the lanes inside junctions, although a route has no entries for them)
+    const int neededFutureRoute = 1 + (net.usingInternalLanes ? k.nFurther() : (k.nFurther() + 1) / 2);
     const int remainingRoute = (int)route.size() - x.routeIdx - 1;
     if (remainingRoute < neededFutureRoute) {
         return vehMaxSpeed(v);

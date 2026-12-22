@@ -184,7 +184,7 @@ int Sim::addRuntimeVehicle(Veh x, int type) {
         cfVars.push_back(CFVars());
         initCarFollowVars(v);
     }
-    if (sublane) {
+    if (sublane || !lat.empty()) {
         lat.push_back(LatState());
         latSnap.push_back(LatPos());
         if (latRes > 0) {

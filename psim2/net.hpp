@@ -15,6 +15,7 @@
 // MSLink::setRequestInformation and MSLink::recheckSetRequestInformation.
 #pragma once
 
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,7 @@ constexpr SVCPermissions VC_PRIVATE = 1LL << 0, VC_EMERGENCY = 1LL << 1, VC_AUTH
                          VC_WHEELCHAIR = 1LL << 28, VC_SCOOTER = 1LL << 29, VC_DRONE = 1LL << 30, VC_CUSTOM1 = 1LL << 31,
                          VC_CUSTOM2 = 1LL << 32;
 constexpr SVCPermissions VC_ALL = (1LL << 33) - 1;
+constexpr SVCPermissions VC_VULNERABLE = VC_PEDESTRIAN | VC_WHEELCHAIR | VC_BICYCLE | VC_SCOOTER;
 constexpr SVCPermissions VC_RAIL_CLASSES = VC_RAIL_ELECTRIC | VC_RAIL_FAST | VC_RAIL | VC_RAIL_URBAN | VC_TRAM | VC_SUBWAY | VC_CABLE_CAR;
 const char* vclassName(SVCPermissions value);
 SVCPermissions vclassFromName(const std::string& name);  // throws for unknown names
@@ -87,6 +89,8 @@ struct Link {
     int junction = -1;
     std::vector<int> foeLinks;
     std::vector<int> foeLanes;
+    bool allwayStopOff = false;    // all conflicting links are foes while the traffic light is off (myOffFoeLinks)
+    std::vector<int> offFoeLinks;
     std::vector<ConflictInfo> conflicts;
     double radius = DMAX;
     int parallelRight = -1, parallelLeft = -1;  // MSLink::myParallelRight / myParallelLeft
@@ -144,6 +148,8 @@ struct Lane {
     bool walkingArea = false;   // MSLane::isWalkingArea
     bool speedModified = false;
     bool accel = false;  // acceleration lane (MSLane::isAccelLane)
+    double stopOffset = 0;                 // MSLane::myLaneStopOffset: the stop line before the end of the lane,
+    SVCPermissions stopOffsetClasses = 0;  // for these classes
     bool dead = false;  // removed by a runtime edit
     Shape shape;
     std::vector<double> z;  // the elevation of the shape points (empty: flat)
@@ -169,6 +175,15 @@ struct Lane {
         elevationAtOffset(pos, elevation, offset);
         return offset;
     }
+    SpatialPos point(size_t i) const { return SpatialPos{shape[i].x, shape[i].y, z.empty() ? 0. : z[i]}; }
+    // MSLane::geometryPositionAtOffset
+    SpatialPos spatialPosition(double lanePos, double lateralOffset) const;
+    Pos position(double lanePos, double lateralOffset) const {
+        if (z.empty()) return geom::positionAtOffset(shape, interpolateLanePosToGeometryPos(lanePos), lateralOffset);
+        const SpatialPos p = spatialPosition(lanePos, lateralOffset);
+        return Pos{p.x, p.y};
+    }
+    double slope(double lanePos) const;  // PositionVector::slopeDegreeAtOffset
     // PositionVector::positionAtOffset with 3D segment lengths: the elevation at a geometry offset and the
     // horizontal offset of that point along the shape
     void elevationAtOffset(double pos, double& elevation, double& offset2D, double* slope = nullptr) const {
@@ -243,10 +258,31 @@ struct Phase {
     std::string state;
     std::vector<int> next{};
     std::string name{};
+    // actuated programs: when in the cycle the phase may end, and the conditions for entering it
+    // (UNSPECIFIED: no limit; OVERRIDE, for minDur and maxDur as well: a condition of the program gives the value)
+    static constexpr Time UNSPECIFIED = -1, OVERRIDE = -1000;
+    Time earliestEnd = UNSPECIFIED, latestEnd = UNSPECIFIED;
+    std::string earlyTarget{}, finalTarget{};
     bool isGreenPhase() const {
         return state.find_first_of("gG") != std::string::npos && state.find_first_of("yY") == std::string::npos;
     }
-    bool isActuated() const { return minDur != maxDur; }
+    bool isActuated() const { return minDur != maxDur || minDur == OVERRIDE; }
+};
+
+// <assignment> and <function> of an actuated program (MSActuatedTrafficLightLogic)
+struct SignalAssignment {
+    std::string id, check, value;
+};
+struct SignalFunction {
+    int nArgs = 0;
+    std::vector<SignalAssignment> assignments;
+};
+
+// an induction loop of the additional files that an actuated program refers to
+struct SignalLoop {
+    int lane = -1;
+    double pos = 0, length = 0;
+    std::vector<std::string> vTypes;
 };
 
 struct SignalProgram {
@@ -255,6 +291,9 @@ struct SignalProgram {
     Time offset = 0;
     std::vector<Phase> phases;
     std::vector<std::pair<std::string, std::string>> params;
+    std::map<std::string, std::string> conditions;
+    std::vector<SignalAssignment> assignments;
+    std::map<std::string, SignalFunction> functions;
 };
 
 struct TLSDef : SignalProgram {
@@ -281,6 +320,7 @@ public:
     std::vector<Link> links;
     std::vector<Junction> junctions;
     std::vector<TLSDef> tls;
+    std::map<std::string, SignalLoop> signalLoops;
     std::unordered_map<std::string, int> laneIdx, edgeIdx, junctionIdx, tlsIdx;
 
     long long version = 0;  // incremented by every runtime edit
@@ -368,6 +408,12 @@ public:
     std::vector<TLSRef> pendingTL;
     std::vector<size_t> edgeLines, tlsLines;
     bool haveTransientPermissions = false;  // a lane's permissions differ from its original ones
+    // MSLane::myPermissionChanges: the closings of rerouters in effect, by lane (closing, classes still allowed)
+    std::map<int, std::vector<std::pair<int, SVCPermissions>>> permissionChanges;
+    bool hadPermissionChanges(int lane) const {
+        return !permissionChanges.empty() && permissionChanges.count(lane) != 0;
+    }
+    void setTransientPermissions(int lane, int closing, bool reopen, SVCPermissions permissions);
     bool haveElevation = false;             // some lanes are not flat (LANEZ)
     std::vector<std::string> routingTypes;   // routing types (edge types) of the edges
     std::unordered_map<std::string, int> routingTypeIdx;

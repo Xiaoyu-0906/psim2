@@ -76,17 +76,17 @@ void Sim::writeXmlFcd() {
         std::fprintf(out, "        <vehicle id=\"%s\" x=\"%.*f\" y=\"%.*f\"",
                      xmlEscape(x.id).c_str(), digits, xy.x, digits, xy.y);
         if (net.haveElevation) {
-            double z = 0, offset = 0;
-            lane.elevationAtOffset(lane.interpolateLanePosToGeometryPos(k.pos), z, offset);
-            std::fprintf(out, " z=\"%.*f\"", digits, z);
+            std::fprintf(out, " z=\"%.*f\"", digits, vehFront(v).z);
         }
         const double angle = geom::naviDegree(parked ? vehAngleParked(v) : vehAngle(v));
         std::fprintf(out, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" lane=\"%s\" slope=\"%.*f\"%s",
                      digits, angle, xmlEscape(vt(v).id).c_str(), digits, k.speed, digits, k.pos, xmlEscape(lane.id).c_str(),
                      digits, cfSlope(v), opt.xmlFcdAcceleration ? "" : "/>\n");
         if (opt.xmlFcdAcceleration) std::fprintf(out, " acceleration=\"%.*f\"/>\n", digits, k.accel);
+        for (int pi : x.exr().riders) writePersonXml(pi, personPoint(pi));
+        for (int pi : x.exr().cargo) writePersonXml(pi, personPoint(pi));
     }
-    if (!persons.empty()) writePersonFcd(true);
+    if (!persons.empty()) writePersonsXml();
     std::fputs("    </timestep>\n", out);
 }
 

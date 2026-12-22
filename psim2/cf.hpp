@@ -90,20 +90,24 @@ struct VType {
     // junction model / pedestrians (jmDriveAfterRedTime, jmDriveAfterYellowTime, impatience,
     // pedestrian.timegap-crossing; -1 = not set)
     double jmIgnoreKeepClearTime = -1;  // MSVehicle::keepClear, seconds of accumulated waiting
+    double timeToTeleport = -DMAX, timeToTeleportBidi = -DMAX;  // seconds (-DMAX: the options)
     double impatience = 0, jmDriveAfterRedTime = -1, jmDriveAfterYellowTime = -1, jmDriveRedSpeed = -1, timegapCrossing = -1;
     // junction model parameters (-1 = not set, the default depends on the use)
     double jmIgnoreFoeProb = 0, jmIgnoreFoeSpeed = 0, jmIgnoreJunctionFoeProb = 0, jmCrossingGap = 10;
     double jmStoplineGap = -1, jmStoplineGapMinor = -1, jmStoplineCrossingGap = 1.0, jmTimegapMinor = 1.0;
+    double jmExtraGap = 0;  // additional gap to foe vehicles at the crossing point
+    double jmAdvance = 1;   // 0: wait before the junction for a foe on it, never advance to the crossing point
     double jmAllwayStopWait = -1, jmStopSignWait = -1;  // seconds (-1: the step length)
     // LC2013
+    double lcContRight = 1;  // probability of continuing on the rightmost of equally good lanes
     double lcStrategic = 1, lcCooperative = 1, lcSpeedGain = 1, lcKeepRight = 1;
     double lcLookaheadLeft = 2.0, lcSpeedGainRight = 0.1, lcSpeedGainLookahead = 0;
     double lcSpeedGainRemainTime = 20, lcSpeedGainUrgency = 50;
-    double lcCooperativeSpeed = -1;  // defaults to lcCooperative
+    double lcCooperativeSpeed = DMAX;  // not given: lcCooperative
     double lcKeepRightAcceptanceTime = -1, lcOvertakeDeltaSpeedFactor = 0;
     double lcAssertive = 1, lcCooperativeHelpTime = 60, lcCooperativeHelpThreshold = -1;
     double lcCooperativeMinSpeed = 0, lcStrategicLookahead = -1, lcExperimental1 = 0;
-    double lcCooperativeRoundabout = -1;  // defaults to lcCooperative
+    double lcCooperativeRoundabout = DMAX;  // not given: lcCooperative
     double lcOvertakeRight = 0;
     double maxSpeedLat = 1.0;             // lateral speed (continuous lane changes)
     bool maxSpeedLatSet = false;
@@ -125,8 +129,11 @@ struct VType {
     double lengthWithGap() const { return length + minGap; }
 
     void initDerived() {
-        if (lcCooperativeSpeed < 0) {
+        if (lcCooperativeSpeed == DMAX) {
             lcCooperativeSpeed = lcCooperative;
+        }
+        if (lcCooperativeRoundabout == DMAX) {
+            lcCooperativeRoundabout = lcCooperative;
         }
         constexpr long long BICYCLE = 1LL << 16, SCOOTER = 1LL << 29, MOTORCYCLE = 1LL << 14, MOPED = 1LL << 15;
         if (minGapLat < 0) {
@@ -497,7 +504,20 @@ inline double getMinimalArrivalSpeedEuler(const VType& t, double dist, double cu
     return t.decel;
 }
 
-// MSCFModel_KraussOrig1::vsafe (also Daniel1::_vsafe)
+// SUMO's MIN2 and MAX2: the second value is kept if one of them is not a number (std::min and std::max keep the first).
+// The safe speeds below are square roots, which have no value for overlapping vehicles (negative gaps).
+inline double min2(double a, double b) { return a < b ? a : b; }
+inline double max2(double a, double b) { return a > b ? a : b; }
+
+// MSCFModel_Daniel1::_vsafe
+inline double daniel1Vsafe(const VType& t, double tauDecel, double gap, double predSpeed) {
+    if (predSpeed == 0 && gap < 0.01) {
+        return 0;
+    }
+    return -1. * tauDecel + std::sqrt(tauDecel * tauDecel + predSpeed * predSpeed + 2. * t.decel * gap);
+}
+
+// MSCFModel_KraussOrig1::vsafe
 inline double kraussOrig1Vsafe(const VType& t, double tauDecel, double gap, double predSpeed) {
     if (predSpeed == 0 && gap < 0.01) {
         return 0;

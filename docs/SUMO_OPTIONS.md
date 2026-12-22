@@ -172,9 +172,9 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--lanechange.duration` |  | TIME | Engine |
 | `--lanechange.overtake-right` |  | BOOL | Engine |
 | `--tls.all-off` |  | BOOL | Engine |
-| `--tls.actuated.show-detectors` |  | BOOL | Unsupported |
-| `--tls.actuated.jam-threshold` |  | FLOAT | Unsupported |
-| `--tls.actuated.detector-length` |  | FLOAT | Unsupported |
+| `--tls.actuated.show-detectors` |  | BOOL | Accepted with warning |
+| `--tls.actuated.jam-threshold` |  | FLOAT | Engine |
+| `--tls.actuated.detector-length` |  | FLOAT | Engine |
 | `--tls.delay_based.detector-range` |  | FLOAT | Unsupported |
 | `--tls.yellow.min-decel` |  | FLOAT | Unsupported |
 | `--railsignal-moving-block` | railsignal.moving-block | BOOL | Engine |
@@ -275,9 +275,9 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--print-options` |  | BOOL | Unsupported |
 | `--help` | ? | BOOL | Launcher |
 | `--version` | V | BOOL | Launcher |
-| `--xml-validation` | X | STR | Unsupported |
-| `--xml-validation.net` |  | STR | Unsupported |
-| `--xml-validation.routes` |  | STR | Unsupported |
+| `--xml-validation` | X | STR | Accepted with warning |
+| `--xml-validation.net` |  | STR | Accepted with warning |
+| `--xml-validation.routes` |  | STR | Accepted with warning |
 | `--no-warnings` | W suppress-warnings | BOOL | Launcher |
 | `--aggregate-warnings` |  | INT | Accepted, no effect |
 | `--log` | l log-file | FILE | Accepted with warning |
