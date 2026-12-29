@@ -188,7 +188,7 @@ void Sim::observeWaiting() {
 
 TraciProgram TraciSession::activeProgram(int i) const {
     const auto& d = s.net.tls[i];
-    return {d.programID, d.type == "actuated" ? tc::TRAFFICLIGHT_TYPE_ACTUATED : tc::TRAFFICLIGHT_TYPE_STATIC,
+    return {d.programID, traciSignalType(d),
             d.phases, d.params, s.tlsRT[i]};
 }
 
@@ -437,6 +437,8 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
     auto& d = s.net.tls[i];
     auto& r = s.tlsRT[i];
     if (d.type == "rail_signal" || d.type == "rail_crossing") throw Error("Rail signal setters are not implemented by psim2");
+    if (d.type == "delay_based" && var != tc::TL_PHASE_INDEX && var != tc::TL_PHASE_DURATION)
+        throw Error("Replacing a delay-based program is not implemented by psim2");
     // @traci trafficlight setPhase setPhaseDuration setProgram setRedYellowGreenState setProgramLogic
     if (var == tc::TL_PHASE_INDEX) {
         const int phase = in.typedInt();
@@ -459,6 +461,7 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         auto it = inactivePrograms.find({i,id2});
         if (it == inactivePrograms.end()) throw Error("Unknown program '" + id2 + "' for traffic light '" + id + "'");
         auto p = it->second;
+        if (p.type == tc::TRAFFICLIGHT_TYPE_DELAYBASED) throw Error("Activating a secondary delay-based program is not implemented by psim2");
         if (p.type == tc::TRAFFICLIGHT_TYPE_ACTUATED && !p.runtime.actuated) throw Error("Activating an imported secondary actuated program is not implemented by psim2");
         catchUp(p, s.now);
         activate(i, p);

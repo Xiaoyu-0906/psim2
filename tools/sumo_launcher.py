@@ -424,6 +424,8 @@ def option_errors(v):
         yield "psim2 supports one TraCI client."
     if int(v.get("threads", "1")) < 1:
         yield "--threads must be positive."
+    if float(v.get("collision.stoptime", "0")) < 0:
+        yield "Negative --collision.stoptime."
     if float(v.get("step-length", "1")) < .001:
         yield "--step-length must be at least 0.001 seconds."
     if float(v.get("begin", "0")) < 0:

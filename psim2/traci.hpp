@@ -6,6 +6,10 @@
 #include "traci_codec.hpp"
 
 namespace ps {
+inline int traciSignalType(const SignalProgram& p) {
+    if (p.type == "delay_based") return tc::TRAFFICLIGHT_TYPE_DELAYBASED;
+    return p.type == "actuated" ? tc::TRAFFICLIGHT_TYPE_ACTUATED : tc::TRAFFICLIGHT_TYPE_STATIC;
+}
 // Bound positive client values for time and step arithmetic. A zero speed
 // factor is a separate request to stop a running vehicle.
 constexpr double MIN_CLIENT_SPEED = 1e-2;        // m/s, a lane speed of exactly 0 is allowed

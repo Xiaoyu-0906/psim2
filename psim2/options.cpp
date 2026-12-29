@@ -167,6 +167,10 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--emergency-insert") o.emergencyInsert = true;
         else if (a == "--lanechange.overtake-right") o.overtakeRight = true;
         else if (a == "--tls.all-off") o.tlsAllOff = true;
+        else if (a == "--tls.delay_based.detector-range") {
+            o.tlsDelayRange = sceneNumber(next(), "delay detector range");
+            if (o.tlsDelayRange <= 0) throw std::runtime_error("expected a positive delay detector range");
+        }
         else if (a == "--tls.actuated.jam-threshold") o.tlsJamThreshold = std::stod(next());
         else if (a == "--tls.actuated.detector-length") o.tlsDetectorLength = std::stod(next());
         else if (a == "--use-stop-started") o.useStopStarted = true;
@@ -175,6 +179,10 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--lateral-resolution") o.lateralResolution = std::stod(next());
         else if (a == "--max-depart-delay") o.maxDepartDelay = ps::TIME2STEPS(std::stod(next()));
         else if (a == "--max-num-vehicles") o.maxNumVehicles = std::stoi(next());
+        else if (a == "--collision.stoptime") {
+            o.collisionStopTime = optionTime(next(), "collision stop time");
+            if (o.collisionStopTime < 0) throw std::runtime_error("negative --collision.stoptime");
+        }
         else if (a == "--collision.mingap-factor") o.collisionMinGapFactor = std::stod(next());
         else if (a == "--collision.check-junctions") o.checkJunctions = true;
         else if (a == "--collision.check-junctions.mingap") o.checkJunctionsMinGap = std::stod(next());

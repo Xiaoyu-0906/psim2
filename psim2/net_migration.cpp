@@ -343,7 +343,8 @@ void checkScope(const Sim& s, const Network& net) {
     require(s.routeStops.empty(), "shared stop templates");
     for (auto graph : {&s.net, &net}) {
         for (const auto& tls : graph->tls)
-            require(tls.type == "static" || tls.type == "actuated", "unsupported signal " + tls.id);
+            require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
+                "unsupported signal " + tls.id);
         for (const auto& e : graph->edges) {
             require(!e.isWalkingArea() && !e.isCrossing() && e.bidi < 0, "pedestrian or bidirectional edge " + e.id);
             require(e.lanes.size() <= MAX_LANES, "too many lanes on " + e.id);
@@ -413,6 +414,26 @@ void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
         }
         b = a;
         for (auto& info : b.loops) info.lane = m.lane(info.lane);
+    }
+    require(live.delaySignals.size() == next.delaySignals.size(), "delay-based controller count changed");
+    for (const auto& [t, signal] : live.delaySignals) {
+        auto& staged = next.delaySignals.at(t);
+        const std::string& id = live.net.tls.at(t).id;
+        require(staged.areas.size() == signal.areas.size(), "delay detector count changed: " + id);
+        for (size_t i = 0; i < signal.areas.size(); ++i) {
+            const auto& a = signal.areas[i];
+            auto& b = staged.areas[i];
+            require(m.lane(a.lane) == b.lane && a.length == b.length && a.indices == b.indices &&
+                    a.segments.size() == b.segments.size(), "delay detector moved: " + id);
+            for (size_t j = 0; j < a.segments.size(); ++j) {
+                const auto& [l, distance] = a.segments[j];
+                const auto& [target, offset] = b.segments[j];
+                require(m.lane(l) == target && live.net.lanes[l].id == next.net.lanes[target].id &&
+                        sameGeometry(live.net.lanes[l], next.net.lanes[target]) && offset == distance,
+                        "delay detector path changed: " + id);
+            }
+            b.occupants = a.occupants;
+        }
     }
     for (const auto& entry : live.client.inactivePrograms)
         require(!entry.second.runtime.actuated, "inactive actuated signal program");
@@ -506,6 +527,7 @@ void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
         }
     }
     for (Stop& stop : x.stops) {
+        require(!stop.collision, "vehicle stopping after collision " + x.id);
         require(stop.lane >= 0 && !stop.parking && !stop.triggered && !stop.containerTriggered &&
                 stop.jump < 0 && stop.parkingArea < 0,
                 "active or complex stop " + x.id);
@@ -812,7 +834,8 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     // initTLS normalizes implicit next phases and places actuated loops. Run
     // it on the candidate only. The live clock is copied after validation.
     for (const auto& tls : s.net.tls)
-        require(tls.type == "static" || tls.type == "actuated", "unsupported signal " + tls.id);
+        require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
+                "unsupported signal " + tls.id);
     s.initTLS();
     if (live.netUpdates) {
         const auto& history = *live.netUpdates;
@@ -969,6 +992,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
     } else if (!unchanged) {
         swap(s.net, next.net);
         swap(s.tlsRT, next.tlsRT);
+        swap(s.delaySignals, next.delaySignals);
         swap(s.loops, next.loops);
         swap(s.busStops, next.busStops);
         swap(s.scheduledEdits, next.scheduledEdits);

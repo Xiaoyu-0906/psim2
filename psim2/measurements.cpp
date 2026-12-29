@@ -26,13 +26,6 @@ double number(const Fields& def, const char* field, double fallback) {
     auto found = def.find(field);
     return found == def.end() ? fallback : std::stod(found->second);
 }
-double speedAt(double time, double oldSpeed, double distance) {
-    if (!BALLISTIC) return DIST2SPEED(distance);
-    if (distance <= 0) return 0;
-    const double a = distance < TS * oldSpeed / 2 ? -oldSpeed * oldSpeed / (2 * distance)
-                                                  : 2 * (distance / TS - oldSpeed) / TS;
-    return oldSpeed + a * time;
-}
 // MSEdge::getSpeedLimit(svc) looks at the first lane of the vehicle's
 // current edge, even when a reminder still measures the rear on another lane.
 double currentLimit(const Sim& s, int v) {
@@ -62,7 +55,7 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
     if (p < 0 && q >= 0) {
         a = cf::passingTime(p, 0, q, x.prevSpeed, speed);
         front = sample = TS - a;
-        enter = speedAt(a, x.prevSpeed, q - p);
+        enter = cf::speedAfterTime(a, x.prevSpeed, q - p);
     }
     if (p < body && q > body) b = cf::passingTime(p - body, 0, q - body, x.prevSpeed, speed);
     else if (q <= body) b = TS;
@@ -70,7 +63,7 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
         d = cf::passingTime(p - body, len, q - body, x.prevSpeed, speed);
         sample -= TS - d;
         if (std::fabs(sample) < NUMERICAL_EPS) sample = 0;
-        leave = speedAt(d, x.prevSpeed, q - p);
+        leave = cf::speedAfterTime(d, x.prevSpeed, q - p);
     }
     if (sample <= 0 || p - body > len) return DMAX;
     if (q > len && p <= len) {

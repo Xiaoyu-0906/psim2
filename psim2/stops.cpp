@@ -127,7 +127,7 @@ bool Sim::keepStopping(int v, bool afterProcessing) const {
     const Stop& s = veh[v].stops.front();
     const Kin& k = kin[v];
     // a waypoint keeps "stopping" until its end is passed
-    return s.duration - (afterProcessing ? DELTA_T : 0) > 0 || s.triggered || s.containerTriggered || s.joinTriggered
+    return s.collision || s.duration - (afterProcessing ? DELTA_T : 0) > 0 || s.triggered || s.containerTriggered || s.joinTriggered
            || (s.speed > 0 && k.pos < std::min(s.endPos, net.lanes[s.lane].length - POSITION_EPS)
                && (!s.parking || k.speed >= HALTING_SPEED));
 }
@@ -167,6 +167,8 @@ void Sim::resumeFromStopping(int v, std::vector<StopEvent>& ev) {
         x.ex().jumpEdge = net.lanes[stop.lane].edge;
         x.ex().jumpProceed = std::max(now + stop.jump, stop.jumpUntil);
     }
+    if (stop.collision && opt.collisionAction == "warn")
+        x.ex().collisionImmuneUntil = now + TIME2STEPS(5);
     x.stops.erase(x.stops.begin());
     x.stopDist = DMAX;
     x.waitingTime = 0;

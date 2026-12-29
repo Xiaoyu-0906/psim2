@@ -114,6 +114,7 @@ void Sim::initTLS() {
             d.phases = {Phase{TIME2STEPS(3600), TIME2STEPS(3600), TIME2STEPS(3600), state}};
         }
     }
+    delaySignals.clear();
     tlsRT.assign(net.tls.size(), TLSRT());
     laneLoops.assign(net.lanes.size(), {});
     for (int t = 0; t < (int)net.tls.size(); ++t) {
@@ -139,13 +140,15 @@ void Sim::initTLS() {
         setTLSignals(t);
         // MSSimpleTrafficLightLogic and MSActuatedTrafficLightLogic: the first switch of an actuated program is
         // scheduled after the minimum duration of the initial phase
-        if (d.type == "actuated") {
+        if (d.type == "actuated" || d.type == "delay_based") {
             r.nextSwitch = d.phases[step].minDur + now;
         }
         Actuated signal(*this, t);
         signal.initCycle();
         if (d.type == "actuated") {
             signal.init();
+        } else if (d.type == "delay_based") {
+            initDelay(t);
         }
     }
 }
@@ -164,6 +167,7 @@ Time Sim::tlsTrySwitch(int t) {
     if (r.railCrossing) {
         return railCrossingUpdate(t);
     }
+    if (net.tls[t].type == "delay_based") return Actuated(*this, t).tryDelaySwitch(delaySignals.at(t));
     if (r.actuated) {
         return Actuated(*this, t).trySwitch();
     }

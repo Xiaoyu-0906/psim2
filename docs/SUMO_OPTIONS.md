@@ -141,7 +141,7 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--ignore-accidents` |  | BOOL | Unsupported |
 | `--collision.action` |  | STR | Engine |
 | `--intermodal-collision.action` |  | STR | Unsupported |
-| `--collision.stoptime` |  | TIME | Unsupported |
+| `--collision.stoptime` |  | TIME | Engine |
 | `--intermodal-collision.stoptime` |  | TIME | Unsupported |
 | `--collision.check-junctions` |  | BOOL | Engine |
 | `--collision.check-junctions.mingap` |  | FLOAT | Engine |
@@ -175,7 +175,7 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--tls.actuated.show-detectors` |  | BOOL | Accepted with warning |
 | `--tls.actuated.jam-threshold` |  | FLOAT | Engine |
 | `--tls.actuated.detector-length` |  | FLOAT | Engine |
-| `--tls.delay_based.detector-range` |  | FLOAT | Unsupported |
+| `--tls.delay_based.detector-range` |  | FLOAT | Engine |
 | `--tls.yellow.min-decel` |  | FLOAT | Unsupported |
 | `--railsignal-moving-block` | railsignal.moving-block | BOOL | Engine |
 | `--railsignal.moving-block.default-classes` |  | STR[] | Engine |

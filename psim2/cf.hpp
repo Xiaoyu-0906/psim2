@@ -192,6 +192,15 @@ inline double passingTime(double lastPos, double passedPos, double currentPos, d
     return std::min(TS, std::max(0., t));
 }
 
+// MSCFModel::speedAfterTime, used by both point and area measurements.
+inline double speedAfterTime(double time, double oldSpeed, double distance) {
+    if (!BALLISTIC) return DIST2SPEED(distance);
+    if (distance <= 0) return 0;
+    const double a = distance < TS * oldSpeed / 2 ? -oldSpeed * oldSpeed / (2 * distance)
+                                                  : 2 * (distance / TS - oldSpeed) / TS;
+    return oldSpeed + a * time;
+}
+
 // MSCFModel_Rail::maxNextSpeed (traction and resistance; slope in degrees)
 // (curveRes: MSCFModel_Rail::getCurveResistance in kN/t)
 inline double railMaxNextSpeed(const RailCF& r, double speed, double slope = 0, double curveRes = 0) {

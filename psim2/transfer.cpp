@@ -197,7 +197,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         const size_t nJunction = f.size();
         if (vs.empty()) {
             // (MSLane::detectCollisions returns before removing the colliders of a lane without vehicles of its own)
-            f.clear();
+            if (!opt.collisionStopTime) f.clear();
             return;
         }
         // MSLane::detectCollisionBetween: minGap scaled by --collision.mingap-factor or the model's factor
@@ -282,6 +282,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
                               veh[f[j]].id.c_str(), veh[vic[j]].id.c_str(), sublaneGap(f[j], vic[j]));
                 rows[i].push_back(buf);
             }
+            if (opt.collisionStopTime) return;  // preserve collider-victim pairing
             std::sort(f.begin(), f.end());
             f.erase(std::unique(f.begin(), f.end()), f.end());
             return;
@@ -337,10 +338,24 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
                           j < nRegular ? collisionGap(f[j], vic[j]) : -1.0);
             rows[i].push_back(buf);
         }
+        if (opt.collisionStopTime) return;
         // std::set<const MSVehicle*, ComparatorNumericalIdLess>
         std::sort(f.begin(), f.end());
         f.erase(std::unique(f.begin(), f.end()), f.end());
     }, 64);
+    if (opt.collisionStopTime > 0) {
+        bool changed = false;
+        for (size_t i = 0; i < check.size(); ++i) {
+            for (size_t j = 0; j < found[i].size(); ++j) {
+                if (!handleCollisionStop(found[i][j], victims[i][j])) continue;
+                collisionRows.push_back(rows[i].at(j));
+                ++nCollisions;
+                changed = true;
+            }
+        }
+        if (changed) rebuildPartials();
+        return nullptr;
+    }
     bool any = false;
     for (size_t i = 0; i < check.size(); ++i) {
         collisionRows.insert(collisionRows.end(), rows[i].begin(), rows[i].end());

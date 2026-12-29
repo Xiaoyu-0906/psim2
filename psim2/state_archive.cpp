@@ -16,8 +16,13 @@ inline void fields(Codec& a, NetworkRequest& x) {
 namespace {
 constexpr uint32_t sceneRevision = 3;
 constexpr uint32_t networkRevision = 4;
+constexpr uint32_t collisionRevision = 5;
+constexpr uint32_t delayRevision = 6;
+constexpr uint32_t combinedRevision = 7;
 
 uint32_t revision(const Sim& s) {
+    if (!s.delaySignals.empty()) return s.opt.collisionStopTime > 0 ? combinedRevision : delayRevision;
+    if (s.opt.collisionStopTime > 0) return collisionRevision;
     return s.netUpdates ? networkRevision : sceneRevision;
 }
 
@@ -78,9 +83,9 @@ void record(Codec& a, Sim& s) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version != sceneRevision && version != networkRevision) {
-        throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads format "
-                                 + std::to_string(sceneRevision) + " or " + std::to_string(networkRevision));
+    if (version < sceneRevision || version > combinedRevision) {
+        throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
+                                 std::to_string(sceneRevision) + " to " + std::to_string(combinedRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
@@ -97,7 +102,31 @@ void record(Codec& a, Sim& s) {
         }
         for (size_t i = 0; i < s.net.edges.size(); ++i) a(s.rtTurnTT[i], s.rtTurnCount[i]);
     }
-    if (version == networkRevision) history(a, s);
+    // Legacy v3 and v4 end here or with network history. State extensions
+    // follow the same order when both controllers are enabled.
+    const bool collisionClock = version == collisionRevision || version == combinedRevision;
+    const bool delayClock = version == delayRevision || version == combinedRevision;
+    bool hasNetwork = version == networkRevision;
+    if (collisionClock) {
+        a(s.opt.collisionStopTime);
+        require(s.opt.collisionStopTime > 0, "invalid collision duration");
+    } else if (a.loading()) s.opt.collisionStopTime = 0;
+    if (delayClock || collisionClock) {
+        hasNetwork = bool(s.netUpdates);
+        a(hasNetwork);
+    }
+    if (collisionClock) {
+        for (auto& vehicle : s.veh) {
+            if (vehicle.extra.p) a(vehicle.ex().collisionImmuneUntil);
+            for (auto& stop : vehicle.stops) a(stop.collision);
+        }
+    }
+    if (delayClock) {
+        a(s.opt.tlsDelayRange, s.delaySignals);
+        require(!s.delaySignals.empty() && std::isfinite(s.opt.tlsDelayRange) && s.opt.tlsDelayRange > 0,
+                "invalid delay-based controller settings");
+    }
+    if (hasNetwork) history(a, s);
     a.finish();
 }
 
@@ -129,6 +158,24 @@ void validate(Sim& x, const Sim& s, Time time) {
         if (v.status == VehStatus::RUNNING)
             require(size_t(k.lane) < x.lanes.size() && size_t(v.routeIdx) < x.routes[v.route].size(), "invalid running vehicle");
     }
+    size_t controllers = 0;
+    for (size_t t = 0; t < x.net.tls.size(); ++t) {
+        const auto& signal = x.net.tls[t];
+        if (signal.type != "delay_based") continue;
+        ++controllers;
+        require(x.delaySignals.count(int(t)), "missing delay-based controller");
+        for (const auto& area : x.delaySignals.at(int(t)).areas) {
+            require(size_t(area.lane) < x.lanes.size() && !area.segments.empty() &&
+                    area.length > 0 && std::isfinite(area.length), "invalid delay detector");
+            for (int i : area.indices) require(size_t(i) < signal.lanes.size(), "invalid detector index");
+            for (const auto& seg : area.segments)
+                require(size_t(seg.first) < x.lanes.size() && std::isfinite(seg.second), "invalid detector lane");
+            for (const auto& [v, values] : area.occupants)
+                require(size_t(v) < n && std::isfinite(values.first) && std::isfinite(values.second) &&
+                        values.second >= 0, "invalid detector record");
+        }
+    }
+    require(controllers == x.delaySignals.size(), "unbound delay-based controller");
     for (int i : x.running) require(size_t(i) < n, "invalid running index");
     for (int i : x.pending) require(size_t(i) < n, "invalid pending index");
     for (const auto& lane : x.lanes)
@@ -172,6 +219,9 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
         take("--seed", &Options::seed);
         take("--sumo-seed", &Options::sumoSeed);
     }
+    if (!x.delaySignals.empty() && given.count("--tls.delay_based.detector-range") &&
+            run.tlsDelayRange != saved.tlsDelayRange)
+        throw std::runtime_error("state: --tls.delay_based.detector-range differs from the saved run");
     take("--time-to-teleport", &Options::timeToTeleport);
     take("--time-to-teleport.bidi", &Options::timeToTeleportBidi);
     take("--time-to-teleport.disconnected", &Options::disconnectedTimeout);
@@ -180,6 +230,10 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
     take("--time-to-teleport.remove-constraint", &Options::removeConstraint);
     take("--time-to-impatience", &Options::timeToImpatience);
     take("--ignore-junction-blocker", &Options::ignoreJunctionBlocker);
+    if (given.count("--collision.stoptime") && saved.collisionStopTime &&
+            run.collisionStopTime != saved.collisionStopTime)
+        throw std::runtime_error("state: --collision.stoptime differs from the saved run");
+    take("--collision.stoptime", &Options::collisionStopTime);
     take("--collision.action", &Options::collisionAction);
     take("--collision.mingap-factor", &Options::collisionMinGapFactor);
     take("--collision.check-junctions", &Options::checkJunctions);
@@ -235,6 +289,7 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
 void commit(Sim& s, Sim& x) noexcept {
     visitOptions([&](auto member) { exchangeValue(s.opt.*member, x.opt.*member); });
     visitSim([&](auto member) { exchangeValue(s.*member, x.*member); });
+    exchangeValue(s.opt.collisionStopTime, x.opt.collisionStopTime);
     if (x.netUpdates && x.netUpdates->scheduled) {
         // Update the owning data while retaining the new process's output stream.
         static_assert(std::is_nothrow_move_assignable_v<NetworkHistory>);
@@ -242,6 +297,8 @@ void commit(Sim& s, Sim& x) noexcept {
     } else {
         s.netUpdates.swap(x.netUpdates);
     }
+    s.delaySignals.swap(x.delaySignals);
+    exchangeValue(s.opt.tlsDelayRange, x.opt.tlsDelayRange);
     s.rtTurnTT.swap(x.rtTurnTT);
     s.rtTurnCount.swap(x.rtTurnCount);
     auto& m = s.sensors;

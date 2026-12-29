@@ -212,25 +212,33 @@ or moving such a vehicle still fails. The engine filters distant pairs by the bo
 actual outlines before testing body overlap in two dimensions. A bridge can
 therefore lead to a conservative refusal.
 
-Each fixed or actuated signal must retain its ID, program, alternatives,
+Each fixed, actuated or delay-based signal must retain its ID, program, alternatives,
 rules and controlled movements. Each signal index must still control the
 same approach, target and turn. For actuated signals the candidate must
 reproduce detector positions, served phases and bindings. The live phase,
 clock, current lights, detection history and controller variables survive.
-Moving a loop or changing a program rejects the replacement.
+A delay-based controller retains its accumulated loss by vehicle only when
+the entire detection area and binding are unchanged. Moving a loop or
+changing a program rejects the replacement.
 
 The engine can bridge a broken connection while retaining the route prefix,
 destination, mandatory stops and via edges. An unreachable journey retries
 after one simulation second. Future departures defer their retry until due.
-An active timed stop must retain its lane and geometry. A vehicle off the
-road during a teleport must retain its virtual lane, detector correspondence
-and a connected route. An expired implicit route named `!vehicleID` can be
+An active timed stop must retain its lane and geometry.
+A roadside bus stop with no passengers, pedestrian accesses or parking
+can retain its occupied intervals and free position. The lane ID, edge,
+index, geometry and permissions must agree. The station itself is defined
+by the original additional file, so editing the road graph cannot move
+the platform. A vehicle off the
+road during a teleport must retain its virtual detector lane, the lane of
+the last attempted reinsertion and a connected route. The two lanes can
+differ on the same edge after a failed attempt. An expired implicit route named `!vehicleID` can be
 retired when its owner has finished and no active or pending vehicle needs
 it. Named routes, active histories and scheduled vehicles protect the edges
 they reference.
 
 The structural path rejects networks or live states that require unsupported
-migration, including persons, rail, parking or bus-stop facilities, triggered
+migration, including persons, rail, parking, complex stops, active collision stops, triggered
 departures, explicit jumps, continuous lane changes, long action steps,
 active vehicle control, inactive actuated programs, routing devices, shared
 stop templates, measurements and traffic on bidirectional lanes. Unsubscribe
@@ -250,7 +258,7 @@ publication. Sign controls and transient permissions have separate owners.
 
 Use [checkpoints](STATE.md) with the same initial scene and the same
 schedule on restart. Retain the converted network files and outstanding
-lane maps, including the launcher cache. Native format 4 stores the graph,
+lane maps, including the launcher cache. The network-history record stores the graph,
 last source path and CRC32, published revision, overrides, historical
 departure lane names, waiting vehicles, construction holds and pending
 requests. The engine checks the scene, header, schedule and candidate

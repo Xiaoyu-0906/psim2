@@ -344,7 +344,22 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
             x.junctionConflictEntryTime = now;
         }
     }
-    // computeFurtherLanes
+    computeFurtherLanes(v);
+    if (hasRerouters()) {
+        if (VehExtra* e = x.exq()) {
+            e->rrActive.clear();
+        }
+        rerouterEnter(v, lane, false);
+    }
+}
+
+// MSVehicle::computeFurtherLanes, also used after a collision moves a car back.
+void Sim::computeFurtherLanes(int v) {
+    const auto& x = veh[v];
+    auto& k = kin[v];
+    const auto& t = vt(v);
+    const int lane = k.lane;
+    const double pos = k.pos;
     double leftLength = t.length - pos;
     int clane = lane;
     int routeIndex = x.routeIdx;
@@ -379,12 +394,6 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
     if (sublane) {
         lat[v].furtherPosLat.assign(k.further.size(), k.posLat);
         updateShadowLane(v);
-    }
-    if (hasRerouters()) {
-        if (VehExtra* e = x.exq()) {
-            e->rrActive.clear();
-        }
-        rerouterEnter(v, lane, false);
     }
 }
 

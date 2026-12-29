@@ -73,6 +73,7 @@ inline constexpr int TL_SPENT_DURATION = 56;
 inline constexpr int TRACI_ID_LIST = 0;
 inline constexpr int TRACI_VERSION = 22;
 inline constexpr int TRAFFICLIGHT_TYPE_ACTUATED = 3;
+inline constexpr int TRAFFICLIGHT_TYPE_DELAYBASED = 5;
 inline constexpr int TRAFFICLIGHT_TYPE_STATIC = 0;
 inline constexpr int TYPE_BYTE = 8;
 inline constexpr int TYPE_COLOR = 17;

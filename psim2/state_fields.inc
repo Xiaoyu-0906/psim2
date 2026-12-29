@@ -262,6 +262,13 @@ inline void fields(Codec& a, DetEvent& x) {
 inline void fields(Codec& a, InductLoopInfo& x) {
     a(x.loop, x.lane, x.maxGap, x.jamThreshold, x.lastGreenTime, x.servedPhase);
 }
+// Only present in checkpoints with delay-area timing (revision 6).
+inline void fields(Codec& a, DelayArea& x) {
+    a(x.lane, x.length, x.indices, x.segments, x.occupants);
+}
+inline void fields(Codec& a, DelaySignal& x) {
+    a(x.minLoss, x.extend, x.types, x.areas);
+}
 inline void fields(Codec& a, TLSRT& x) {
     a(x.step, x.lastSwitch, x.lastEnd, x.nextSwitch, x.actuated, x.maxGap, x.passingTime, x.detectorGap);
     a(x.jamThreshold, x.inactiveThreshold, x.loops, x.loopsForPhase, x.lastTrySwitchTime, x.railCrossing);

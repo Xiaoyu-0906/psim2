@@ -134,7 +134,7 @@ ignore-route-errors	BOOL		engine	false	processing
 ignore-accidents	BOOL		unsupported	false	processing
 collision.action	STR		engine	teleport	processing
 intermodal-collision.action	STR		unsupported	warn	processing
-collision.stoptime	TIME		unsupported	0	processing
+collision.stoptime	TIME		engine	0	processing
 intermodal-collision.stoptime	TIME		unsupported	0	processing
 collision.check-junctions	BOOL		engine	false	processing
 collision.check-junctions.mingap	FLOAT		engine	0	processing
@@ -168,7 +168,7 @@ tls.all-off	BOOL		engine	false	processing
 tls.actuated.show-detectors	BOOL		ignore	false	processing
 tls.actuated.jam-threshold	FLOAT		engine	-1	processing
 tls.actuated.detector-length	FLOAT		engine	0	processing
-tls.delay_based.detector-range	FLOAT		unsupported	100	processing
+tls.delay_based.detector-range	FLOAT		engine	100	processing
 tls.yellow.min-decel	FLOAT		unsupported	3	processing
 railsignal-moving-block	BOOL	railsignal.moving-block	engine	false	processing
 railsignal.moving-block.default-classes	STR[]		engine	tram,cable_car	processing

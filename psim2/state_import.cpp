@@ -355,6 +355,7 @@ void readXml(Sim& s, const std::string& data, const std::string& path) {
         restore(s, doc.image, doc.time, doc.header);
         return;
     }
+    check(s.delaySignals.empty(), "a SUMO snapshot lacks delay detector history");
     check(!s.netUpdates, "cannot bind a foreign snapshot to network updates");
     Options options = s.opt;
     options.threads = 1;

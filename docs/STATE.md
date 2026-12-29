@@ -18,11 +18,25 @@ It cannot undo output already written to a file.
 
 ## Network updates
 
-Ordinary runs use native format 3. A history of [network updates](NET_UPDATES.md)
-uses format 4. This includes an embedded session that has changed a permanent
+Ordinary runs use native format 3. Recording [network updates](NET_UPDATES.md)
+without timed collisions or delay-based signals uses format 4. This includes an embedded session that has changed a permanent
 lane attribute. Keep the original scene, the schedule and converted candidate
 files for a restart. The older experimental network prototype used a different
 layout under the number 3. Its network images cannot be loaded here.
+
+The engine selects an extended record only for [additional controller state](ROAD_CONTROL.md).
+Each extended record carries its own network-history flag.
+
+| Format | Extra state |
+|---|---|
+| 5 | Collision duration, stop markers and immunity clocks |
+| 6 | Delay detectors, their range, current occupants and accumulated loss |
+| 7 | Both sets of data |
+
+Reopening a checkpoint uses the saved collision duration and detector range.
+If either setting was active, an explicitly conflicting value fails.
+Timing data belongs to the native image and is not exchanged through the
+public SUMO snapshot.
 
 A native `--edits` file supplied on restart resolves lane names against
 the restored graph. Earlier events are skipped. The engine compares ordered

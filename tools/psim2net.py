@@ -522,7 +522,7 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
                 tag = "PHASE" if active else "ALTPHASE"
                 out.write(f"{tag} {scene_token(tid)} {d} {p.get('minDur',d)} {p.get('maxDur',max_default)} {p['state']}{suffix}\n")
             for k, v in params:
-                if k == "vTypes" and attrs.get("type") == "actuated":
+                if k == "vTypes" and attrs.get("type") in ("actuated", "delay_based"):
                     v = " ".join(expand_types(v, type_groups))
                 out.write(f"{'TLPARAM' if active else 'ALTPARAM'} {scene_token(tid)} {scene_token(k)} {scene_token(v)}\n")
             if active and "_rules" in attrs:

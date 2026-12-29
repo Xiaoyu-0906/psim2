@@ -19,7 +19,7 @@ JUNCTIONS = set("""
     allway_stop dead_end district internal priority priority_stop rail_crossing rail_signal right_before_left
     traffic_light traffic_light_right_on_red traffic_light_unregulated unregulated zipper
 """.split())
-SIGNALS = {"static", "actuated", "rail_signal", "rail_crossing", "off"}
+SIGNALS = {"static", "actuated", "delay_based", "rail_signal", "rail_crossing", "off"}
 TYPE_ATTRIBUTES = set("""
     id vClass guiShape length maxSpeed desiredMaxSpeed minGap width accel decel sigma tau speedFactor speedDev
     emergencyDecel apparentDecel laneChangeModel carFollowModel impatience actionStepLength maxSpeedLat

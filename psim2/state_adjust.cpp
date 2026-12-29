@@ -18,6 +18,8 @@ void remove(Sim& s, int i) {
         lane.netto -= s.vt(i).length;
         for (auto& l : s.lanes) erase(l.partials);
         for (auto& loop : s.sensors.loops) loop.present.erase(i);
+        for (auto& entry : s.delaySignals)
+            for (auto& area : entry.second.areas) area.occupants.erase(i);
         erase(s.running);
         --s.nInserted;
     } else {
@@ -52,6 +54,7 @@ void shift(Sim& s, Time by) {
             shiftTime(x.junctionEntryTimeNeverYield);
             for (auto& d : x.lf) shiftTime(d.arrivalTime);
         }
+        if (auto* extra = x.exq()) shiftTime(extra->collisionImmuneUntil);
         for (auto& stop : x.stops) {
             if (stop.until >= 0) shiftTime(stop.until);
             if (stop.started >= 0) shiftTime(stop.started);

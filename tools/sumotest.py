@@ -76,10 +76,11 @@ PSIM_FLAGS = {"--device.rerouting.railsignal": "--device.rerouting.railsignal", 
               "--device.rerouting.init-with-loaded-weights": "--device.rerouting.init-with-loaded-weights",
               "--device.rerouting.bike-speeds": "--device.rerouting.bike-speeds"}
 # SUMO option -> psim2 option (with value)
-PSIM_OPTIONS = {"--tls.actuated.jam-threshold": "--tls.actuated.jam-threshold", "--tls.actuated.detector-length": "--tls.actuated.detector-length",
+PSIM_OPTIONS = {"--tls.delay_based.detector-range": "--tls.delay_based.detector-range",
+                "--tls.actuated.jam-threshold": "--tls.actuated.jam-threshold", "--tls.actuated.detector-length": "--tls.actuated.detector-length",
                 "--collision.check-junctions.mingap": "--collision.check-junctions.mingap", "--time-to-teleport": "--time-to-teleport", "--ignore-junction-blocker": "--ignore-junction-blocker",
                 "--time-to-teleport.railsignal-deadlock": "--time-to-teleport.railsignal-deadlock",
-                "--collision.action": "--collision.action", "--insertion-checks": "--insertion-checks",
+                "--collision.action": "--collision.action", "--collision.stoptime": "--collision.stoptime", "--insertion-checks": "--insertion-checks",
                 "--collision.mingap-factor": "--collision.mingap-factor", "--startup-wait-threshold": "--startup-wait-threshold",
                 "--default.action-step-length": "--default.action-step-length",
                 "--max-depart-delay": "--max-depart-delay", "--max-num-vehicles": "--max-num-vehicles",

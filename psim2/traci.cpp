@@ -85,7 +85,7 @@ TraciSession::TraciSession(Sim& sim) : s(sim) {
             if (def.phases.empty()) continue;
             TraciProgram p;
             p.id = def.programID;
-            p.type = def.type == "actuated" ? tc::TRAFFICLIGHT_TYPE_ACTUATED : tc::TRAFFICLIGHT_TYPE_STATIC;
+            p.type = traciSignalType(def);
             p.phases = def.phases;
             p.params = def.params;
             Time cycle = 0;

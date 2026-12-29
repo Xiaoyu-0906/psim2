@@ -16,6 +16,7 @@ public:
     void initCycle();  // coordination, for fixed-time programs as well
     void init();
     Time trySwitch();
+    Time tryDelaySwitch(const DelaySignal& delay);
     Time timeInCycle() const;
 
 private:

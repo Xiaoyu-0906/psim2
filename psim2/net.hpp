@@ -290,7 +290,7 @@ struct SignalLoop {
 };
 
 struct SignalProgram {
-    std::string type;  // static | actuated
+    std::string type;  // static | actuated | delay_based
     std::string programID;
     Time offset = 0;
     std::vector<Phase> phases;

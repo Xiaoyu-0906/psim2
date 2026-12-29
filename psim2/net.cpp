@@ -326,7 +326,8 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         d.type = t[2];
         d.programID = tlsToken(t[3]);
         d.offset = optionTime(t[4], "signal offset");
-        if (d.type != "static" && d.type != "actuated" && d.type != "rail_signal" && d.type != "rail_crossing" && d.type != "off") {
+        if (d.type != "static" && d.type != "actuated" && d.type != "delay_based" &&
+                d.type != "rail_signal" && d.type != "rail_crossing" && d.type != "off") {
             throw std::runtime_error("unsupported traffic light type " + d.type);
         }
         tlsIdx[d.id] = (int)tls.size();
@@ -712,7 +713,7 @@ void Network::finish(size_t& line) {
         line = tlsLines[i];
         const TLSDef& d = tls[i];
         auto validate = [&](const SignalProgram& plan) {
-            if ((plan.type == "static" || plan.type == "actuated") && plan.phases.empty())
+            if ((plan.type == "static" || plan.type == "actuated" || plan.type == "delay_based") && plan.phases.empty())
                 throw std::runtime_error("traffic light '" + d.id + "' has no phases");
             Time cycle = 0;
             for (const Phase& p : plan.phases) {

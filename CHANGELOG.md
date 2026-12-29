@@ -12,6 +12,17 @@
 - Resolve edits after restoring the graph. Preserve repeated values in a same-time batch and keep variable speed sign ownership after the input is expanded.
 - Reject malformed native edit records with a line number, including nonfinite speeds, trailing junk and missing permissions. A zero speed remains valid.
 - Support `--device.fcd.begin` and `--device.fcd.period` for trajectory sampling. Batch native FCD writes and reuse the vehicle ID order on dense frames. The opt-in native `--fcd-events` sidecar reports transfers without changing the CSV layout.
+- Reject invalid controller periods while staging, before switching or using the cycle clock. Protect plans, network files and lane maps from conflicting output paths. Reuse candidate conversion within a schedule.
+- Preserve an occupied roadside bus stop on an unchanged road. Keep both the detector lane and the lane of a failed re-entry attempt during a transfer.
+- Add `vehicle.getNextLinks`, `lane.getLinkNumber` and `lane.getLinks`. Honor explicit runner paths in a relocated SUMO test suite. Use `--expect-count` to detect missing tests.
+- Track actual header dependencies in the native, shared and ThreadSanitizer builds.
+- Read road blocks in live order and buffer only out-of-order or new entries. Stop obsolete in-process requests before converting candidate XML.
+- Serialize native and XML vehicle positions in bounded batches, preserving the order of vehicles and their riders.
+
+### Additional signal and collision state
+
+- Add built-in [delay-based controllers and timed collision stops](docs/ROAD_CONTROL.md). Preserve the extra timing records in native checkpoints while keeping ordinary archives compatible.
+- Register the rear of an inserted vehicle before the next departure in the same step. On a very short road the rear can still obstruct a conflicting movement in the previous junction. This correction can change departure speeds and subsequent trip times.
 
 ### Model corrections
 

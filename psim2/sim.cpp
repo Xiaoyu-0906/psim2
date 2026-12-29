@@ -969,6 +969,15 @@ void Sim::executeMovements() {
                 veh[v].jumping = true;  // MSLane::executeMovements: to the vehicle transfer
                 L.parked.push_back(v);
             } else {
+                // MSLane::executeMovements releases collision stops after
+                // processing this step. Transfers are reduced in lane order.
+                if (opt.collisionStopTime && isStopped(v) && hasCollisionStop(v) && veh[v].stops.front().duration <= 0) {
+                    if (opt.collisionAction == "teleport") {
+                        L.parked.push_back(v);
+                        continue;
+                    }
+                    resumeFromStopping(v, stopEv);
+                }
                 if (firstNotStopped < 0 && !isStopped(v)) {
                     firstNotStopped = v;
                 }
@@ -1246,8 +1255,14 @@ void Sim::integrate() {
             nArrived++;
         }
         for (int v : L.parked) {
-            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Leave);
-            transferAdd(v, !veh[v].jumping, "jump");
+            const bool collision = hasCollisionStop(v) && isStopped(v);
+            if (collision) {
+                // The generated stop has no bus stop or parking facility.
+                std::vector<StopEvent> none;
+                resumeFromStopping(v, none);
+            }
+            if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, collision ? Crossing::Teleport : Crossing::Leave);
+            transferAdd(v, !collision && !veh[v].jumping, collision ? "collision" : "jump");
         }
         if (L.teleportVeh >= 0) {
             const int v = L.teleportVeh;
@@ -1558,6 +1573,7 @@ void Sim::stepOnce() {
         paEndStep();  // MSParkingArea::updateOccupancy (end-of-step events)
     }
     rebuildPartials();
+    if (!delaySignals.empty()) sampleDelays();
     adaptEdgeWeights();  // MSRoutingEngine::adaptEdgeEfforts, an end-of-step event
     double t7 = nowSec();
     // MSFCDExport samples on the absolute device clock, including empty frames.
