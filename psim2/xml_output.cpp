@@ -1,5 +1,6 @@
 // SUMO 1.28 attributes (MSFCDExport, MSDevice_FCD, MSNet::writeSummaryOutput, MSDevice_Tripinfo).
 #include "model.hpp"
+#include "fcd_output.hpp"
 #include "net_update.hpp"
 #include <stdexcept>
 #include <iomanip>
@@ -7,9 +8,8 @@
 #include <unistd.h>
 
 namespace ps {
-std::string xmlEscape(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
+namespace {
+void appendEscaped(std::string& out, const std::string& text) {
     for (const char c : text) {
         switch (c) {
             case '&': out += "&amp;"; break;
@@ -20,6 +20,13 @@ std::string xmlEscape(const std::string& text) {
             default: out += c;
         }
     }
+}
+}  // namespace
+
+std::string xmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    appendEscaped(out, text);
     return out;
 }
 
@@ -67,6 +74,18 @@ void Sim::writeXmlFcd() {
         return;
     }
     std::fprintf(out, "    <timestep time=\"%s\">\n", formatSumoTime(STEPS2TIME(now)).c_str());
+    std::string buffer;
+    if (!vehicles.empty()) buffer.reserve(std::min(fcdBatchBytes, vehicles.size() * 160));
+    auto number = [&](const char* field, double value) {
+        buffer += field;
+        appendFixed(buffer, value, digits);
+        buffer += '"';
+    };
+    auto text = [&](const char* field, const std::string& value) {
+        buffer += field;
+        appendEscaped(buffer, value);
+        buffer += '"';
+    };
     for (int v : vehicles) {
         const Veh& x = veh[v];
         const Kin& k = kin[v];
@@ -74,19 +93,27 @@ void Sim::writeXmlFcd() {
         const bool parked = isParking(v);
         const Lane& lane = net.lanes[k.lane];
         Pos xy = parked ? vehPositionParked(v) : vehPosition(v);
-        std::fprintf(out, "        <vehicle id=\"%s\" x=\"%.*f\" y=\"%.*f\"",
-                     xmlEscape(x.id).c_str(), digits, xy.x, digits, xy.y);
-        if (net.haveElevation) {
-            std::fprintf(out, " z=\"%.*f\"", digits, vehFront(v).z);
-        }
-        const double angle = geom::naviDegree(parked ? vehAngleParked(v) : vehAngle(v));
-        std::fprintf(out, " angle=\"%.*f\" type=\"%s\" speed=\"%.*f\" pos=\"%.*f\" lane=\"%s\" slope=\"%.*f\"%s",
-                     digits, angle, xmlEscape(vt(v).id).c_str(), digits, k.speed, digits, k.pos, xmlEscape(lane.id).c_str(),
-                     digits, cfSlope(v), opt.xmlFcdAcceleration ? "" : "/>\n");
-        if (opt.xmlFcdAcceleration) std::fprintf(out, " acceleration=\"%.*f\"/>\n", digits, k.accel);
-        for (int pi : x.exr().riders) writePersonXml(pi, personPoint(pi));
-        for (int pi : x.exr().cargo) writePersonXml(pi, personPoint(pi));
+        text("        <vehicle id=\"", x.id);
+        number(" x=\"", xy.x);
+        number(" y=\"", xy.y);
+        if (net.haveElevation) number(" z=\"", vehFront(v).z);
+        number(" angle=\"", geom::naviDegree(parked ? vehAngleParked(v) : vehAngle(v)));
+        text(" type=\"", vt(v).id);
+        number(" speed=\"", k.speed);
+        number(" pos=\"", k.pos);
+        text(" lane=\"", lane.id);
+        number(" slope=\"", cfSlope(v));
+        if (opt.xmlFcdAcceleration) number(" acceleration=\"", k.accel);
+        buffer += "/>\n";
+        // Persons and cargo are written directly to the same stream. Keep
+        // each rider immediately after its vehicle, even at a batch boundary.
+        const auto& extra = x.exr();
+        if (buffer.size() >= fcdBatchBytes || !extra.riders.empty() || !extra.cargo.empty())
+            flushFcd(out, buffer, "XML trajectory");
+        for (int pi : extra.riders) writePersonXml(pi, personPoint(pi));
+        for (int pi : extra.cargo) writePersonXml(pi, personPoint(pi));
     }
+    flushFcd(out, buffer, "XML trajectory");
     if (!persons.empty()) writePersonsXml();
     std::fputs("    </timestep>\n", out);
 }

@@ -6,7 +6,6 @@
 // movements, register junction approaches, execute movements, lane
 // changing, insertion, teleport/parking transfers.
 #include <cfloat>
-#include <charconv>
 #include <numeric>
 #include <chrono>
 #include <cstdio>
@@ -16,6 +15,7 @@
 #include <zlib.h>
 
 #include "model.hpp"
+#include "fcd_output.hpp"
 #include "net_update.hpp"
 
 #include "scene.hpp"
@@ -1781,25 +1781,6 @@ std::vector<int> Sim::fcdVehicles() {
     return vs;
 }
 
-namespace {
-// As with %.*f, a negative precision selects the default of six digits.
-void appendFixed(std::string& out, double value, int precision) {
-    char field[64];
-    auto result = std::to_chars(field, field + sizeof(field), value, std::chars_format::fixed,
-                                precision < 0 ? 6 : precision);
-    if (result.ec == std::errc{}) {
-        out.append(field, result.ptr);
-        return;
-    }
-    // Preserve unusually long native precision settings without truncation.
-    const int size = std::snprintf(nullptr, 0, "%.*f", precision, value);
-    if (size < 0) throw std::runtime_error("cannot format FCD number");
-    const size_t pos = out.size();
-    out.resize(pos + size);
-    std::snprintf(out.data() + pos, size_t(size) + 1, "%.*f", precision, value);
-}
-}  // namespace
-
 void Sim::writeFcd() {
     const auto vs = fcdVehicles();
     if (vs.empty()) return;
@@ -1808,14 +1789,8 @@ void Sim::writeFcd() {
     appendFixed(time, STEPS2TIME(now), sumoPrecision());
     time += ',';
     // Keep the batch bounded even when the consumer is a slow FIFO reader.
-    constexpr size_t batchBytes = 64 * 1024;
     std::string buffer;
-    buffer.reserve(batchBytes);
-    auto write = [&] {
-        if (std::fwrite(buffer.data(), 1, buffer.size(), fcdFile) != buffer.size())
-            throw std::runtime_error("cannot write fcd.csv");
-        buffer.clear();
-    };
+    buffer.reserve(fcdBatchBytes);
     for (int v : vs) {
         const Kin& k = kin[v];
         buffer += time;
@@ -1831,9 +1806,9 @@ void Sim::writeFcd() {
             appendFixed(buffer, k.posLat, precision);
         }
         buffer += '\n';
-        if (buffer.size() >= batchBytes) write();
+        if (buffer.size() >= fcdBatchBytes) flushFcd(fcdFile, buffer, "fcd.csv");
     }
-    if (!buffer.empty()) write();
+    flushFcd(fcdFile, buffer, "fcd.csv");
 }
 
 std::string formatSumoTime(double seconds) {
