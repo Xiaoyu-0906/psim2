@@ -730,6 +730,17 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
         }
     }
     incorporate(v, lane, pos, speed);
+    // A short departure lane can leave the rear over a junction. Later
+    // insertions in this same serial pass must see it, before the end-of-step
+    // rebuild. Never publish a tentative or failed placement.
+    if (!k.further.empty() || k.shadowLane >= 0) {
+        std::vector<int> affected = k.further;
+        if (k.shadowLane >= 0) {
+            affected.push_back(k.shadowLane);
+            affected.insert(affected.end(), k.shadowFurther.begin(), k.shadowFurther.end());
+        }
+        updatePartials({v}, affected);
+    }
     if (isRail && firstRailSignal >= 0 && net.links[firstRailSignal].junction >= 0
             && net.junctions[net.links[firstRailSignal].junction].type == "rail_signal") {
         // the rail signal needs the approach for switching at the start of the next step
