@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Runtime road edits and trajectory output
+
+- Add [network update plans](docs/NET_UPDATES.md) and the in-process calls `getNetworkRevision`, `setLaneSpeeds` and `publishNetwork`. Stage replacements before committing. Preserve compatible actuated signals, ongoing transfers and timed stops. Checkpoint pending updates, including holds at multiple entry roads, separately from ordinary format-3 saves.
+- Keep all 33 vehicle-class bits when planning continuations and checking lane changes. The previous 32-bit local variables caused `custom1` and `custom2` to miss a required lane change.
+- Keep an existing width deficit only for an unchanged vehicle pose and lane. Report it in the migration receipt. Flush transfer events before a sampled FCD frame reaches a FIFO reader.
+- Add TraCI lane permission queries, lane and edge permission setters and edge speed changes. Refresh affected road permissions and predecessor lane choices without rebuilding the parallel schedule. Recompute braking bounds only on lanes whose speed changes.
+- Make `tools/editcheck.py` restore the actual lane speed and full permission list reported by SUMO, and verify each command by reading it back.
+- Resolve edits after restoring the graph. Preserve repeated values in a same-time batch and keep variable speed sign ownership after the input is expanded.
+- Reject malformed native edit records with a line number, including nonfinite speeds, trailing junk and missing permissions. A zero speed remains valid.
+- Support `--device.fcd.begin` and `--device.fcd.period` for trajectory sampling. Batch native FCD writes and reuse the vehicle ID order on dense frames. The opt-in native `--fcd-events` sidecar reports transfers without changing the CSV layout.
+
 ### Model corrections
 
 Vehicle positions were compared with SUMO 1.28.0 second by second while both programs drew the same random numbers. The comparison led to the following corrections. Most of them concern particular road layouts, settings or car-following models.

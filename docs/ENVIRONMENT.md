@@ -19,6 +19,51 @@ Each line contains time in seconds, operation, lane ID and new value.
 300 LANE_PERMISSIONS A1A0_0 passenger,bicycle
 ```
 
+Use nonnegative, finite times and speeds. Use `none` for no vehicle classes
+or `all` to reopen a lane to every class. Bad records fail with a file and
+line number. Same-time edits keep their file order. For previews, batches of
+limits or a different graph use a [network schedule](NET_UPDATES.md).
+At a step boundary the engine applies pending attribute edits first.
+
+## Recording trajectories
+
+For a half-second simulation, pass `--step 0.5` to `tools/psim2scen.py`
+when creating the scene or `--step-length 0.5` to `tools/psim2-sumo`.
+The native engine reads its step length from the scene. Sampling the output
+does not change that step length. For example, to simulate all 100 seconds
+of a grid but start recording at 30 seconds, run
+
+```sh
+mkdir -p work/replay
+./psim2/psim2 examples/grid3x3/scene.psim2 --end 100 --threads 4 --out work/replay/ \
+    --fcd --device.fcd.begin 30 --device.fcd.period 1 --fcd-events
+```
+
+The native CSV and launcher XML writers follow SUMO 1.28's FCD clock.
+An omitted origin follows the simulation's `--begin`. An explicit `-1`
+anchors the period at minus one second, even for a later simulation start. The engine records a step at time `t` when `t >= begin` and either
+the period is nonpositive or `(t - begin) % period == 0`, using integer
+milliseconds. An off-grid request can select no frames. A resumed run uses
+the current output options and the restored simulation clock. Repeat the
+options on restart for the same suffix.
+
+The native `--fcd-events` option writes `fcd-events.jsonl` under the same
+output prefix. It works with or without `--fcd`. The event stream is
+uncompressed and independent of FCD sampling. Each record includes `timeMs`,
+`revision`, `id`, `lane`, `pos` in metres, `kind` (`teleport` or `jump`) and
+`event`. Close a rendered segment on `start` or `removed`. Start a new one on
+`reinserted`, even at the same time. `arrived` closes an off-network journey.
+A start or removal includes a reason. The writer flushes this sidecar
+before emitting each sampled frame. A streaming reader can consume complete
+lines through the current frame time and retain future events for later. A checkpoint can split an event pair.
+Do not infer a physical path through the time the vehicle was off the road.
+Ordinary parking does not create teleport events. The original five CSV
+columns and the optional sublane column stay in their usual order.
+
+For a separate native build, set `PSIM2_BIN` to its absolute executable
+path for `tests/test_runtime_edits.py` and `tools/sumotest.py`. The launcher
+continues to use the engine in its own installation.
+
 ## Diagnostic variables
 
 The native engine reads these optional environment variables. Leave them unset for reproducible production runs. Presence enables a trace even when its value is empty, except where a value is specified.

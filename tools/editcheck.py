@@ -23,7 +23,48 @@ BIN = os.environ.get("PSIM2_SUMO_BIN", "")
 sys.path.insert(0, os.path.join(os.environ["SUMO_HOME"], "tools"))
 import traci  # noqa: E402
 
-ALL = "passenger,bus,truck,delivery,coach"
+
+def edit_lanes(net, routes):
+    """Select actual lane IDs on two heavily used multi-lane through edges."""
+    use = collections.Counter()
+    for _, el in ET.iterparse(routes):
+        if el.tag == "route" and el.get("edges"):
+            use.update(el.get("edges").split()[1:-1])
+        el.clear()
+    choices = {}
+    for _, edge in ET.iterparse(net):
+        if edge.tag == "edge":
+            lanes = [lane.get("id") for lane in edge.findall("lane")]
+            if edge.get("id") in use and len(lanes) >= 2:
+                choices[edge.get("id")] = lanes
+            edge.clear()
+    popular = [choices[edge] for edge, _ in use.most_common() if edge in choices]
+    if len(popular) < 2:
+        raise ValueError("The edit comparison needs two multi-lane through edges used by routes.")
+    return popular[0][0], popular[1][1]
+
+
+def edit_plan(lane, speed_id, access_id):
+    speed = lane.getMaxSpeed(speed_id)
+    allowed = lane.getAllowed(access_id)
+    return [(200, "LANE_SPEED", speed_id, str(min(5., speed / 2))),
+            (300, "LANE_PERMISSIONS", access_id, "bus"),
+            (500, "LANE_SPEED", speed_id, str(speed)),
+            (650, "LANE_PERMISSIONS", access_id, ",".join(allowed) or "none")]
+
+
+def apply(lane, kind, target, value):
+    """Apply one reference action and read it back before the next step."""
+    if kind == "LANE_SPEED":
+        expected = float(value)
+        lane.setMaxSpeed(target, expected)
+        observed = lane.getMaxSpeed(target)
+    else:
+        expected = () if value == "none" else tuple(value.split(","))
+        lane.setAllowed(target, list(expected))
+        observed = tuple(lane.getAllowed(target))
+    if observed != expected:
+        raise RuntimeError(f"{kind} on {target}: expected {expected}, observed {observed}")
 
 
 def run(cmd):
@@ -51,33 +92,27 @@ def main():
     rou = os.path.join(d, "routes.rou.xml")
     shutil.copy(os.path.join(base, "net.net.xml"), net)
     shutil.copy(os.path.join(base, "routes.rou.xml"), rou)
-    use = collections.Counter()
-    for _, el in ET.iterparse(rou):
-        if el.tag == "route" and el.get("edges"):
-            use.update(el.get("edges").split()[1:-1])
-    e1, e2 = [e for e, _ in use.most_common(2)]
-    # time, kind, lane, value (psim2 syntax)
-    edits = [(200, "LANE_SPEED", e1 + "_0", "5.0"),
-             (300, "LANE_PERMISSIONS", e2 + "_1", "bus"),
-             (500, "LANE_SPEED", e1 + "_0", "13.89"),
-             (650, "LANE_PERMISSIONS", e2 + "_1", ALL)]
-    with open(os.path.join(d, "edits.txt"), "w") as f:
-        for e in edits:
-            f.write("%d %s %s %s\n" % e)
+    try:
+        targets = edit_lanes(net, rou)
+    except ValueError as error:
+        ap.error(str(error))
     traci.start([os.path.join(BIN, "sumo"), "-n", net, "-r", rou, "--step-length", "1", "--seed", "1",
                  "--time-to-teleport", "300", "--fcd-output", os.path.join(d, "S", "fcd.xml"), "--no-step-log", "true"])
-    pending = list(edits)
-    while traci.simulation.getTime() < a.end:
-        # getTime() is the time of the step that runs next: edits apply before it, as in psim2
-        now = traci.simulation.getTime()
-        while pending and pending[0][0] <= now:
-            _, kind, lane, value = pending.pop(0)
-            if kind == "LANE_SPEED":
-                traci.lane.setMaxSpeed(lane, float(value))
-            else:
-                traci.lane.setAllowed(lane, value.split(","))
-        traci.simulationStep()
-    traci.close()
+    try:
+        edits = edit_plan(traci.lane, *targets)
+        with open(os.path.join(d, "edits.txt"), "w") as f:
+            for edit in edits:
+                f.write("%d %s %s %s\n" % edit)
+        pending = collections.deque(edits)
+        while traci.simulation.getTime() < a.end:
+            # getTime() is the boundary before the next step.
+            now = traci.simulation.getTime()
+            while pending and pending[0][0] <= now:
+                _, kind, target, value = pending.popleft()
+                apply(traci.lane, kind, target, value)
+            traci.simulationStep()
+    finally:
+        traci.close()
     scen = os.path.join(d, "scenario.psim2")
     run([sys.executable, os.path.join(HERE, "psim2scen.py"), net, rou, scen, "--full-net"])
     run([os.path.join(ROOT, "psim2", "psim2"), scen, "--fcd", "--out", os.path.join(d, "P", ""), "--end", str(a.end),

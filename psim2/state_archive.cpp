@@ -1,6 +1,7 @@
 // Native checkpoints. The scene supplies static routers and output handles.
 // Decode and validate all owning data before swapping any live member.
 #include "state.hpp"
+#include "net_update.hpp"
 #include "state_codec.hpp"
 #include "options.hpp"
 #include <set>
@@ -8,19 +9,78 @@
 #include <zlib.h>
 
 namespace ps::state {
+inline void fields(Codec& a, NetworkRequest& x) {
+    a(x.at, x.deadline, x.base, x.mode, x.path, x.mapping, x.sources, x.migrateOccupied, x.maxDisplacement, x.limits);
+}
+
 namespace {
-constexpr uint32_t revision = 3;
+constexpr uint32_t sceneRevision = 3;
+constexpr uint32_t networkRevision = 4;
+
+uint32_t revision(const Sim& s) {
+    return s.netUpdates ? networkRevision : sceneRevision;
+}
+
+uint32_t fingerprintFile(const std::string& path) {
+    std::ifstream file(path);
+    require(bool(file), "missing network source " + path);
+    uint32_t crc = 0;
+    for (std::string line; std::getline(file, line);) updates::fingerprint(crc, line);
+    require(file.eof(), "cannot read network source " + path);
+    return crc;
+}
+
+void history(Codec& a, Sim& s) {
+    if (a.loading()) s.netUpdates = std::make_shared<NetworkUpdates>();
+    auto& h = *s.netUpdates;
+    a(h.published, h.sourcePath, h.sourceCRC, h.scheduled, h.scheduleCRC,
+      h.waiting, h.departureIDs, h.requests);
+    a(h.attributeBatches, h.originalSpeed, h.originalPermissions);
+    require(h.published >= 0 && h.published <= s.net.version && (h.published > 0) == !h.sourcePath.empty(),
+            "inconsistent graph revision");
+    require(h.attributeBatches >= 0 && h.attributeBatches <= s.net.version - h.published, "invalid edit revision");
+    for (const auto& item : h.originalSpeed)
+        require(s.net.laneIdx.count(item.first), "missing speed override lane " + item.first);
+    for (const auto& item : h.originalPermissions)
+        require(s.net.laneIdx.count(item.first), "missing permission override lane " + item.first);
+    bool draining = h.drain.has_value();
+    a(draining);
+    if (draining) {
+        if (a.loading()) h.drain.emplace();
+        a(*h.drain);
+        require(!h.drain->sources.empty(), "missing construction sources");
+        for (const auto& id : h.drain->sources)
+            require(s.net.edgeIdx.count(id), "missing construction source " + id);
+    }
+    if (h.published)
+        require(h.sourceCRC == fingerprintFile(h.sourcePath), "published network source has changed");
+    for (const auto& entry : h.waiting) require(size_t(entry.first) < s.veh.size(), "invalid held vehicle");
+    for (const auto& entry : h.departureIDs) require(size_t(entry.first) < s.veh.size(), "invalid departure lane");
+    // Future requests can refer to user-edited network and mapping files.
+    // Pin their contents at the cut, without opening a receipt stream.
+    std::map<std::string,uint32_t> sources;
+    auto collect = [&](const NetworkRequest& request) {
+        for (const auto* path : {&request.path, &request.mapping})
+            if (!path->empty() && !sources.count(*path)) sources[*path] = fingerprintFile(*path);
+    };
+    for (const auto& r : h.requests) collect(r);
+    if (h.drain) collect(*h.drain);
+    auto expected = sources;
+    a(expected);
+    require(sources == expected, "future network or mapping has changed");
+}
+
 void record(Codec& a, Sim& s) {
-    uint32_t magic = 0x5053494d, version = revision;
+    uint32_t magic = 0x5053494d, version = revision(s);
     static_assert(sizeof(int) == 4 && sizeof(size_t) == 8 && sizeof(Time) == 8 && sizeof(double) == 8);
     Time delta = DELTA_T;
     bool ballistic = BALLISTIC;
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version != revision) {
+    if (version != sceneRevision && version != networkRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads format "
-                                 + std::to_string(revision));
+                                 + std::to_string(sceneRevision) + " or " + std::to_string(networkRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
@@ -37,6 +97,7 @@ void record(Codec& a, Sim& s) {
         }
         for (size_t i = 0; i < s.net.edges.size(); ++i) a(s.rtTurnTT[i], s.rtTurnCount[i]);
     }
+    if (version == networkRevision) history(a, s);
     a.finish();
 }
 
@@ -54,6 +115,7 @@ template<class T> void bind(std::vector<T>& next, const std::vector<T>& live) {
 
 void validate(Sim& x, const Sim& s, Time time) {
     require(x.now == time && x.step >= 0 && x.now >= 0, "clock mismatch");
+    require(x.nextScheduledEdit <= x.scheduledEdits.size(), "invalid edit cursor");
     const size_t n = x.veh.size();
     require(n == x.kin.size() && x.scheduledVehicles <= n && x.nextToLoad <= x.scheduledVehicles,
             "inconsistent vehicle table");
@@ -173,6 +235,13 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
 void commit(Sim& s, Sim& x) noexcept {
     visitOptions([&](auto member) { exchangeValue(s.opt.*member, x.opt.*member); });
     visitSim([&](auto member) { exchangeValue(s.*member, x.*member); });
+    if (x.netUpdates && x.netUpdates->scheduled) {
+        // Update the owning data while retaining the new process's output stream.
+        static_assert(std::is_nothrow_move_assignable_v<NetworkHistory>);
+        static_cast<NetworkHistory&>(*s.netUpdates) = std::move(static_cast<NetworkHistory&>(*x.netUpdates));
+    } else {
+        s.netUpdates.swap(x.netUpdates);
+    }
     s.rtTurnTT.swap(x.rtTurnTT);
     s.rtTurnCount.swap(x.rtTurnCount);
     auto& m = s.sensors;
@@ -191,8 +260,11 @@ void commit(Sim& s, Sim& x) noexcept {
     s.lcSched.clear();
     s.lcSchedPos.clear();
     s.lcEdgeMark.clear();
+    s.lcWork.clear();
     s.laneLock.clear();
     s.laneTouched.clear();
+    s.fcdRank.clear();
+    s.fcdSlots.clear();
 }
 }  // namespace
 
@@ -211,11 +283,21 @@ std::string encode(Sim& s) {
 }
 
 std::string metadata(const Sim& s) {
-    return "revision=" + std::to_string(revision) + " network=" + std::to_string(s.net.version)
+    auto text = "revision=" + std::to_string(revision(s)) + " network=" + std::to_string(s.net.version)
         + " scene=" + std::to_string(s.sceneCRC);
+    if (s.netUpdates) {
+        const auto& h = *s.netUpdates;
+        text += " published=" + std::to_string(h.published) + " sourceCRC=" + std::to_string(h.sourceCRC)
+              + " scheduleCRC=" + std::to_string(h.scheduleCRC);
+    }
+    return text;
 }
 
 void restore(Sim& s, const std::string& image, Time time, const std::string& header) {
+    // The pre-release network prototype used 3 for a different record layout
+    // before the public scene format reached 3. Reject it before deserializing.
+    require(header.rfind("revision=3 ", 0) != 0 || header.find(" published=") == std::string::npos,
+            "incompatible experimental network checkpoint");
     uint32_t length = 0;
     require(image.size() > sizeof(length), "missing image");
     std::memcpy(&length, image.data(), sizeof(length));
@@ -231,6 +313,11 @@ void restore(Sim& s, const std::string& image, Time time, const std::string& hea
     next.sceneCRC = s.sceneCRC;
     Codec reader(std::as_const(raw));
     record(reader, next);
+    const bool scheduled = next.netUpdates && next.netUpdates->scheduled;
+    require(scheduled == bool(s.netUpdates && s.netUpdates->scheduled), "network schedule required or unexpected");
+    if (scheduled)
+        require(s.netUpdates->scheduleCRC == next.netUpdates->scheduleCRC, "network schedule has changed");
+    require(!next.netUpdates || !s.opt.state.offsetSet, "load-state.offset with network updates");
     const auto expected = metadata(next);
     require(header == expected || header == expected + " counterSeed=" + std::to_string(next.opt.seed),
             "state header does not match image");

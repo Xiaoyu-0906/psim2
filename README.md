@@ -12,6 +12,13 @@ psim2 is a multithreaded microscopic traffic simulator written in C++17. It reim
 
 psim2 is an independent, experimental project. It is not affiliated with the Eclipse SUMO project or the German Aerospace Center (DLR), and the `.psim2` scene format and native command-line options may still change. It suits headless experiments, repeated traffic assignment and signal-control training. Use SUMO itself for its GUI, for the devices and TraCI commands psim2 lacks, or to reproduce a specific SUMO trajectory.
 
+For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
+edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
+adapter. `setLaneSpeeds` applies a group of limits in one call. Experimental
+`publishNetwork` stages a replacement road graph between steps and returns
+a revisioned receipt. [Native FCD](docs/ENVIRONMENT.md) supports a recording
+window and a separate log of discontinuities.
+
 ## Build
 
 psim2 builds on Linux and macOS. It needs Make, a C++17 compiler, POSIX threads and development headers and libraries for zlib and Expat. The Makefile uses `clang++` on macOS and `g++` elsewhere; set `CXX` to choose another compiler.
@@ -116,10 +123,10 @@ PY
 | Roads | Internal junctions, priority and zipper merges, static and actuated signals including phase conditions, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
 | Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
 | Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
-| [TraCI API 22](docs/TRACI.md) | Vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
+| [TraCI API 22](docs/TRACI.md) | Lane and edge speed and permission changes, vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
 | Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
-**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA and delay-based signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, live topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
+**Not supported:** E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA and delay-based signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, unrestricted topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
 
 ## Agreement with SUMO
 
@@ -193,6 +200,10 @@ python tests/rail_regress.py psim2/psim2
 python -m unittest discover -s tests -p 'test_movement_events.py'
 make -C psim2 -j4 inprocess
 python -m unittest discover -s tests -p 'test_traci_vehicle.py'
+python -m unittest discover -s tests -p 'test_net*.py'
+python -m unittest discover -s tests -p 'test_speed_state.py'
+python -m unittest discover -s tests -p 'test_fcd_clock.py'
+python -m unittest discover -s tests -p 'test_runtime_edits.py'
 python -m unittest -v tools.statcheck.test_statcheck
 ```
 

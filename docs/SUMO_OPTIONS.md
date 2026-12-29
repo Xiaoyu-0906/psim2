@@ -400,8 +400,8 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--device.fcd.probability` |  | FLOAT | Unsupported |
 | `--device.fcd.explicit` | device.fcd.knownveh | STR[] | Unsupported |
 | `--device.fcd.deterministic` |  | BOOL | Unsupported |
-| `--device.fcd.begin` |  | STR | Unsupported |
-| `--device.fcd.period` |  | STR | Unsupported |
+| `--device.fcd.begin` |  | STR | Engine |
+| `--device.fcd.period` |  | STR | Engine |
 | `--device.fcd.radius` |  | FLOAT | Unsupported |
 | `--person-device.fcd.probability` |  | FLOAT | Unsupported |
 | `--person-device.fcd.explicit` | person-device.fcd.knownveh | STR[] | Unsupported |
@@ -491,5 +491,6 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--gui-testing-debug` |  | BOOL | Accepted, no effect |
 | `--gui-testing.setting-output` |  | FILE | Accepted, no effect |
 | `--psim2.allow-unsupported` |  | BOOL | Launcher |
+| `--psim2.net-updates` |  | FILE | Launcher |
 | `--psim2.lc-color` |  | BOOL | Engine |
 | `--psim2.sumo-order` |  | BOOL | Engine |

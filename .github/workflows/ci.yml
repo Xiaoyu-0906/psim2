@@ -80,6 +80,8 @@ jobs:
                   sys.exit(f"{name}: thread counts produced different hashes {digests}")
               print(f"{name} {count} records {digests[0]}")
           PY
+      - name: Exercise live edits with forced parallelism
+        run: python3 tests/test_runtime_edits.py -v
       - name: Railway regressions
         run: python3 tests/rail_regress.py psim2/psim2
       - name: ThreadSanitizer on four threads
@@ -95,6 +97,7 @@ jobs:
           ./psim2/psim2-tsan examples/grid3x3/scene.psim2 --threads 4 --parallel-min-vehicles 0 --fcd --out "$out/parallel/"
           cmp "$out/fcd.csv" "$out/parallel/fcd.csv"
           cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
+          PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_runtime_edits.py -v
 
   traci:
     runs-on: ubuntu-latest

@@ -5,6 +5,9 @@ Copyright (C) 2008-2026 DLR and others. SPDX-License-Identifier: EPL-2.0
 """
 import atexit
 import ctypes as ct
+import json
+import math
+import tempfile
 import os
 from pathlib import Path
 import sys
@@ -24,7 +27,7 @@ _root = Path(__file__).resolve().parents[2]
 _path = sys.path[:]
 try:
     sys.path.insert(0, str(_root / "tools"))
-    from sumo_launcher import prepare as _prepare
+    from sumo_launcher import prepare as _prepare, candidate_network as _candidate
 except ImportError as exc:
     raise RuntimeError("Cannot load the psim2 launcher") from exc
 finally:
@@ -35,6 +38,14 @@ _lib = ct.CDLL(str(_root / "psim2/build" / ("libpsim2.dylib" if sys.platform == 
 _lib.psim2_start.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_exchange.argtypes = (ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_finish.argtypes = ()
+_lib.psim2_publish_network.argtypes = (ct.c_char_p, ct.c_char_p, ct.c_longlong, ct.c_int,
+                                       ct.c_int, ct.c_double, ct.POINTER(ct.c_char_p))
+_lib.psim2_publish_network.restype = ct.c_char_p
+_lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
+_lib.psim2_network_revision.restype = ct.c_char_p
+_lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
+                                  ct.POINTER(ct.c_double), ct.POINTER(ct.c_char_p))
+_lib.psim2_lane_limits.restype = ct.c_char_p
 for _function in (_lib.psim2_start, _lib.psim2_exchange, _lib.psim2_finish):
     _function.restype = ct.c_char_p
 
@@ -47,6 +58,7 @@ def _check(error):
 class _MemoryTransport:
     def __init__(self):
         self.pid = os.getpid()
+        self.network_options = {}
         self.owner = threading.current_thread()
         self.reply = None
 
@@ -127,16 +139,87 @@ def start(cmd, port=None, numRetries=0, label="default", **kwargs):
         command = list(map(str, cmd[1:]))
         if any("\0" in arg for arg in command):
             raise ValueError("Null byte in psim2 option")
-        args = _prepare(command, embedded=True)
+        transport = _MemoryTransport()
+        args = _prepare(command, embedded=True, network_options=transport.network_options)
         if not args:
             raise ValueError("Missing simulation options")
-        transport = _MemoryTransport()
         argv = (ct.c_char_p * len(args))(*map(os.fsencode, args))
         _check(_lib.psim2_start(len(args), argv))
         _client._socket = transport
     finally:
         _lifecycle.release()
     return getVersion()
+
+
+def getNetworkRevision():
+    """Revision to use for the next publication, including after a rewind."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    result = ct.c_longlong()
+    _check(_lib.psim2_network_revision(ct.byref(result)))
+    return result.value
+
+
+def _validate_update(expectedRevision, dryRun):
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    if type(expectedRevision) is not int or not 0 <= expectedRevision < (1 << 63):
+        raise ValueError("Expected non-negative int64 expectedRevision")
+    if type(dryRun) is not bool:
+        raise ValueError("dryRun must be a boolean")
+
+
+def setLaneSpeeds(limits, *, expectedRevision, dryRun=False):
+    """Validate and apply a nonempty {lane ID: m/s} batch in one native call."""
+    _validate_update(expectedRevision, dryRun)
+    if not isinstance(limits, dict) or not limits:
+        raise ValueError("limits must be a nonempty lane speed dictionary")
+    items = list(limits.items())
+    for lane, speed in items:
+        if not isinstance(lane, str) or not lane or "\0" in lane:
+            raise ValueError("Invalid lane ID")
+        if type(speed) not in (int, float) or not math.isfinite(speed) or speed < 0:
+            raise ValueError("Expected a finite, non-negative speed in m/s")
+    count = len(items)
+    ids = (ct.c_char_p * count)(*(key.encode("utf-8") for key, _ in items))
+    values = (ct.c_double * count)(*(value for _, value in items))
+    result = ct.c_char_p()
+    _check(_lib.psim2_lane_limits(expectedRevision, dryRun, count, ids, values, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,
+                   maxDisplacement=10., laneReplacements=None):
+    """Publish a complete SUMO network (XML string or path) between steps."""
+    _validate_update(expectedRevision, dryRun)
+    if type(migrateOccupied) is not bool:
+        raise ValueError("dryRun and migrateOccupied must be booleans")
+    if not math.isfinite(maxDisplacement) or not 0 < maxDisplacement <= 100:
+        raise ValueError("maxDisplacement must be in (0, 100] metres")
+    with tempfile.TemporaryDirectory() as tmp:
+        if isinstance(networkXML, str) and networkXML.lstrip().startswith("<"):
+            xml = Path(tmp) / "candidate.net.xml"
+            xml.write_text(networkXML, encoding="utf-8")
+            networkXML = xml
+        path = os.fsencode(_candidate(networkXML, **_client._socket.network_options))
+        if isinstance(laneReplacements, dict):
+            mapping = Path(tmp) / "lanes"
+            with mapping.open("w", encoding="utf-8") as out:
+                for source, target in laneReplacements.items():
+                    if any(not isinstance(x, str) or x.split() != [x] or "\0" in x or x.startswith("#")
+                           for x in (source, target)):
+                        raise ValueError("Invalid lane ID")
+                    out.write(f"{source} {target}\n")
+            laneReplacements = mapping if laneReplacements else None
+        lanes = os.fsencode(laneReplacements) if laneReplacements is not None else b""
+        if b"\0" in path or b"\0" in lanes:
+            raise ValueError("Null byte in network path")
+        result = ct.c_char_p()
+        _check(_lib.psim2_publish_network(path, lanes, expectedRevision, dryRun, migrateOccupied,
+                                          maxDisplacement, ct.byref(result)))
+        return json.loads(result.value)
 
 
 def simulationStep(step=0.):

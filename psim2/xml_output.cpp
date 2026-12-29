@@ -1,5 +1,6 @@
 // SUMO 1.28 attributes (MSFCDExport, MSDevice_FCD, MSNet::writeSummaryOutput, MSDevice_Tripinfo).
 #include "model.hpp"
+#include "net_update.hpp"
 #include <stdexcept>
 #include <iomanip>
 #include <sstream>
@@ -96,7 +97,11 @@ void Sim::writeXmlTrip(int v, bool unfinished, bool teleported, double duration,
     FILE* out = xmlTrip.file;
     const int digits = sumoPrecision();
     const std::string id = xmlEscape(x.id);
-    const std::string departLane = x.departNetworkLane >= 0 ? xmlEscape(net.lanes[x.departNetworkLane].id) : "";
+    std::string departLane = x.departNetworkLane >= 0 ? xmlEscape(net.lanes[x.departNetworkLane].id) : "";
+    if (netUpdates && x.departNetworkLane < 0) {
+        const auto old = netUpdates->departureIDs.find(v);
+        if (old != netUpdates->departureIDs.end()) departLane = xmlEscape(old->second);
+    }
     std::fprintf(out, "    <tripinfo id=\"%s\" depart=\"%s\" departLane=\"%s\" departPos=\"%.*f\"",
                  id.c_str(), formatSumoTime(x.departTime).c_str(), departLane.c_str(), digits, x.departPosActual);
     if (sublane) std::fprintf(out, " departPosLat=\"%.*f\"", digits, x.departLatActual);

@@ -3,7 +3,8 @@
 // MSVehicle::enterLaneAtMove (teleport case) and MSDevice_Vehroutes::notifyLeave.
 #include <cstring>
 
-#include "model.hpp"
+#include "net_update.hpp"
+#include <iomanip>
 
 namespace ps {
 
@@ -41,7 +42,23 @@ void Sim::removeFromNet(int v, int dwReason) {
     }
 }
 
-void Sim::transferAdd(int v, bool parking) {
+// Transfer transitions are published by the serial owner. Keep them separate
+// from sampled positions: a car can leave and re-enter in the very same step.
+void Sim::writeTransferEvent(int v, const char* event, const char* reason) {
+    if (!fcdEvents.is_open()) return;
+    const auto& k = kin[v];
+    fcdEvents << "{\"timeMs\":" << now << ",\"revision\":" << net.version
+              << ",\"event\":" << updates::json(event) << ",\"kind\":"
+              << (veh[v].jumping ? "\"jump\"" : "\"teleport\"")
+              << ",\"id\":" << updates::json(veh[v].id)
+              << ",\"lane\":" << updates::json(net.lanes.at(k.lane).id)
+              << ",\"pos\":" << std::setprecision(17) << k.pos;
+    if (reason) fcdEvents << ",\"reason\":" << updates::json(reason);
+    fcdEvents << "}\n";
+    if (!fcdEvents) throw std::runtime_error("cannot write FCD events");
+}
+
+void Sim::transferAdd(int v, bool parking, const char* reason) {
     Veh& x = veh[v];
     Kin& k = kin[v];
     if (parking) {
@@ -60,7 +77,9 @@ void Sim::transferAdd(int v, bool parking) {
             nTeleported++;
             x.nTeleports++;
         }
+        writeTransferEvent(v, "start", reason);
         if (routeEdge(v, 1) < 0) {
+            writeTransferEvent(v, "arrived");
             // teleports beyond the arrival edge (MSDevice_Tripinfo::notifyLeave, NOTIFICATION_TELEPORT_ARRIVED)
             x.routeLength += x.arrivalPos;
             x.status = VehStatus::ARRIVED;
@@ -107,10 +126,8 @@ void Sim::transferAdd(int v, bool parking) {
 // collision.action teleport, collision.mingap-factor -1 (Krauss: 1) and no
 // junction collision check: a follower closer to its leader than its minGap is
 // teleported. Lanes are checked in parallel, the teleports applied in lane order.
-void Sim::detectCollisions(const char* stage) {
-    if (opt.collisionAction == "none") {
-        return;
-    }
+const std::vector<int>* Sim::detectCollisions(const char* stage) {
+    if (opt.collisionAction == "none") return nullptr;
     // lanes with vehicles; with --sumo-order in the order of the active-lane list
     // (MSEdgeControl::myActiveLanes, then myInactiveCheckCollisions)
     std::vector<int>& check = colCheck;
@@ -341,7 +358,7 @@ void Sim::detectCollisions(const char* stage) {
             L.netto -= vt(v).length;
             nCollisions++;
             if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Teleport);
-            transferAdd(v, false);
+            transferAdd(v, false, "collision");
             any = true;
         }
     }
@@ -349,6 +366,9 @@ void Sim::detectCollisions(const char* stage) {
         compactRunning();
         rebuildPartials();
     }
+    // In these cases the scan is stale, includes empty junction lanes,
+    // or is in SUMO's active-list order rather than ascending lane order.
+    return any || !passedJC.empty() || opt.sumoOrder ? nullptr : &check;
 }
 
 // MSLane::freeInsertion (teleporting vehicles end fully on the lane, departing ones may start at 0)
@@ -495,6 +515,7 @@ void Sim::checkTransfers() {
                 std::fprintf(stderr, "Warning: Vehicle '%s' ends teleporting on edge '%s', time=%s.\n",
                              x.id.c_str(), net.edges[e].id.c_str(), formatSumoTime(STEPS2TIME(now)).c_str());
             }
+            writeTransferEvent(v, "reinserted");
             x.jumping = false;
             if (l != x.teleportLoopLane) {
                 x.aliasLane = l;
@@ -521,6 +542,7 @@ void Sim::checkTransfers() {
                 applyDetEvents(ev);
             }
             if (nextEdge < 0) {
+                writeTransferEvent(v, "arrived");
                 x.routeLength += x.arrivalPos;  // (NOTIFICATION_TELEPORT_ARRIVED)
                 x.status = VehStatus::ARRIVED;
                 x.arrivalTime = STEPS2TIME(now);

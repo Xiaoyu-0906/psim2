@@ -4,11 +4,9 @@
 // the signal state of traffic-light controlled links, which is written by the
 // traffic-light phase at the start of a step).
 //
-// Runtime editing: elements are never removed from the arrays (indices stay
-// valid); removed elements are marked dead and new ones are appended. Every
-// edit increments `version`, which invalidates derived data (allowed lanes,
-// lane-change schedule, vehicles' best lanes). Junction initialisation works
-// per junction so that an edited junction can be re-initialised alone.
+// Runtime attribute edits preserve indices. The experimental network publisher
+// replaces the whole graph between steps, so indices are local to a version.
+// Vehicle slots survive publication. See docs/NET_UPDATES.md.
 //
 // Initialisation follows SUMO 1.28: NLHandler::addConnection,
 // MSRightOfWayJunction::postloadInit, MSInternalJunction::postloadInit,
@@ -272,10 +270,16 @@ struct Phase {
 // <assignment> and <function> of an actuated program (MSActuatedTrafficLightLogic)
 struct SignalAssignment {
     std::string id, check, value;
+    bool operator==(const SignalAssignment& other) const {
+        return id == other.id && check == other.check && value == other.value;
+    }
 };
 struct SignalFunction {
     int nArgs = 0;
     std::vector<SignalAssignment> assignments;
+    bool operator==(const SignalFunction& other) const {
+        return nArgs == other.nArgs && assignments == other.assignments;
+    }
 };
 
 // an induction loop of the additional files that an actuated program refers to
@@ -338,6 +342,7 @@ public:
         ++version;
     }
     void computeAllowedLanes();
+    void refreshPermissions(const std::vector<int>& affectedEdges);
 
     // ---- queries (MSLane / MSLink helpers) -----------------------------------
     const Link* linkTo(int from, int target) const;  // MSLane::getLinkTo
@@ -448,6 +453,7 @@ private:
     std::vector<std::vector<AllowedSet>> myAllowed;  // per edge
     std::vector<std::vector<AllowedSet>> myOrigAllowed;  // with the original permissions (only with transient changes)
     void computeAllowedSets(std::vector<std::vector<AllowedSet>>& into, bool original) const;
+    void computeAllowedEdge(int edge, std::vector<AllowedSet>& into, bool original) const;
 };
 
 }  // namespace ps

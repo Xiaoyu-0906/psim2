@@ -57,6 +57,9 @@ Use a different path for each output. The signal example has no scheduled
 stops. The XML files for such event streams can be empty apart from the root.
 The native executable keeps its original `--stop-output` CSV switch.
 
+* `--device.fcd.begin` and `--device.fcd.period` sample whole frames on the
+  [FCD clock](ENVIRONMENT.md#recording-trajectories). The engine still processes
+  every simulation step and updates other outputs on their own clocks.
 * With discrete lane changes, `--fcd-output.acceleration` adds the vehicle's
   longitudinal acceleration in m/s² to each FCD vehicle record. Continuous
   and sublane runs would also need lateral acceleration and reject this flag.

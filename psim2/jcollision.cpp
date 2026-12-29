@@ -133,6 +133,10 @@ Pos centroid(const Shape& s) {
 }
 }  // namespace
 
+bool Sim::bodiesOverlap(const Shape& a, const Shape& b) {
+    return overlapsWith(a, b);
+}
+
 // MSLane::mustCheckJunctionCollisions
 bool Sim::mustCheckJunctionCollisions(int lane) const {
     if (!opt.checkJunctions || !isInternal(lane) || net.lanes[lane].links.empty()) {

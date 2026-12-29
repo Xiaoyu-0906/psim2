@@ -57,7 +57,7 @@ int Sim::succLinkSec(int v, int nRouteSuccs, int fromLane, const std::vector<int
         return src.links[0];
     }
     if (nRouteSuccs < (int)conts.size()) {
-        const int vc = veh[v].vclass;
+        const SVCPermissions vc = veh[v].vclass;
         for (int l : src.links) {
             const Link& k = net.links[l];
             if (net.lanes[k.lane].edge == nRouteEdge && net.lanes[k.lane].allows(vc) && (k.via < 0 || net.lanes[k.via].allows(vc))) {
@@ -304,7 +304,7 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
     x.bestLanes.clear();
     const std::vector<int>& route = routes[x.route];
     const VType& t = vt(v);
-    const int vc = x.vclass;
+    const SVCPermissions vc = x.vclass;
     // next stop
     int nextStopRouteIdx = -1;
     int nextStopLane = -1;

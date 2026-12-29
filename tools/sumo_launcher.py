@@ -46,6 +46,7 @@ def registry():
         if line and not line.startswith("#"):
             options.append(Option(*line.split("\t")))
     options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", "false", "psim2"),
+                Option("psim2.net-updates", "FILE", "", "launcher", "", "psim2"),
                 Option("psim2.lc-color", "BOOL", "", "engine", "false", "psim2", "lc-color"),
                 Option("psim2.sumo-order", "BOOL", "", "engine", "false", "psim2", "sumo-order")]
     return {alias: opt for opt in options for alias in [opt.name] + opt.aliases.split()}
@@ -475,7 +476,66 @@ def apply_output_prefix(v, prefix):
         raise ValueError("Each SUMO XML output must have its own filename.")
 
 
-def prepare(argv, resources=None, *, embedded=False):
+def candidate_network(path, *, no_internal=False, begin=0):
+    """Compile only the network section, never substitute the original demand."""
+    files = [("converter", HERE / "psim2net.py"), ("network", Path(path))]
+    flags = [no_internal, begin]
+    key = digest(files, flags)
+    output = cache_directory() / (key + ".network")
+    if not output.is_file():
+        with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+            target = Path(tmp) / "network"
+            try:
+                psim2scen.psim2net.convert(str(path), str(target), no_internal=no_internal, begin=begin)
+            except (KeyError, IndexError, ET.ParseError) as err:
+                raise ValueError(f"Converting candidate '{path}': {err}") from err
+            if digest(files, flags) != key:
+                raise ValueError("Candidate changed during conversion")
+            os.replace(target, output)
+    return output.resolve()
+
+
+def candidate_schedule(schedule, options):
+    import shlex
+
+    def quoted(s):
+        if any(c in s for c in "\r\n\x00"):
+            raise ValueError("Invalid network update field")
+        return json.dumps(s, ensure_ascii=False)
+
+    rows = []
+    for i, line in enumerate(schedule.read_text().splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = shlex.split(line)
+        if len(fields) == 3 and fields[2] == "cancel":
+            rows.append(" ".join(fields))
+            continue
+        if len(fields) >= 3 and fields[2] in ("limits", "dryLimits"):
+            if len(fields) < 5 or len(fields) % 2 == 0:
+                raise ValueError(f"{schedule}:{i}: expected LANE SPEED pairs")
+            fields[3::2] = map(quoted, fields[3::2])
+            rows.append(" ".join(fields))
+            continue
+        drain = len(fields) >= 7 and fields[2] == "drain"
+        if not drain and len(fields) not in (4, 5):
+            raise ValueError(f"{schedule}:{i}: expected TIME VERSION ACTION NETWORK [LANES]")
+        fields[3] = quoted(str(candidate_network(schedule.parent / fields[3], **options)))
+        if len(fields) > 4 and fields[4] != "-":
+            fields[4] = quoted(str((schedule.parent / fields[4]).absolute()))
+        if drain:
+            fields[5:-1] = map(quoted, fields[5:-1])
+        rows.append(" ".join(fields))
+    data = ("\n".join(rows) + "\n").encode()
+    output = cache_directory() / (hashlib.sha256(data).hexdigest() + ".schedule")
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        path = Path(tmp) / "schedule"
+        path.write_bytes(data)
+        os.replace(path, output)
+    return str(output)
+
+
+def prepare(argv, resources=None, *, embedded=False, network_options=None):
     table = registry()
     file_sources = {}
     v = parse(argv, table, file_sources)
@@ -542,6 +602,21 @@ def prepare(argv, resources=None, *, embedded=False):
         flags.extend(["--route-steps", v["route-steps"]])
     for error in option_errors(v):
         raise ValueError(error)
+    if network_options is not None or "psim2.net-updates" in v:
+        conversion = dict(no_internal=v.get("no-internal-links") == "true", begin=float(v.get("begin", 0)))
+        if network_options is not None:
+            network_options.update(conversion)
+        if "psim2.net-updates" in v:
+            if embedded or int(v.get("remote-port", 0)):
+                raise ValueError("Scheduled network updates require batch mode. Use publishNetwork in process.")
+            schedule = Path(v["psim2.net-updates"])
+            receipt = Path(str(schedule) + ".jsonl")
+            names = (*XML_OUTPUTS, "net-file", "route-files", "additional-files")
+            if any(receipt.resolve() == Path(path).resolve() for k in names
+                   for path in v.get(k, "").split(",") if path):
+                raise ValueError("The network receipt needs its own filename.")
+            engine.extend(["--psim2.net-updates", candidate_schedule(schedule, conversion),
+                           "--psim2.net-receipts", str(receipt)])
     with sumo_check.expanded_additional(v.get("additional-files")) as files:
         v["additional-files"] = files
         return prepare_scene(v, prefix, engine, flags, resources, embedded=embedded)

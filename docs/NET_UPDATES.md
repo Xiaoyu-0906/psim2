@@ -1,0 +1,265 @@
+# Experimental road network updates
+
+psim2 applies road changes on the simulation owner thread between steps.
+There are three interfaces.
+
+| Use case | Interface | Cost and ordering |
+|---|---|---|
+| One lane or edge under a standard SUMO client | TraCI `lane.setMaxSpeed`, `edge.setMaxSpeed`, `setAllowed`, `setDisallowed` | Each command applies once. Read back `lane.getAllowed` and `lane.getDisallowed`. |
+| Several ordinary lane speed limits together | Scheduled `limits` or in-process `setLaneSpeeds` | One revision check and one batch. Only the requested lanes and their braking bounds change. |
+| Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
+
+The native [edits file](ENVIRONMENT.md) also accepts timed lane speeds and
+permissions. All changes queued at the start of one step share a revision.
+An edge setter updates every lane before refreshing the affected edges.
+In SUMO 1.28 an empty allow-list blocks all regular vehicle classes and
+an empty deny-list opens the lane to all. An invalid class gives a TraCI
+error without applying a partial list. Existing vehicle routes still
+follow the simulation's normal permission and rerouting rules.
+
+Keep the original graph and each candidate in the same coordinate frame
+and use the same internal-link settings. Supply a finite end time when
+an edit could disconnect a journey. The batch plan, revision API and graph
+transactions are psim2 extensions. They add no TraCI wire commands.
+
+## Batch example
+
+Run these commands from the checkout. The example changes one speed
+limit to demonstrate the replacement path on a fixed-time signal network.
+For a topology change, supply the full new `.net.xml` from netconvert.
+
+```sh
+make -C psim2 -j2
+mkdir -p work/update
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+tree = ET.parse("examples/signal/road.net.xml")
+tree.find("edge[@id='A1B1']/lane").set("speed", "6")
+tree.write("work/update/new.net.xml")
+PY
+printf '3 0 dryRun new.net.xml\n3 0 publish new.net.xml\n' > work/update/plan
+tools/psim2-sumo -c examples/signal/scene.sumocfg --end 120 \
+    --psim2.net-updates work/update/plan --tripinfo-output work/update/trips.xml
+cat work/update/plan.jsonl
+```
+
+The launcher compiles the candidate XML files when preparing the run.
+The native executable takes a network-only file from `psim2net.py`.
+For the native equivalent, use the candidate above with these commands.
+
+```sh
+python3 tools/psim2scen.py examples/signal/road.net.xml examples/signal/demand.rou.xml \
+    work/update/base.psim2 --full-net
+python3 tools/psim2net.py work/update/new.net.xml work/update/new.network
+printf '3 0 dryRun new.network\n3 0 publish new.network\n' > work/update/native
+./psim2/psim2 work/update/base.psim2 --psim2.net-updates work/update/native \
+    --threads 4 --end 120 --out work/update/
+cat work/update/native.jsonl
+```
+
+Use one request per line. Paths are relative to the schedule. Use double
+quotes around paths with spaces. Blank lines and whole-line comments
+starting with `#` are allowed.
+
+```text
+SECONDS EXPECTED_REVISION dryLimits LANE SPEED [LANE SPEED ...]
+SECONDS EXPECTED_REVISION limits LANE SPEED [LANE SPEED ...]
+SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
+SECONDS EXPECTED_REVISION publish NETWORK [LANE_MAP]
+SECONDS EXPECTED_REVISION drain NETWORK LANE_MAP_OR_DASH SOURCE_EDGE [SOURCE_EDGE ...] DEADLINE_SECONDS
+SECONDS EXPECTED_REVISION cancel
+```
+
+The engine runs requests in time order at the first step boundary at or
+after the stated time. Ties retain file order. Revision starts at zero.
+Each successful publication advances it once, including an equivalent
+network which leaves all simulation arrays in place. Previews and
+rejections leave the revision unchanged. A preview reserves nothing.
+A new run replaces the schedule's `.jsonl` sidecar. Give each concurrent
+run a separate schedule. The native option `--psim2.net-receipts FILE`
+can redirect the sidecar. Use a dedicated output path.
+
+For example, this plan first previews a limit of 6 m/s on the approach
+and 8 m/s downstream. At time 3 it applies both limits together. The
+following request still expects revision zero and receives a rejection.
+
+```text
+3 0 dryLimits A1B1_0 6 B1C1_0 8
+3 0 limits A1B1_0 6 B1C1_0 8
+4 0 limits A1B1_0 10
+```
+
+Limits must be finite and nonnegative. Duplicate IDs, a missing lane,
+an internal lane or a negative limit reject the batch. Invalid syntax
+can abort the schedule at load. Existing variable speed signs prevent
+a sparse limit batch. A preview does not reserve the revision or lane.
+
+Stable edge and lane IDs are the default correspondence. To merge lanes
+on an edge, list every old lane on that edge, one old/new pair per line.
+Use `-` for no map. A two-to-one merge might use this map.
+
+```text
+in0_0 in0_0
+in0_1 in0_0
+```
+
+A single `drain` holds departures on one or more distinct source edges
+with no incoming traffic. All entrances are held together until their
+lanes, tails and downstream movements clear. The engine then checks the
+candidate once. The last field gives an absolute simulation deadline.
+A cancellation, timeout or failed attempt releases all holds. Elapsed
+simulation time remains elapsed. Use batch mode without departure expiry,
+unresolved attribute edits, active transfers, pedestrians or rail.
+Only one construction request can be active. There is no general-purpose
+closure of an arbitrary region.
+
+## In-process publication
+
+Build `make -C psim2 -j2 inprocess` and use the [local adapter](INPROCESS.md).
+With the candidate from the batch example, run the following Python in
+that environment. Call on the episode's owner thread, between steps.
+
+```python
+import libsumo as sim
+
+sim.start(["sumo", "-c", "examples/signal/scene.sumocfg"])
+try:
+    sim.simulationStep(3)
+    revision = sim.getNetworkRevision()
+    request = dict(networkXML="work/update/new.net.xml", expectedRevision=revision,
+                   migrateOccupied=True, maxDisplacement=10.0)
+    preview = sim.publishNetwork(**request, dryRun=True)
+    if preview["status"] == "preview":
+        receipt = sim.publishNetwork(**request)
+        print(receipt["status"], receipt["revision"], receipt["reason"])
+    limits = {"A1B1_0": 5.0, "B1C1_0": 7.5}
+    revision = sim.getNetworkRevision()
+    trial = sim.setLaneSpeeds(limits, expectedRevision=revision, dryRun=True)
+    if trial["status"] == "preview":
+        print(sim.setLaneSpeeds(limits, expectedRevision=revision))
+finally:
+    sim.close()
+```
+
+`networkXML` accepts XML text or a file path. Optional `laneReplacements`
+accepts a dictionary or a map file. `migrateOccupied` defaults to false
+here and must be true for a real replacement with traffic. A batch
+request opts in to migration. The displacement bound defaults to 10 m
+and must be positive and at most 100 m. There is no editor, socket
+extension, automatic construction fallback or partial graph API.
+
+## What a receipt means
+
+Inspect each result, even if the simulator exits successfully. A request
+can be rejected while traffic continues. An in-process call returns a
+dictionary. Batch mode writes one JSON object per attempt or construction
+event. Invalid launch arguments, schedule syntax, XML conversion and I/O
+errors may fail before a request reaches the engine.
+
+- `version` is the receipt format. `before`, `expectedRevision` and
+  `revision` are graph revisions. `timeMs` is simulation time in ms.
+- `status` is `preview`, `published`, `rejected`, `draining`, `cancelled`,
+  `timeout` or `skipped`. Read `reason` for a refusal. A scheduled request
+  that the run never reaches, because it ends first or runs out of traffic,
+  is reported as `skipped` at the end. `unchanged` marks equivalent graphs.
+- `physicalMigration.vehicles` records live vehicle slots, lanes, positions,
+  coordinates, speeds, accelerations, upstream queue adjustments, head
+  displacement and tail lanes. `followingChecks` uses net gaps in metres
+  after subtracting the follower's minimum gap. A pair that already stood
+  closer than the safe distance, such as a queue at a stop line, may stay
+  that close but not get closer. A rejected plan may have partial
+  diagnostics. Equivalent graphs and pure speed changes leave the physical
+  arrays in place and have no migration rows. `laneLimitCount` counts
+  submitted sparse limits or the limits in a speed-only graph change.
+- `demandMigration.vehicles` lists repaired, waiting and deferred journeys
+  at that boundary. Later retries are visible through the resulting trips.
+  Publication keeps speed and acceleration. New speed limits take effect
+  during subsequent simulation steps. `retiredRoutes` records the old edge
+  IDs for discarded private routes of finished vehicles.
+
+## Scope
+
+A full candidate always passes through the network converter or the native
+network reader. When only ordinary speed limits differ and there is no
+lane map, the engine keeps the live arrays, signal timers and detector
+positions and updates the limits directly. This works during measurements
+and vehicle transfers. Prefer a sparse limit batch when the rest of the
+graph is already known to be identical. It avoids conversion, graph
+construction and the scan over the whole vehicle population.
+
+For structural changes the engine builds a separate graph in memory.
+A changed junction must have no committed vehicle, occupied internal
+movement or approaching vehicle that cannot stop in time. A direct request
+is rejected on conflict. The optional `drain` operation waits for its entry
+roads to clear. The engine projects each vehicle's head by relative lane
+length and checks the displacement limit, tail continuity, queue order and
+following gaps. A vehicle already wider than the lane in the discrete
+model can remain only on the same lane with identical geometry, longitudinal
+and lateral position and no head displacement. Its receipt reports the
+pre-existing excess in metres as `existingWidthExcess`. Narrowing the lane
+or moving such a vehicle still fails. The engine filters distant pairs by the bounding rectangles of their
+actual outlines before testing body overlap in two dimensions. A bridge can
+therefore lead to a conservative refusal.
+
+Each fixed or actuated signal must retain its ID, program, alternatives,
+rules and controlled movements. Each signal index must still control the
+same approach, target and turn. For actuated signals the candidate must
+reproduce detector positions, served phases and bindings. The live phase,
+clock, current lights, detection history and controller variables survive.
+Moving a loop or changing a program rejects the replacement.
+
+The engine can bridge a broken connection while retaining the route prefix,
+destination, mandatory stops and via edges. An unreachable journey retries
+after one simulation second. Future departures defer their retry until due.
+An active timed stop must retain its lane and geometry. A vehicle off the
+road during a teleport must retain its virtual lane, detector correspondence
+and a connected route. An expired implicit route named `!vehicleID` can be
+retired when its owner has finished and no active or pending vehicle needs
+it. Named routes, active histories and scheduled vehicles protect the edges
+they reference.
+
+The structural path rejects networks or live states that require unsupported
+migration, including persons, rail, parking or bus-stop facilities, triggered
+departures, explicit jumps, continuous lane changes, long action steps,
+active vehicle control, inactive actuated programs, routing devices, shared
+stop templates, measurements and traffic on bidirectional lanes. Unsubscribe
+before a graph publication. Sparse limits work with subscriptions. The
+checks are conservative and may reject an edit far from the affected feature.
+
+## Attribute edits across graph changes
+
+A permanent limit or permission edit is reapplied by lane ID. Keep the
+owner edge, index and geometry fixed and supply either the original or
+the effective attribute. A third value is a conflict. A lane map cannot
+be combined with these overrides. Future file edits are rebound by ID
+when the lane remains available. Pending work that cannot be mapped stops
+publication. Sign controls and transient permissions have separate owners.
+
+## Checkpoint after a publication
+
+Use [checkpoints](STATE.md) with the same initial scene and the same
+schedule on restart. Retain the converted network files and outstanding
+lane maps, including the launcher cache. Native format 4 stores the graph,
+last source path and CRC32, published revision, overrides, historical
+departure lane names, waiting vehicles, construction holds and pending
+requests. The engine checks the scene, header, schedule and candidate
+contents before installing the decoded state. Relocating the cache or
+changing a source file can prevent a restart.
+
+Save previous receipt files under another name if you need the whole
+history. A successful batch restart opens a new receipt log beginning
+with the next event. Failed restore checks leave the previous log intact.
+Graph updates cannot be combined with a time offset or reconstructed from
+a plain SUMO snapshot. An in-process controller can save, publish, load
+and query the restored revision. Re-read it after each rewind.
+
+## Verification
+
+Build both targets and run from the checkout with the pinned client installed.
+
+```sh
+make -C psim2 -j4 all inprocess
+python3 -m unittest discover -s tests -p 'test_net*.py' -v
+python3 -m unittest discover -s tests -p 'test_speed_state.py' -v
+python3 -m unittest discover -s tests -p 'test_runtime_edits.py' -v
+```

@@ -1,0 +1,986 @@
+// Rebuild on an isolated graph. No mutation of a live Sim during validation.
+#include "net_update.hpp"
+#include "scene.hpp"
+
+#include <filesystem>
+#include <iomanip>
+#include <unordered_set>
+
+namespace ps::updates {
+namespace {
+void require(bool ok, const std::string& reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+Options stagingOptions(const Sim& s) {
+    Options o = s.opt;
+    o.threads = 1;
+    o.embedded = true;  // do not change the caller's scheduling policy
+    return o;
+}
+
+// Only network records are accepted. In particular STEP would mutate the
+// process-wide time base, and demand must never be loaded a second time.
+void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t& crc) {
+    static const std::unordered_set<std::string> tags = {
+        "NETVERSION", "LEFTHAND", "NOINTERNAL", "EDGE", "ETYPE", "LANE", "LIMIT", "LANEZ",
+        "LBIDI", "JUNC", "REQ", "CONN", "TLS", "TLPROGRAM", "PHASE", "ALTPHASE", "ROUNDABOUT",
+        "TLPARAM", "ALTPARAM", "TLCOND", "TLFUNC", "TLASSIGN", "TLLOOP", "ACCELLANE", "STOPOFFSET"};
+    std::ifstream in(path);
+    require(bool(in), "cannot open candidate network " + path);
+    Network& n = s.net;
+    // computeEdgeLevels breaks cycles and ties by numeric edge order. Load
+    // surviving road blocks in their LIVE relative order, then append new
+    // IDs in lexical order. An unrelated edit must not reschedule traffic
+    // just because the candidate writer enumerated its edges differently.
+    using Block = std::vector<std::pair<size_t, std::vector<std::string>>>;
+    std::map<std::pair<size_t, std::string>, Block> blocks;
+    Block* current = nullptr;
+    auto flush = [&] {
+        for (const auto& block : blocks)
+            for (const auto& row : block.second) s.loadRecord(row.second, row.first);
+        blocks.clear();
+        current = nullptr;
+    };
+    size_t number = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++number;
+        fingerprint(crc, line);
+        std::istringstream row(line);
+        std::vector<std::string> fields;
+        for (std::string token; row >> token;) fields.push_back(token);
+        if (fields.empty() || fields[0][0] == '#') continue;
+        require(tags.count(fields[0]), "expected network-only records at line " + std::to_string(number));
+        const auto& tag = fields[0];
+        if (tag == "EDGE") {
+            require(n.edges.empty() && fields.size() >= 2, "invalid candidate edge section");
+            const auto it = live.edgeIdx.find(fields[1]);
+            const auto rank = it == live.edgeIdx.end() ? live.edges.size() : size_t(it->second);
+            current = &blocks[{rank, fields[1]}];
+            require(current->empty(), "duplicate candidate edge " + fields[1]);
+        } else if (current && tag != "ETYPE" && tag != "LANE" && tag != "LIMIT" && tag != "LANEZ"
+                   && tag != "ACCELLANE" && tag != "STOPOFFSET") {
+            flush();
+        }
+        if (current) current->emplace_back(number, std::move(fields));
+        else s.loadRecord(fields, number);
+    }
+    if (current) flush();
+    require(in.eof() && !n.edges.empty(), "incomplete candidate network");
+    require(n.lanes.size() == n.laneIdx.size() && n.edges.size() == n.edgeIdx.size()
+            && n.junctions.size() == n.junctionIdx.size() && n.tls.size() == n.tlsIdx.size(),
+            "duplicate candidate ID");
+    for (const Lane& l : n.lanes) {
+        require(l.shape.size() >= 2 && l.speed > 0, "invalid geometry or speed on " + l.id);
+        if (!l.internal) continue;
+        require(l.links.size() == 1 && l.incoming.size() == 1, "ambiguous internal lane " + l.id);
+        const Lane* p = &l;
+        for (size_t hops = 0; p->internal; ++hops) {
+            require(hops < n.lanes.size() && p->incoming.size() == 1, "invalid internal chain " + l.id);
+            p = &n.lanes[p->incoming[0].lane];
+        }
+    }
+    for (const Link& link : n.links) {
+        require(link.via < 0 || n.lanes[link.via].internal, "non-internal via lane");
+        require(!n.lanes[link.lane].internal, "internal link target");
+    }
+    for (const Junction& j : n.junctions) {
+        if (j.logic && !j.intLanes.empty()) {
+            size_t count = 0;
+            for (int l : j.incLanes) for (int i : n.lanes[l].links) {
+                const auto& to = n.lanes[n.links[i].lane];
+                if (!to.walkingArea && (!n.lanes[l].walkingArea || to.crossing)) ++count;
+            }
+            require(j.intLanes.size() >= count, "incomplete junction lanes " + j.id);
+        }
+        for (int l : j.intLanes)
+            require(!n.lanes[l].incoming.empty() && !n.lanes[l].links.empty(),
+                    "unconnected internal lane " + n.lanes[l].id);
+    }
+    for (const auto& ref : n.pendingTL)
+        require(ref.index <= int(n.links.size()), "signal index out of bounds");
+    n.finish(number);
+}
+
+bool sameProgram(const SignalProgram& a, const SignalProgram& b) {
+    if (a.type != b.type || a.programID != b.programID || a.offset != b.offset ||
+            a.params != b.params || a.phases.size() != b.phases.size() || a.conditions != b.conditions ||
+            a.assignments != b.assignments || a.functions != b.functions) return false;
+    for (size_t i = 0; i < a.phases.size(); ++i) {
+        const auto& x = a.phases[i];
+        const auto& y = b.phases[i];
+        if (std::tie(x.duration, x.minDur, x.maxDur, x.state, x.next, x.name,
+                     x.earliestEnd, x.latestEnd, x.earlyTarget, x.finalTarget) !=
+            std::tie(y.duration, y.minDur, y.maxDur, y.state, y.next, y.name,
+                     y.earliestEnd, y.latestEnd, y.earlyTarget, y.finalTarget)) return false;
+    }
+    return true;
+}
+
+bool sameGeometry(const Lane& a, const Lane& b) {
+    return a.shape == b.shape && a.length == b.length && a.width == b.width && a.z == b.z;
+}
+
+int lookup(const std::unordered_map<std::string, int>& table, const std::string& id) {
+    auto it = table.find(id);
+    return it == table.end() ? -1 : it->second;
+}
+
+// Resolve static identities before looking at any occupant. A permutation of
+// the file's edge blocks alone must not change the simulator's tie breakers.
+struct Correspondence {
+    const Network& old;
+    Network& net;
+    std::vector<int> edges, lanes, links;
+    // A signal-controlled turn keeps its identity across a rebuilt junction:
+    // same approach lane, same target lane, same direction. `links` stays
+    // strict (unchanged junctions only); this map only checks signal indices.
+    std::vector<int> movements;
+    std::set<std::string> changed;
+    bool identical = true;  // except for the ordinary speed changes below
+    std::vector<std::pair<int, double>> speeds;
+
+    int lane(int i) const {
+        if (i < 0) return i;
+        require(lanes.at(i) >= 0, "no replacement for occupied or referenced lane " + old.lanes[i].id);
+        return lanes[i];
+    }
+    int edge(int i) const {
+        require(edges.at(i) >= 0, "removed edge still referenced by demand: " + old.edges[i].id);
+        return edges[i];
+    }
+    bool sameList(const std::vector<int>& a, const std::vector<int>& b) const {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
+                                                  [&](int i, int j) { return lanes[i] == j; });
+    }
+    void signals() {
+        require(net.tls.size() == old.tls.size(), "signal set changed");
+        require(net.signalLoops.size() == old.signalLoops.size(), "signal detector set changed");
+        for (const auto& [name, loop] : old.signalLoops) {
+            const auto it = net.signalLoops.find(name);
+            require(it != net.signalLoops.end() && lane(loop.lane) == it->second.lane &&
+                    loop.pos == it->second.pos && loop.length == it->second.length &&
+                    loop.vTypes == it->second.vTypes, "signal detector changed: " + name);
+        }
+        for (size_t t = 0; t < net.tls.size(); ++t) {
+            auto& a = old.tls[t];
+            auto& b = net.tls[t];
+            require(a.id == b.id && sameProgram(a, b) && a.alternatives.size() == b.alternatives.size()
+                    && std::equal(a.alternatives.begin(), a.alternatives.end(), b.alternatives.begin(), sameProgram)
+                    && a.links.size() == b.links.size(), "signal program or index changed: " + a.id);
+            for (size_t i = 0; i < a.links.size(); ++i) {
+                std::vector<int> mapped, current(b.links[i]);
+                for (int x : a.links[i]) mapped.push_back(movements[x]);
+                std::sort(mapped.begin(), mapped.end());
+                std::sort(current.begin(), current.end());
+                require(mapped == current, "controlled movement changed: " + a.id);
+            }
+        }
+    }
+    void explicitLanes(const std::string& mapping) {
+        if (mapping.empty()) return;
+        std::ifstream in(mapping);
+        require(bool(in), "cannot open lane mapping");
+        std::set<int> seen, touched;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream row(line);
+            std::string a, b, extra;
+            if (!(row >> a) || a[0] == '#') continue;
+            require((row >> b) && !(row >> extra), "expected two lane IDs");
+            int i = sceneId(old.laneIdx, a, "old lane"), j = sceneId(net.laneIdx, b, "new lane");
+            const auto& src = old.lanes[i];
+            require(src.isNormal() && net.lanes[j].isNormal() && edges[src.edge] == net.lanes[j].edge,
+                    "lane mapping must stay on one ordinary edge");
+            require(seen.insert(i).second, "duplicate lane mapping " + a);
+            touched.insert(src.edge);
+            if (lanes[i] != j) {
+                changed.insert(old.edges[src.edge].to);
+                changed.insert(old.edges[src.edge].from);
+                identical = false;
+            }
+            lanes[i] = j;
+        }
+        require(in.eof() && !seen.empty(), "empty or unreadable lane mapping");
+        for (int e : touched)
+            for (int l : old.edges[e].lanes) require(seen.count(l), "incomplete lane mapping on " + old.edges[e].id);
+    }
+
+    Correspondence(const Sim& live, Network& n, const std::string& mapping)
+        : old(live.net), net(n), links(old.links.size(), -1), movements(old.links.size(), -1) {
+        require(old.lefthand == net.lefthand && old.usingInternalLanes == net.usingInternalLanes &&
+                old.netVersion == net.netVersion, "incompatible network settings");
+        identical = old.edges.size() == net.edges.size() && old.links.size() == net.links.size()
+                 && old.junctions.size() == net.junctions.size() && old.lanes.size() == net.lanes.size();
+        for (const auto& a : old.edges) edges.push_back(lookup(net.edgeIdx, a.id));
+        for (const auto& a : old.lanes) lanes.push_back(lookup(net.laneIdx, a.id));
+        for (const Junction& a : old.junctions) {
+            const int j = lookup(net.junctionIdx, a.id);
+            if (j < 0) { changed.insert(a.id); continue; }
+            const auto& b = net.junctions[j];
+            if (a.type != b.type || a.foes != b.foes || a.response != b.response || a.cont != b.cont ||
+                !sameList(a.incLanes, b.incLanes) || !sameList(a.intLanes, b.intLanes)) changed.insert(a.id);
+        }
+        for (size_t i = 0; i < edges.size(); ++i) {
+            const Edge& a = old.edges[i];
+            if (edges[i] < 0) { changed.insert(a.from); changed.insert(a.to); continue; }
+            const Edge& b = net.edges[edges[i]];
+            require(a.func == b.func && (a.internal || (a.from == b.from && a.to == b.to)),
+                    "edge ID reused for another road: " + a.id);
+            if (a.priority != b.priority || !sameList(a.lanes, b.lanes) || a.from != b.from || a.to != b.to ||
+                    a.roundabout != b.roundabout || (a.bidi < 0 ? -1 : edges[a.bidi]) != b.bidi) {
+                changed.insert(a.from);
+                changed.insert(a.to);
+            }
+            if ((a.routingType < 0) != (b.routingType < 0) ||
+                (a.routingType >= 0 && old.routingTypes[a.routingType] != net.routingTypes[b.routingType])) identical = false;
+        }
+        for (const auto& b : net.edges) if (!old.edgeIdx.count(b.id)) {
+            changed.insert(b.from);
+            changed.insert(b.to);
+        }
+        for (size_t i = 0; i < lanes.size(); ++i) {
+            const Lane& a = old.lanes[i];
+            if (lanes[i] < 0) continue;
+            const Lane& b = net.lanes[lanes[i]];
+            const Edge& e = old.edges[a.edge];
+            require(a.internal || edges[a.edge] == b.edge, "lane ID moved between roads: " + a.id);
+            if (a.speed != b.speed) {
+                if (a.isNormal() && !isRailway(a.permissions)) speeds.emplace_back(int(i), b.speed);
+                else identical = false;
+            }
+            if (!sameGeometry(a, b) || a.accel != b.accel || a.stopOffset != b.stopOffset ||
+                a.stopOffsetClasses != b.stopOffsetClasses || a.changeLeft != b.changeLeft ||
+                a.changeRight != b.changeRight || (a.speedLimits < 0) != (b.speedLimits < 0) ||
+                (a.speedLimits >= 0 && old.speedLimits[a.speedLimits] != net.speedLimits[b.speedLimits]) ||
+                (a.bidi < 0 ? -1 : lanes[a.bidi]) != b.bidi) identical = false;
+            // The lane can be the receiving end of an already granted turn.
+            if (a.permissions != b.permissions || a.index != b.index) changed.insert(e.from);
+            if (a.permissions != b.permissions || a.index != b.index || a.links.size() != b.links.size()
+                    || (a.internal && !sameGeometry(a, b))) changed.insert(e.to);
+            for (size_t p = 0; p < a.links.size(); ++p) {
+                const auto& x = old.links[a.links[p]];
+                if (p >= b.links.size()) continue;
+                auto& y = net.links[b.links[p]];
+                if (lanes[x.lane] != y.lane || (x.via < 0 ? y.via >= 0 : lanes[x.via] < 0 || lanes[x.via] != y.via)
+                    || std::tie(x.dir, x.offState, x.tls, x.tlIndex, x.visibility, x.keepClear, x.indirect) !=
+                       std::tie(y.dir, y.offState, y.tls, y.tlIndex, y.visibility, y.keepClear, y.indirect)) {
+                    changed.insert(e.to);
+                    continue;
+                }
+                links[a.links[p]] = b.links[p];
+                // Losing a permission must not erase a turn that a driver
+                // could already have planned (MSLink::updatePermissions).
+                if (old.edgeVersionPermissions) y.permissions |= x.permissions;
+                y.state = x.state;
+                y.lastGreenState = x.lastGreenState;
+                y.lastStateChange = x.lastStateChange;
+            }
+            // netconvert renumbers internal lanes and re-derives right of way when a
+            // speed or shape changes. A fixed-time program can still show the same
+            // lights if each controlled turn still exists. The junction remains in
+            // `changed`, so guardCommitments refuses it while a vehicle may pass.
+            for (int ol : a.links) {
+                if (links[ol] >= 0) {
+                    movements[ol] = links[ol];
+                    continue;
+                }
+                const Link& x = old.links[ol];
+                if (x.tls < 0 || a.internal) continue;
+                int match = -1, count = 0;
+                for (int nl : b.links) {
+                    if (net.links[nl].lane == lanes[x.lane] && net.links[nl].dir == x.dir) {
+                        match = nl;
+                        ++count;
+                    }
+                }
+                if (count != 1) continue;
+                movements[ol] = match;
+                Link& y = net.links[match];
+                if (y.tls == x.tls && y.tlIndex == x.tlIndex) {
+                    y.state = x.state;
+                    y.lastGreenState = x.lastGreenState;
+                    y.lastStateChange = x.lastStateChange;
+                }
+            }
+        }
+        signals();
+        explicitLanes(mapping);
+        identical = identical && changed.empty();
+    }
+};
+
+void checkScope(const Sim& s, const Network& net) {
+    require(s.persons.empty() && s.triggeredWaiting.empty(), "persons, containers or triggered departures");
+    require(!s.railActive && s.railSignals.empty() && s.driveWays.empty(), "railway reservations");
+    require(s.busStops.empty() && s.parkingAreas.empty(), "stop or parking facilities");
+    for (int v : s.transfer)
+        require(s.veh.at(v).status == VehStatus::TELEPORTING && !s.veh[v].jumping,
+                "parking or jump in progress: " + s.veh[v].id);
+    require(!s.sensors.hasOutputs() && !s.edFile, "detectors or interval measurements");
+    require(!s.rtActive && !s.rtAdapt && !s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty()
+            && s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "routing devices, weights, zones or signs");
+    // Flow templates are expanded into pending vehicles at load (generateFlows)
+    // and never read again; those vehicles are remapped like any other.
+    require(s.routeStops.empty(), "shared stop templates");
+    for (auto graph : {&s.net, &net}) {
+        for (const auto& tls : graph->tls)
+            require(tls.type == "static" || tls.type == "actuated", "unsupported signal " + tls.id);
+        for (const auto& e : graph->edges) {
+            require(!e.isWalkingArea() && !e.isCrossing() && e.bidi < 0, "pedestrian or bidirectional edge " + e.id);
+            require(e.lanes.size() <= MAX_LANES, "too many lanes on " + e.id);
+        }
+        for (const auto& l : graph->lanes)
+            require(l.bidi < 0 && !isRailway(l.permissions), "railway or bidirectional lane " + l.id);
+    }
+}
+
+// Recreate detector placement on the candidate before transferring history.
+// A changed approach can move a loop upstream even with identical TLS XML.
+void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
+    require(live.loops.size() == next.loops.size(), "actuated detector count changed");
+    for (size_t i = 0; i < live.loops.size(); ++i) {
+        const auto& a = live.loops[i];
+        auto& b = next.loops[i];
+        require(m.lane(a.lane) == b.lane && sameGeometry(live.net.lanes[a.lane], next.net.lanes[b.lane]) &&
+                live.net.lanes[a.lane].id == next.net.lanes[b.lane].id &&
+                a.pos == b.pos && a.endPos == b.endPos && a.vTypes == b.vTypes,
+                "actuated detector moved on " + live.net.lanes[a.lane].id);
+        b.onDet = a.onDet;
+        b.lastLeaveTime = a.lastLeaveTime;
+    }
+    for (size_t t = 0; t < live.tlsRT.size(); ++t) {
+        const auto& a = live.tlsRT[t];
+        auto& b = next.tlsRT[t];
+        const auto& id = live.net.tls[t].id;
+        require(a.actuated == b.actuated && a.loops.size() == b.loops.size() &&
+                a.loopsForPhase == b.loopsForPhase && a.detectors == b.detectors,
+                "actuated signal inputs changed: " + id);
+        for (size_t j = 0; j < a.loops.size(); ++j) {
+            const auto& x = a.loops[j];
+            const auto& y = b.loops[j];
+            require(x.loop == y.loop && m.lane(x.lane) == y.lane && x.servedPhase == y.servedPhase &&
+                    x.maxGap == y.maxGap && x.jamThreshold == y.jamThreshold,
+                    "actuated phase detector changed: " + id);
+        }
+        b = a;
+        for (auto& info : b.loops) info.lane = m.lane(info.lane);
+    }
+    for (const auto& entry : live.client.inactivePrograms)
+        require(!entry.second.runtime.actuated, "inactive actuated signal program");
+}
+
+const std::string& junction(const Network& n, int lane) {
+    return n.edges[n.lanes[lane].edge].to;
+}
+
+void guardCommitments(const Sim& s, const Correspondence& m) {
+    for (size_t i = 0; i < s.approaching.size(); ++i) {
+        const auto& id = junction(s.net, s.net.links[i].laneBefore);
+        if (!m.changed.count(id)) continue;
+        for (const auto& a : s.approaching[i])
+            require(!a.willPass || s.veh[a.veh].status != VehStatus::RUNNING, "committed junction " + id);
+    }
+    for (int v : s.running) {
+        const Kin& k = s.kin[v];
+        auto protect = [&](int l) {
+            if (s.net.lanes[l].internal)
+                require(!m.changed.count(junction(s.net, l)), "occupied internal movement " + s.net.lanes[l].id);
+        };
+        protect(k.lane);
+        for (int l : k.further) protect(l);
+        const auto& id = junction(s.net, k.lane);
+        if (!m.changed.count(id)) continue;
+        const Lane& lane = s.net.lanes[k.lane];
+        require(lane.length - k.pos >= s.cfBrakeGap(v, k.speed) || s.routeEdge(v, 1) < 0,
+                "cannot brake before changed junction " + id);
+    }
+}
+
+// Only a finished vehicle's own implicit route can be retired. A named
+// route may still receive a TraCI departure, and a not-yet-loaded vehicle
+// protects its entire itinerary. Keep route slots stable for checkpoints.
+void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
+    Sim& s = plan.next;
+    s.routeIdx = live.routeIdx;
+    s.routes = live.routes;
+    std::vector<bool> needed(s.routes.size());
+    std::vector<int> owner(s.routes.size(), -1);
+    for (size_t i = 0; i < live.veh.size(); ++i) {
+        const Veh& v = live.veh[i];
+        const bool finished = v.status == VehStatus::ARRIVED || v.status == VehStatus::REMOVED;
+        if (finished) owner.at(v.route) = int(i);
+        else needed.at(v.route) = true;
+    }
+    for (const auto& [name, r] : live.routeIdx) {
+        if (owner.at(r) < 0 || name != "!" + live.veh[owner[r]].id) needed[r] = true;
+    }
+    for (size_t r = 0; r < s.routes.size(); ++r) {
+        auto& route = s.routes[r];
+        const bool obsolete = !needed[r] && owner[r] >= 0 &&
+            std::any_of(route.begin(), route.end(), [&](int e) { return m.edges.at(e) < 0; });
+        if (!obsolete) {
+            for (int& edge : route) edge = m.edge(edge);
+            continue;
+        }
+        const std::string id = "!" + live.veh[owner[r]].id;
+        const auto it = s.routeIdx.find(id);
+        require(it != s.routeIdx.end() && it->second == int(r), "cannot retire a shared route " + id);
+        if (plan.retired.tellp() > 0) plan.retired << ',';
+        plan.retired << "{\"id\":" << json(id) << ",\"edges\":[";
+        for (size_t j = 0; j < route.size(); ++j)
+            plan.retired << (j ? "," : "") << json(live.net.edges.at(route[j]).id);
+        plan.retired << "]}";
+        s.routeIdx.erase(it);
+        route.clear();
+    }
+}
+
+void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
+    Sim& s = plan.next;
+    Veh& x = s.veh[v];
+    Kin& k = s.kin[v];
+    const bool active = x.status == VehStatus::RUNNING;
+    const bool pending = x.status == VehStatus::PENDING;
+    const bool transferring = x.status == VehStatus::TELEPORTING;
+    const auto& extra = x.exr();
+    require(k.shadowLane < 0 && k.shadowFurther.empty() && !x.control() && !x.lc.isChangingLanes() && !x.departTriggered && !x.jumpPending &&
+            extra.jumpEdge < 0 && extra.dwOldRoute.empty() && extra.fullRoute < 0 &&
+            extra.arrivalIdx < 0 && extra.replacedRoutes.empty(), "unsupported vehicle state " + x.id);
+    require(!(x.vclass & VC_RAIL_CLASSES) && s.actionStepLength(v) == DELTA_T, "rail or long action step " + x.id);
+    if (x.extra.p) {
+        for (int& via : x.ex().via) via = m.edge(via);
+        for (auto& stop : x.ex().stopLog) {
+            const int l = m.lane(stop.lane);
+            require(l >= 0 && m.old.lanes[stop.lane].id == m.net.lanes[l].id,
+                    "cannot relabel completed stop " + x.id);
+            stop.lane = l;
+        }
+    }
+    for (Stop& stop : x.stops) {
+        require(stop.lane >= 0 && !stop.parking && !stop.triggered && !stop.containerTriggered &&
+                stop.jump < 0 && stop.busStop < 0 && stop.parkingArea < 0,
+                "active or complex stop " + x.id);
+        const int l = m.lane(stop.lane);
+        if (stop.reached)
+            require(active && k.lane == stop.lane && m.old.lanes[stop.lane].id == m.net.lanes[l].id,
+                    "cannot relocate active stop " + x.id);
+        require(sameGeometry(m.old.lanes[stop.lane], m.net.lanes[l]) && m.net.lanes[l].allows(x.vclass) &&
+                m.net.lanes[l].edge == s.routes.at(x.route).at(stop.routeIdx), "affected stop " + x.id);
+        stop.lane = l;
+    }
+    // Cleared records are step scratch, not trip history. No stale link can
+    // enter an action plan: only one-step action clocks are supported.
+    x.oldLane = x.jcPassed = -1;
+    x.enteredNormal.clear();
+    x.lf.clear();
+    x.nextDriveItem = 0;
+    x.bestLanes.clear();
+    x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
+    x.currentLaneInBestLanes = 0;
+    x.haveStoppedFor = x.haveStoppedFor < 0 ? -1 : m.links.at(x.haveStoppedFor);
+    x.actionHaveStoppedFor = x.haveStoppedFor;
+    // A teleport can re-enter on a sibling lane and keep the detector
+    // reminders of the virtual lane until it exits. Never erase that alias.
+    auto reminder = [&](int old) {
+        if (old < 0) return old;
+        const int lane = m.lane(old);
+        const auto& a = m.old.lanes[old];
+        const auto& b = m.net.lanes[lane];
+        require(a.id == b.id && sameGeometry(a, b) && a.permissions == b.permissions,
+                "changed transfer or detector lane " + a.id);
+        return lane;
+    };
+    x.teleportLoopLane = reminder(x.teleportLoopLane);
+    x.aliasLane = reminder(x.aliasLane);
+    x.aliasLoopLane = reminder(x.aliasLoopLane);
+    for (int& l : x.noRem) l = m.lane(l);
+    if (x.departNetworkLane >= 0) {
+        const auto& id = m.old.lanes[x.departNetworkLane].id;
+        x.departNetworkLane = lookup(m.net.laneIdx, id);
+        if (x.departNetworkLane < 0 && (active || transferring)) plan.departureIDs.emplace(v, id);
+    }
+    if (transferring) {
+        k.lane = reminder(k.lane);
+        require(k.lane >= 0 && k.lane == x.teleportLoopLane && k.further.empty() &&
+                m.net.lanes[k.lane].edge == s.curEdge(v), "unresolved vehicle transfer " + x.id);
+        const auto& route = s.routes.at(x.route);
+        for (size_t i = x.routeIdx; i + 1 < route.size(); ++i)
+            require(m.net.allowedLanes(route[i], route[i + 1], x.vclass) != nullptr,
+                    "disconnected transfer " + x.id);
+    } else if (!active) {
+        k.lane = -1;
+        k.further.clear();
+    }
+    if (!active && !pending && !transferring) return;
+    auto ordinal = [&](int e, int i) {
+        const auto& road = m.net.edges[e];
+        int old = m.old.edgeIdx.at(road.id);
+        int l = m.lane(m.old.edges[old].lanes.at(i));
+        require(m.net.lanes[l].allows(x.vclass), "requested lane excludes " + x.id);
+        return m.net.lanes[l].index;
+    };
+    if (pending && x.departLane >= 0) x.departLane = ordinal(s.curEdge(v), x.departLane);
+    if (x.arrivalLaneMode == AL_GIVEN) x.arrivalLane = ordinal(s.routes[x.route].back(), x.arrivalLane);
+    s.resolveArrival(v);
+    if (!active) return;
+    const Lane& before = m.old.lanes[k.lane];
+    k.lane = m.lane(k.lane);
+    const Lane& after = m.net.lanes[k.lane];
+    require(after.allows(x.vclass), "occupied lane excludes " + x.id);
+    if (!k.further.empty()) {
+        require(sameGeometry(before, after) && before.id == after.id, "moving a cross-boundary tail: " + x.id);
+        for (int& l : k.further) {
+            const int dest = m.lane(l);
+            require(m.old.lanes[l].id == m.net.lanes[dest].id && sameGeometry(m.old.lanes[l], m.net.lanes[dest]),
+                    "changed tail lane " + x.id);
+            l = dest;
+        }
+    }
+    if (before.length != after.length) k.pos *= after.length / before.length;
+    if (m.changed.count(junction(m.net, k.lane)) && s.routeEdge(v, 1) >= 0)
+        require(after.length - k.pos >= s.cfBrakeGap(v, k.speed), "cannot brake after projection " + x.id);
+    s.lanes[k.lane].vehs.push_back(v);
+}
+
+struct Front {
+    Pos xy;
+    double z = 0;
+    Front(const Sim& s, int v) : xy(s.vehPosition(v)) {
+        const auto& k = s.kin[v];
+        const auto& l = s.net.lanes[k.lane];
+        double offset;
+        l.elevationAtOffset(l.interpolateLanePosToGeometryPos(k.pos), z, offset);
+    }
+};
+
+struct Following {
+    int leader = -1;
+    double gap = 0;  // net space after subtracting the follower's minGap
+    bool crossLane = false;
+};
+
+// Snapshot leaders independently on the old and proposed graphs. Never
+// update the live best-lane cache during a preview.
+std::vector<Following> leaders(const Sim& s, double limit) {
+    std::vector<Following> seen(s.veh.size());
+    for (size_t l = 0; l < s.lanes.size(); ++l) {
+        const auto& q = s.lanes[l].vehs;
+        for (size_t i = 0; i < q.size(); ++i) {
+            int v = q[i], cur = int(l), view = 1;
+            int leader = i + 1 < q.size() ? q[i + 1] : -1;
+            double offset = -s.kin[v].pos;
+            if (leader < 0 && !s.lanes[l].partials.empty()) leader = s.lanes[l].partials.front();
+            const auto& cont = s.bestContinuation(v);
+            const double horizon = s.cfBrakeGap(v, s.kin[v].speed) + s.vt(v).minGap + limit + 10.;
+            while (leader < 0 && offset + s.net.lanes[cur].length <= horizon) {
+                const int link = s.succLinkSec(v, view, cur, cont);
+                if (link < 0) break;
+                offset += s.net.lanes[cur].length;
+                cur = s.net.links[link].viaOrLane();
+                if (!s.isInternal(cur)) ++view;
+                leader = s.lastAnyVehicle(cur);
+            }
+            if (leader >= 0 && leader != v)
+                seen[v] = {leader, offset + s.backPositionOnLane(leader, cur) - s.vt(v).minGap, cur != int(l)};
+        }
+    }
+    return seen;
+}
+
+double requiredGap(const Sim& s, int v, int leader, const Following& prior) {
+    const double speed = s.kin[v].speed, ahead = s.kin[leader].speed, decel = s.vt(leader).apparentDecel;
+    const double model = s.cfSecureGap(v, leader, speed, ahead, decel);
+    const double base = cf::getSecureGap(s.vt(v), speed, ahead, decel);
+    require(std::isfinite(model) && std::isfinite(base), "non-finite following distance");
+    const double gap = std::max(model, base);
+    // Preserve an existing deficit only for this exact pair and never let it
+    // grow. A queue at a stop line can already be inside minGap (a negative
+    // net gap); an unrelated publication must not be refused for that.
+    return prior.leader == leader ? std::min(gap, prior.gap) : gap;
+}
+
+bool migrated(const Sim& live, const Sim& next, int v) {
+    const auto& a = live.net.lanes[live.kin[v].lane];
+    const auto& b = next.net.lanes[next.kin[v].lane];
+    return a.id != b.id || !sameGeometry(a, b) || live.kin[v].pos != next.kin[v].pos;
+}
+
+void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit) {
+    Sim& s = p.next;
+    for (size_t l = 0; l < s.lanes.size(); ++l) {
+        auto& lane = s.lanes[l];
+        auto& q = lane.vehs;
+        if (q.empty()) continue;
+        std::sort(q.begin(), q.end(), [&](int a, int b) {
+            return std::tie(s.kin[a].pos, s.veh[a].id) < std::tie(s.kin[b].pos, s.veh[b].id);
+        });
+        int leader = -1;
+        for (auto it = q.rbegin(); it != q.rend(); ++it) {
+            const int v = *it;
+            Kin& k = s.kin[v];
+            const auto& before = live.kin[v];
+            const auto& a = live.net.lanes[before.lane];
+            const auto& b = s.net.lanes[l];
+            const double projected = k.pos;
+            if (leader >= 0) {
+                const double bound = s.kin[leader].pos - s.vt(leader).length - s.vt(v).minGap
+                                     - requiredGap(s, v, leader, prior[v]);
+                if (k.pos > bound + NUMERICAL_EPS) {
+                    require(migrated(live, s, v), "packing would move unrelated vehicle " + s.veh[v].id);
+                    require(k.further.empty() && !b.internal, "cannot compress across a junction " + s.veh[v].id);
+                    k.pos = bound;
+                }
+            }
+            require(k.pos >= 0 && k.pos <= b.length + POSITION_EPS, "insufficient queue space " + s.veh[v].id);
+            if (k.further.empty()) {
+                k.backPos = k.pos - s.vt(v).length;
+                require(k.backPos >= 0 || (k.pos == before.pos && a.id == b.id && sameGeometry(a, b)),
+                        "unmapped upstream tail " + s.veh[v].id);
+            }
+            const Front from(live, v), to(s, v);
+            const double d = std::hypot(from.xy.distanceTo2D(to.xy), from.z - to.z);
+            require(std::isfinite(d), "invalid head position");
+            // In the discrete model SUMO can already have a car wider than
+            // its lane. Keep it only if its full pose and geometry survived.
+            const double widthExcess = 2 * std::abs(k.posLat) + s.vt(v).width - b.width;
+            require(widthExcess <= NUMERICAL_EPS ||
+                    (a.id == b.id && sameGeometry(a, b) && before.pos == k.pos &&
+                     before.posLat == k.posLat && d <= NUMERICAL_EPS),
+                    "vehicle too wide: " + s.veh[v].id);
+            s.veh[v].routeLength += before.pos - k.pos;
+            if (p.vehicles.tellp() > 0) p.vehicles << ',';
+            p.vehicles << "{\"id\":" << json(s.veh[v].id) << ",\"slot\":" << v
+                       << ",\"fromLane\":" << json(a.id) << ",\"toLane\":" << json(b.id)
+                       << ",\"positionBefore\":" << before.pos << ",\"positionAfter\":" << k.pos
+                       << ",\"xyzBefore\":[" << from.xy.x << ',' << from.xy.y << ',' << from.z << ']'
+                       << ",\"xyzAfter\":[" << to.xy.x << ',' << to.xy.y << ',' << to.z << ']'
+                       << ",\"queueAdjustment\":" << k.pos - projected << ",\"displacement\":" << d
+                       << ",\"speedBefore\":" << before.speed << ",\"speedAfter\":" << k.speed
+                       << ",\"accelerationBefore\":" << before.accel << ",\"accelerationAfter\":" << k.accel;
+            if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << widthExcess;
+            p.vehicles << ",\"furtherLanes\":[";
+            for (size_t j = 0; j < k.further.size(); ++j)
+                p.vehicles << (j ? "," : "") << json(s.net.lanes[k.further[j]].id);
+            p.vehicles << "]}";
+            require(d <= limit + 1e-6, "head displacement exceeds " + std::to_string(limit) + " m: " + s.veh[v].id);
+            lane.brutto += s.vt(v).lengthWithGap();
+            lane.netto += s.vt(v).length;
+            leader = v;
+        }
+    }
+    s.rebuildPartials();
+}
+
+// Checks include unchanged upstream lanes. A different turn is not a leader.
+void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit) {
+    const Sim& s = p.next;
+    const auto after = leaders(s, limit);
+    for (size_t v = 0; v < after.size(); ++v) {
+        const auto& f = after[v];
+        if (f.leader < 0) continue;
+        const double needed = requiredGap(s, int(v), f.leader, prior[v]);
+        if (p.gaps.tellp() > 0) p.gaps << ',';
+        p.gaps << "{\"follower\":" << json(s.veh[v].id) << ",\"leader\":" << json(s.veh[f.leader].id)
+               << ",\"followerMigrated\":" << (migrated(live, s, int(v)) ? "true" : "false")
+               << ",\"crossLane\":" << (f.crossLane ? "true" : "false")
+               << ",\"gap\":" << f.gap << ",\"requiredGap\":" << needed << '}';
+        require(f.gap + 1e-6 >= needed, "unsafe following distance: " + s.veh[v].id);
+    }
+}
+
+// Sweep the wider axis of the actual vehicle outlines. The bounding boxes
+// only discard separated pairs. Keep the original polygon intersection
+// predicate, including its conservative treatment of grade separation.
+void checkBodies(const Sim& live, const Sim& s) {
+    if (s.running.size() < 2 || std::none_of(s.running.begin(), s.running.end(),
+            [&](int v) { return migrated(live, s, v); })) return;
+    struct Body {
+        int v;
+        bool moved;
+        Shape outline;
+        Pos lo, hi;
+    };
+    std::vector<Body> bodies;
+    bodies.reserve(s.running.size());
+    Pos low{DMAX, DMAX}, high{-DMAX, -DMAX};
+    for (int v : s.running) {
+        Body b{v, migrated(live, s, v), s.vehBoundingPoly(v, 0), {DMAX, DMAX}, {-DMAX, -DMAX}};
+        require(!b.outline.empty(), "missing vehicle outline: " + s.veh[v].id);
+        for (const auto& p : b.outline) {
+            require(std::isfinite(p.x) && std::isfinite(p.y), "invalid vehicle outline: " + s.veh[v].id);
+            b.lo.x = std::min(b.lo.x, p.x);
+            b.lo.y = std::min(b.lo.y, p.y);
+            b.hi.x = std::max(b.hi.x, p.x);
+            b.hi.y = std::max(b.hi.y, p.y);
+        }
+        low.x = std::min(low.x, b.lo.x);
+        low.y = std::min(low.y, b.lo.y);
+        high.x = std::max(high.x, b.hi.x);
+        high.y = std::max(high.y, b.hi.y);
+        bodies.push_back(std::move(b));
+    }
+    const auto axis = high.x - low.x >= high.y - low.y ? &Pos::x : &Pos::y;
+    const auto other = axis == &Pos::x ? &Pos::y : &Pos::x;
+    std::sort(bodies.begin(), bodies.end(), [&](const Body& a, const Body& b) {
+        return std::tie(a.lo.*axis, a.v) < std::tie(b.lo.*axis, b.v);
+    });
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const auto& a = bodies[i];
+        for (size_t j = i + 1; j < bodies.size(); ++j) {
+            const auto& b = bodies[j];
+            if (b.lo.*axis > a.hi.*axis + POSITION_EPS) break;
+            if ((!a.moved && !b.moved) || b.lo.*other > a.hi.*other + POSITION_EPS ||
+                    a.lo.*other > b.hi.*other + POSITION_EPS) continue;
+            const bool first = a.moved && (!b.moved || a.v < b.v);
+            const Body& x = first ? a : b;
+            const Body& y = first ? b : a;
+            if (Sim::bodiesOverlap(x.outline, y.outline))
+                throw std::runtime_error("vehicle body overlap: " + s.veh[x.v].id + "/" + s.veh[y.v].id);
+        }
+    }
+}
+}  // namespace
+
+Prepared::Prepared(const Sim& live) : next(stagingOptions(live)) {
+    vehicles << std::setprecision(17);
+    gaps << std::setprecision(17);
+}
+
+void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
+    Sim& s = next;
+    s.now = live.now;
+    s.step = live.step;
+    s.net.usedClasses = live.net.usedClasses;
+    s.net.usedIgnoring = live.net.usedIgnoring;
+    sourcePath = std::filesystem::absolute(request.path).string();
+    readNetwork(s, live.net, sourcePath, sourceCRC);
+    // initTLS normalizes implicit next phases and places actuated loops. Run
+    // it on the candidate only. The live clock is copied after validation.
+    for (const auto& tls : s.net.tls)
+        require(tls.type == "static" || tls.type == "actuated", "unsupported signal " + tls.id);
+    s.initTLS();
+    if (live.netUpdates) {
+        const auto& history = *live.netUpdates;
+        auto overrideLane = [&](const std::string& id) -> Lane& {
+            require(request.mapping.empty(), "lane mapping cannot carry edited attributes");
+            const auto target = s.net.laneIdx.find(id);
+            require(target != s.net.laneIdx.end(), "missing edited lane " + id);
+            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+            auto& b = s.net.lanes.at(target->second);
+            require(b.isNormal() && sameGeometry(a, b) && a.index == b.index &&
+                    live.net.edges[a.edge].id == s.net.edges[b.edge].id, "changed edited lane " + id);
+            return b;
+        };
+        for (const auto& [id, base] : history.originalSpeed) {
+            auto& b = overrideLane(id);
+            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+            require(b.speed == base || b.speed == a.speed, "conflicting speed on " + id);
+            b.speed = a.speed;
+            b.speedModified = a.speedModified;
+        }
+        for (const auto& [id, base] : history.originalPermissions) {
+            auto& b = overrideLane(id);
+            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+            require(b.permissions == base || b.permissions == a.permissions, "conflicting permissions on " + id);
+            b.origPermissions = b.permissions = a.permissions;
+        }
+        if (!history.originalPermissions.empty()) {
+            s.net.edgeVersionPermissions = true;
+            for (auto& link : s.net.links)
+                link.permissions |= s.net.lanes[link.laneBefore].permissions & s.net.lanes[link.lane].permissions &
+                                    (link.via < 0 ? VC_ALL : s.net.lanes[link.via].permissions);
+            s.net.computeAllowedLanes();
+        }
+    }
+    Correspondence m(live, s.net, request.mapping);
+    unchanged = m.identical && m.speeds.empty();
+    if (unchanged) return;
+    require(request.migrateOccupied || live.running.empty(), "occupied graph requires migrateOccupied");
+    if (m.identical && request.mapping.empty()) {
+        // A pure static limit change does not displace a vehicle or move a
+        // runtime detector. Even stopped vehicles and transfers keep their slots.
+        require(!live.sceneHasSpeedSigns, "variable speed signs control this network");
+        speedChanges = std::move(m.speeds);
+        return;
+    }
+    require(!live.sublane, "continuous lane changes or sublanes");
+    checkScope(live, s.net);
+    preserveSignals(live, s, m);
+    scheduledEdits = live.scheduledEdits;
+    for (size_t i = live.nextScheduledEdit; i < scheduledEdits.size(); ++i) {
+        auto& edit = scheduledEdits[i].second;
+        const auto& lane = live.net.lanes.at(edit.target);
+        const int target = m.lane(edit.target);
+        require(lane.id == s.net.lanes[target].id && lane.isNormal() && s.net.lanes[target].isNormal(),
+                "future attribute edit lost its lane " + lane.id);
+        edit.target = target;
+    }
+    guardCommitments(live, m);
+    if (live.netUpdates) departureIDs = live.netUpdates->departureIDs;
+    s.types = live.types;
+    s.veh = live.veh;
+    s.kin = live.kin;
+    s.running = live.running;
+    remapRoutes(live, *this, m);
+    const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
+    s.lanes.resize(nl);
+    s.edgesRT.resize(ne);
+    s.edgeDelayed.resize(ne);
+    for (size_t i = 0; i < m.edges.size(); ++i)
+        if (m.edges[i] >= 0) s.edgeDelayed[m.edges[i]] = live.edgeDelayed.at(i);
+    s.edgePersons.resize(ne);
+    s.laneParkingAreas.resize(nl);
+    // An empty outer vector is the hasRerouters() sentinel.
+    s.approaching.resize(s.net.links.size());
+    // A second request at the very same boundary still has to see the
+    // promises made before the first request. The next plan rebuilds them.
+    for (size_t i = 0; i < live.approaching.size(); ++i) {
+        if (m.links[i] < 0) continue;
+        auto& target = s.approaching[m.links[i]];
+        for (auto a : live.approaching[i]) {
+            if (live.veh[a.veh].status != VehStatus::RUNNING || !a.willPass) continue;
+            a.lane = m.lane(a.lane);
+            target.push_back(a);
+        }
+    }
+    s.laneActive.resize(nl);
+    s.amActive.resize(nl);
+    s.bruttoSnap.resize(nl);
+    s.bruttoSnapMark.resize(nl);
+    s.lcMessages.resize(ne);
+    s.lcApproaches.resize(ne);
+    s.lcEventsPerEdge.resize(ne);
+    s.lcShadowPerEdge.resize(ne);
+    s.kinSnap.resize(s.kin.size());
+    s.lcSnapStage.assign(s.veh.size(), -1);
+    s.maxSpeedFactor = live.maxSpeedFactor;
+    s.maxMinGap = live.maxMinGap;
+    s.minDecel = live.minDecel;
+    s.updateMaxBrakeDist();
+    s.computeEdgeLevels();
+    s.buildRoutingGraph();
+    for (int v = 0; v < int(s.veh.size()); ++v) {
+        remapVehicle(*this, m, v);
+        const auto& x = s.veh[v];
+        if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
+        auto result = repairRoute(s, v);
+        if (result == Repair::Valid) continue;
+        const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
+        if (result == Repair::Waiting)
+            waiting.emplace(v, future ? x.depart : s.now + TIME2STEPS(1));
+        if (repairs.tellp() > 0) repairs << ',';
+        repairs << "{\"id\":" << json(x.id) << ",\"departed\":" << (x.status == VehStatus::RUNNING ? "true" : "false")
+                << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
+                << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
+                << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
+                << json(future ? "deferred" : result == Repair::Waiting ? "waiting" : "repaired")
+                << ",\"edges\":[";
+        bool comma = false;
+        for (int e : s.routes[x.route]) {
+            if (comma) repairs << ',';
+            repairs << json(s.net.edges[e].id);
+            comma = true;
+        }
+        repairs << "]}";
+    }
+    const auto prior = leaders(live, request.maxDisplacement);
+    placeQueues(live, *this, prior, request.maxDisplacement);
+    // Keep previously active lanes in relative order within each class.
+    // Newly split lanes enter through the usual changedState path.
+    if (live.trackActiveList) {
+        for (bool changers : {true, false}) for (int l : live.activeList) {
+            const int j = m.lanes.at(l);
+            if (j >= 0 && !s.amActive[j] && !s.lanes[j].vehs.empty() &&
+                    s.net.edges[s.net.lanes[j].edge].hasLaneChanger == changers) {
+                s.activeList.push_back(j);
+                s.amActive[j] = 1;
+            }
+        }
+        for (int v : s.running) s.changedState.push_back(s.kin[v].lane);
+    }
+    for (int v : s.running) s.updateBestLanes(v, true);
+    checkGaps(live, *this, prior, request.maxDisplacement);
+    checkBodies(live, s);
+}
+
+void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
+    // No parsing, lookup, allocation, worker dispatch or callbacks below.
+    using std::swap;
+    static_assert(std::is_nothrow_swappable_v<Network>);
+    const auto version = s.net.version + 1;
+    if (!speedChanges.empty()) {
+        for (const auto& [lane, limit] : speedChanges) s.setLaneSpeed(lane, limit, false);
+    } else if (!unchanged) {
+        swap(s.net, next.net);
+        swap(s.tlsRT, next.tlsRT);
+        swap(s.loops, next.loops);
+        swap(s.scheduledEdits, next.scheduledEdits);
+        swap(s.veh, next.veh);
+        swap(s.kin, next.kin);
+        swap(s.routes, next.routes);
+        swap(s.routeIdx, next.routeIdx);
+        swap(s.lanes, next.lanes);
+        swap(s.edgesRT, next.edgesRT);
+        swap(s.edgeDelayed, next.edgeDelayed);
+        swap(s.edgePersons, next.edgePersons);
+        swap(s.laneLoops, next.laneLoops);
+        swap(s.laneRerouters, next.laneRerouters);
+        swap(s.laneParkingAreas, next.laneParkingAreas);
+        swap(s.activeList, next.activeList);
+        swap(s.changedState, next.changedState);
+        swap(s.amActive, next.amActive);
+        swap(s.laneActive, next.laneActive);
+        swap(s.partialLanes, next.partialLanes);
+        swap(s.laneLock, next.laneLock);
+        swap(s.laneTouched, next.laneTouched);
+        swap(s.approaching, next.approaching);
+        s.approachMoved.clear();
+        s.approachBuckets.clear();
+        s.approachTouchedOf.clear();
+        s.approachParts = s.approachNLinks = 0;
+        s.activeLanes.clear();
+        s.insertFailed.clear();
+        s.insertFailedLanes.clear();
+        s.insertFailedOnEdge.clear();
+        swap(s.kinSnap, next.kinSnap);
+        swap(s.lcSnapStage, next.lcSnapStage);
+        swap(s.bruttoSnap, next.bruttoSnap);
+        swap(s.bruttoSnapMark, next.bruttoSnapMark);
+        s.bruttoSnapLanes.clear();
+        swap(s.lcMessages, next.lcMessages);
+        swap(s.lcApproaches, next.lcApproaches);
+        swap(s.lcEventsPerEdge, next.lcEventsPerEdge);
+        swap(s.lcShadowPerEdge, next.lcShadowPerEdge);
+        swap(s.edgeLevel, next.edgeLevel);
+        swap(s.edgesByLevel, next.edgesByLevel);
+        swap(s.edgesByColor, next.edgesByColor);
+        swap(s.lcEdges, next.lcEdges);
+        swap(s.lcCheckOpened, next.lcCheckOpened);
+        swap(s.lcEdgeColor, next.lcEdgeColor);
+        swap(s.lcColorRank, next.lcColorRank);
+        swap(s.lcNbr, next.lcNbr);
+        s.lcSchedPos.clear();
+        s.lcSched.clear();
+        s.lcPending.clear();
+        s.lcEdgeMark.clear();
+        s.lcWork.clear();
+        s.lcOccupied.clear();
+        s.lcToAdd.clear();
+        swap(s.rtViaSucc, next.rtViaSucc);
+        swap(s.rtPenalty, next.rtPenalty);
+        swap(s.rtPerm, next.rtPerm);
+        swap(s.rtPermOrig, next.rtPermOrig);
+        swap(s.rtPref, next.rtPref);
+        swap(s.rtPriorityFactor, next.rtPriorityFactor);
+        swap(s.rtPriorityRange, next.rtPriorityRange);
+        swap(s.rtMinPriority, next.rtMinPriority);
+        swap(s.rtHaveExtras, next.rtHaveExtras);
+        swap(state.waiting, waiting);
+        swap(state.departureIDs, departureIDs);
+    }
+    swap(state.sourcePath, sourcePath);
+    state.sourceCRC = sourceCRC;
+    state.attributeBatches = 0;
+    state.published = s.seenNetVersion = s.net.version = version;
+}
+}  // namespace ps::updates

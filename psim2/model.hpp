@@ -16,6 +16,7 @@
 
 #include <array>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -750,6 +751,12 @@ struct Options {
     double checkJunctionsMinGap = 0;     // --collision.check-junctions.mingap
     double timeToImpatience = 180;
     std::string outPrefix = "out";
+    // Reserve native outputs against checkpoint and update-log path aliases.
+    static constexpr const char* nativeOutputs[] = {
+        "fcd.csv", "fcd.csv.gz", "fcd-events.jsonl", "personfcd.csv", "personfcd.csv.gz", "tripinfo.csv",
+        "stopinfo.csv", "personinfo.csv", "collisions.csv", "summary.txt", "summary.csv",
+        "edgedata.csv", "lanechange.csv", "lanechange.csv.gz", "deadlocks.xml"
+    };
     int remotePort = 0, listenFd = -1;
     bool embedded = false;
     bool interactive() const { return embedded || remotePort != 0; }
@@ -770,6 +777,15 @@ struct Options {
     bool lcOutput = true;
     bool gzip = false;  // the streamed outputs (fcd, person fcd, lane changes) are written gzip-compressed
     bool fcd = false;
+    bool fcdEvents = false;
+    // Output settings belong to the current run, like the FCD paths. A reload
+    // samples the restored clock, without resetting the sampling phase.
+    Time fcdBegin = -1000, fcdPeriod = 0;
+    bool fcdDue(Time at) const {
+        if (at < fcdBegin) return false;
+        // Unsigned difference also covers negative origins without signed overflow.
+        return fcdPeriod <= 0 || (uint64_t(at) - uint64_t(fcdBegin)) % uint64_t(fcdPeriod) == 0;
+    }
     bool tripinfoUnfinished = false;
     bool withTaz = false;  // --device.rerouting.with-taz (--with-taz)  // --tripinfo-unfinished (SUMO --tripinfo-output.write-unfinished)
     bool stopOutput = false;  // stopinfo.csv (SUMO stop-output)
@@ -784,6 +800,7 @@ struct Options {
     std::string trace;
     bool deterministicSpeedFactor = false;  // use the mean speed factor (validation runs)
     double edgedataPeriod = 0;  // seconds, 0 = no edge data (SUMO edgeData)
+    std::string netUpdatesFile, netReceiptsFile;
     std::string editsFile;      // runtime edits by time (see edit.cpp)
     bool extrapolateDepartPos = false;  // --extrapolate-departpos: compensate sub-step departure delays
     double summaryPeriod = 60;  // seconds between rows of summary.csv (SUMO summary-output)
@@ -1110,7 +1127,9 @@ public:
     double minDecel = 4.5;  // SUMOVTypeParameter::getDefaultDecel(SVC_IGNORING)
     double maxMinGap = 0;
     void vehicleDeparted(int v);
-    void detectCollisions(const char* stage);
+    // Borrowed until the next collision check, only when the occupied
+    // lanes are still current and in native lane order.
+    const std::vector<int>* detectCollisions(const char* stage);
     // collisions inside junctions (jcollision.cpp)
     bool mustCheckJunctionCollisions(int lane) const;
     Shape vehBoundingBox(int v, double offset) const;
@@ -1120,6 +1139,8 @@ public:
     std::vector<std::vector<int>> colFound, colVictims;
     std::vector<std::vector<std::string>> colRows;
     std::vector<std::string> collisionRows;  // collisions.csv
+    void updateMaxBrakeDist(Lane& lane) const noexcept;
+    void setLaneSpeed(int index, double speed, bool modified) noexcept;
     void updateMaxBrakeDist();
 
     std::vector<int> pending;   // vehicles waiting for insertion (depart order)
@@ -1594,7 +1615,8 @@ public:
     bool freeInsertion(int v, int lane, double speed, bool departure = false);
 
     // teleports and parking (transfer.cpp)
-    void transferAdd(int v, bool parking);
+    void transferAdd(int v, bool parking, const char* reason);
+    void writeTransferEvent(int v, const char* event, const char* reason = nullptr);
     void checkTransfers();
 
     // vehicle routing (routing.cpp)
@@ -1763,6 +1785,7 @@ public:
     std::unordered_map<std::string, int> rerouterIdx;
     std::vector<std::vector<int>> laneRerouters;  // lane move reminders
     void parseRerouterLine(const std::vector<std::string>& tok);
+    bool sceneHasSpeedSigns = false;  // immutable scene fact, survives clearing the parsed input
     std::vector<std::vector<std::string>> speedSignLines;
     void initSpeedSigns();
     void initRerouters();
@@ -2085,7 +2108,8 @@ public:
         return (net.lanes[lane].stopOffsetClasses & veh[v].vclass) != 0 ? net.lanes[lane].stopOffset : 0;
     }
     void computeEdgeLevels();
-    void changeLanes();
+    void refreshLaneChangeChecks(const std::vector<int>& edges);
+    void changeLanes(const std::vector<int>* occupied);
     std::vector<int> lcEdgeColor, lcColorRank;   // static color of each lane-changing edge, position in it
     std::vector<std::vector<int>> lcNbr;         // lane-changing edges within the color distance
     std::vector<int> lcSchedPos;                 // stage of each edge in the current phase (-1: none)
@@ -2095,7 +2119,13 @@ public:
     std::atomic<int> lcMaxSpanEdges{0};              // most edges a vehicle occupies at once
     long long nFurtherOverflow = 0;              // lanes beyond the old limit (now retained)
     void checkLCSchedule(int v);
-    std::vector<int> lcOccupied;                 // lanes with vehicles at the start of the phase
+    std::vector<int> lcOccupied;                 // fallback after a collision or a reordered scan
+    struct LaneChangeWork {
+        std::vector<std::vector<int>> lanes;
+        std::vector<DetEvent> detectors;
+        std::vector<int> changed;
+    };
+    std::vector<LaneChangeWork> lcWork;          // per task, reused after the stage barrier
     std::vector<char> lcEdgeMark;
     void updatePartials(const std::vector<int>& changed, std::vector<int>& affected);
     std::vector<int> bruttoSnapLanes;
@@ -2110,8 +2140,8 @@ public:
     void applyLCMessage(const LCMessage& m);
     double lcDistToLaneEnd(int v) const;
 
-    // runtime edits (edit.cpp). Requests are queued from any thread and applied
-    // single-threaded at the start of the next step, before any parallel phase.
+    // Runtime edits (edit.cpp). Only the simulation owner may queue and apply
+    // edits, between steps or at step start before any parallel phase.
     struct EditRequest {
         enum Kind { LANE_SPEED, LANE_PERMISSIONS, TLS_PROGRAM, EDGE_REFRESH } kind;
         int target;
@@ -2125,6 +2155,13 @@ public:
     std::vector<std::pair<Time, EditRequest>> scheduledEdits;  // --edits file, by time
     size_t nextScheduledEdit = 0;
     long long seenNetVersion = 0;
+    std::shared_ptr<struct NetworkUpdates> netUpdates;  // absent until explicitly requested
+    void loadNetworkUpdates();
+    void openUpdateLogs();
+    void processNetworkUpdates();
+    void finishNetworkUpdates();
+    bool updateHolds(int v) const;
+    static bool bodiesOverlap(const Shape& a, const Shape& b);
     void loadEdits(const std::string& file, bool restart = false);
     void applyEdits();
 
@@ -2187,7 +2224,10 @@ public:
     void writeXmlPersonTrip(int pi, Time outputTime);
     void writeXmlFcd();
     void writeXmlSummary();
-    std::vector<int> fcdVehicles() const;
+    std::vector<int> fcdVehicles();
+    // Output-only scratch. Vehicle slots keep their ID through a network
+    // publication. Reset this index when replacing demand at a checkpoint.
+    std::vector<int> fcdRank, fcdSlots;
     void writeUnfinishedTrips();
     void removeFromNet(int v, int dwReason = DWR_ARRIVED);
     void releaseVehicle(int v);
@@ -2201,6 +2241,7 @@ public:
     int traceVeh = -1;
     int tracePerson = -1;
     FILE* fcdFile = nullptr;
+    std::ofstream fcdEvents;
     void writeFcd();
     // edge data per lane (normal lanes), summed to edges per interval
     std::vector<double> edSampled, edDist, edWait;

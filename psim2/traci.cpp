@@ -199,6 +199,7 @@ void TraciSession::command(int cmd, Reader& in, Writer& out) {
         }
         status(out, cmd);
     } else if (cmd == tc::CMD_SET_TL_VARIABLE || cmd == tc::CMD_SET_LANE_VARIABLE ||
+               cmd == tc::CMD_SET_EDGE_VARIABLE ||
                cmd == tc::CMD_SET_ROUTE_VARIABLE || cmd == tc::CMD_SET_VEHICLE_VARIABLE) {
         int var = in.byte();
         auto id = in.string();

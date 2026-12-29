@@ -16,6 +16,20 @@ subscriptions and last-step notifications. Subscribe again after resetting.
 A failed decode leaves the current episode in place. A reset keeps open streams.
 It cannot undo output already written to a file.
 
+## Network updates
+
+Ordinary runs use native format 3. A history of [network updates](NET_UPDATES.md)
+uses format 4. This includes an embedded session that has changed a permanent
+lane attribute. Keep the original scene, the schedule and converted candidate
+files for a restart. The older experimental network prototype used a different
+layout under the number 3. Its network images cannot be loaded here.
+
+A native `--edits` file supplied on restart resolves lane names against
+the restored graph. Earlier events are skipped. The engine compares ordered
+same-time batches with the saved queue. Re-reading an existing batch leaves
+it in place. A new batch runs after the saved commands at that time, including
+repeated assignments such as 2, 8, 2 m/s.
+
 ## Scheduling and restart
 
 - A named time is the start of the step before its events. Use comma-separated

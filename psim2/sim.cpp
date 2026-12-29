@@ -6,6 +6,8 @@
 // movements, register junction approaches, execute movements, lane
 // changing, insertion, teleport/parking transfers.
 #include <cfloat>
+#include <charconv>
+#include <numeric>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -430,6 +432,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
     } else if (k == "REROUTER" || k.rfind("RR", 0) == 0) {
         parseRerouterLine(tok);
     } else if (k == "VSS") {
+        sceneHasSpeedSigns = true;
         speedSignLines.push_back(tok);  // after the network
     } else if (k == "XMLLOAD") {
         const LoadBatch batch{sceneInteger<Time>(tok[1]), sceneInteger(tok[2]), sceneInteger(tok[3])};
@@ -532,7 +535,10 @@ void Sim::load(const std::string& file) {
             j = k;
         }
     }
-    if (!opt.interactive() && !opt.state.scheduled()) std::unordered_map<std::string, int>().swap(routeIdx);
+    // A publication needs the distinction between named and vehicle-private
+    // routes even when neither snapshots nor a TraCI client are enabled.
+    if (!opt.interactive() && !opt.state.scheduled() && opt.netUpdatesFile.empty())
+        std::unordered_map<std::string, int>().swap(routeIdx);
     // MSNet::addStoppingPlace: named stopping places (train stops count as bus stops)
     for (int b = 0; b < (int)busStops.size(); ++b) {
         if (!busStops[b].name.empty()) {
@@ -609,9 +615,11 @@ void Sim::load(const std::string& file) {
     }
     fileVehicles = veh.size();
     scheduledVehicles = fileVehicles - nTriggeredDepart;
-    if (!opt.editsFile.empty()) {
+    // On restart resolve lane IDs once, against the restored graph.
+    if (!opt.editsFile.empty() && opt.state.load.empty()) {
         loadEdits(opt.editsFile);
     }
+    if (!opt.netUpdatesFile.empty()) loadNetworkUpdates();
     initSpeedSigns();
     initRerouters();
     initRouting();
@@ -881,7 +889,11 @@ void Sim::setJunctionApproaches() {
         }
         for (int l : touched) {
             std::vector<Approach>& a = approaching[l];
-            if (a.size() > 1) {
+            // Consecutive chunks often produce strictly increasing IDs.
+            // Equality still needs stable de-duplication on looped routes.
+            if (a.size() > 1 && std::adjacent_find(a.begin(), a.end(), [](const Approach& x, const Approach& y) {
+                    return x.veh >= y.veh;
+                }) != a.end()) {
                 // a vehicle's own registrations keep their drive-item order (appended by one chunk)
                 std::stable_sort(a.begin(), a.end(), [](const Approach& x, const Approach& y) { return x.veh < y.veh; });
                 a.erase(std::unique(a.begin(), a.end(), [](const Approach& x, const Approach& y) { return x.veh == y.veh; }), a.end());
@@ -996,7 +1008,7 @@ void Sim::executeMovements() {
                 r5 = constraint < 0 || !opt.removeConstraint;
             }
         }
-        if (r1 || r3 || r4 || r5) {
+        if ((r1 || r3 || r4 || r5) && !(netUpdates && updateHolds(firstNotStopped))) {
             const int v = firstNotStopped;
             const bool wrongLane = !appropriate(lane, v);
             const int link = succLinkSec(v, 1, lane, bestContinuation(v));
@@ -1239,14 +1251,14 @@ void Sim::integrate() {
         }
         for (int v : L.parked) {
             if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Leave);
-            transferAdd(v, !veh[v].jumping);
+            transferAdd(v, !veh[v].jumping, "jump");
         }
         if (L.teleportVeh >= 0) {
             const int v = L.teleportVeh;
             if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Teleport);
+            const char* cause = L.teleportBlocked ? "blocked" : L.teleportReason == 'w' ? "wrong lane"
+                                : L.teleportReason == 'y' ? "yield" : "jam";
             if (opt.sumoMode && !opt.noWarnings) {
-                const char* cause = L.teleportBlocked ? "blocked" : L.teleportReason == 'w' ? "wrong lane"
-                                    : L.teleportReason == 'y' ? "yield" : "jam";
                 const char* limit = L.teleportLimit == 'd' ? ", disconnected" : L.teleportLimit == 'b' ? ", bidi"
                                     : L.teleportLimit == 'r' ? ", railSignal" : "";
                 std::fprintf(stderr, "Warning: Teleporting vehicle '%s'; waited too long (%s%s), lane='%s', time=%s.\n",
@@ -1265,6 +1277,7 @@ void Sim::integrate() {
                 // even when the vehicle is removed before the last edge.
                 ++nTeleported;
                 ++veh[v].nTeleports;
+                writeTransferEvent(v, "removed", cause);
                 veh[v].routeLength += veh[v].arrivalPos;
                 removeFromNet(v, DWR_TELEPORT_ARRIVED);
                 veh[v].lf.clear();
@@ -1275,7 +1288,7 @@ void Sim::integrate() {
                 releaseVehicle(v);
                 nArrived++;
             } else {
-                transferAdd(v, false);
+                transferAdd(v, false, cause);
             }
         }
     }
@@ -1451,6 +1464,7 @@ void Sim::stepOnce() {
         pendingEdits.push_back(scheduledEdits[nextScheduledEdit++].second);
     }
     applyEdits();
+    if (netUpdates) processNetworkUpdates();
     tlsStep();
     if (!accessEvents.empty()) {
         processAccessEnds(now);  // MSPersonStage_Access::ProceedCmd: overdue begin-of-step events come first
@@ -1534,9 +1548,9 @@ void Sim::stepOnce() {
     double t4 = nowSec();
     integrate();
     noticeClosings();
-    detectCollisions("move");  // MSNet::STAGE_MOVEMENTS
+    const auto* occupied = detectCollisions("move");  // MSNet::STAGE_MOVEMENTS
     double t5 = nowSec();
-    changeLanes();  // keeps the partial occupants up to date (updatePartials)
+    changeLanes(occupied);  // keeps the partial occupants up to date (updatePartials)
     detectCollisions("laneChange");  // MSNet::STAGE_LANECHANGE
     personCheckWaiting();
     double t6 = nowSec();
@@ -1550,10 +1564,16 @@ void Sim::stepOnce() {
     rebuildPartials();
     adaptEdgeWeights();  // MSRoutingEngine::adaptEdgeEfforts, an end-of-step event
     double t7 = nowSec();
-    if (fcdFile != nullptr) {
-        writeFcd();
+    // MSFCDExport samples on the absolute device clock, including empty frames.
+    const bool sampleFcd = (fcdFile || xmlFcd.file || pfcdFile) && opt.fcdDue(now);
+    if (sampleFcd && fcdEvents.is_open()) {
+        // A FIFO reader that sees this frame can read all of its transfer
+        // events from the companion file, including same-step reinsertion.
+        fcdEvents.flush();
+        if (!fcdEvents) throw std::runtime_error("cannot flush FCD events");
     }
-    if (xmlFcd.file) writeXmlFcd();
+    if (sampleFcd && fcdFile) writeFcd();
+    if (sampleFcd && xmlFcd.file) writeXmlFcd();
     // Project the actual file order on the reporting clock only. The simulation
     // preloads the demand and need not change its routing or insertion order.
     if (!xmlLoads.empty()) {
@@ -1565,9 +1585,7 @@ void Sim::stepOnce() {
     if (xmlPersonSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0))
         writeXmlPersonSummary();
     if (xmlSummary.file && (opt.xmlSummaryPeriod <= 0 || (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod == 0)) writeXmlSummary();
-    if (pfcdFile != nullptr) {
-        writePersonFcd();
-    }
+    if (sampleFcd && pfcdFile) writePersonFcd();
     if (lcFile != nullptr || xmlChanges.file) {
         flushLaneChanges();
     }
@@ -1711,11 +1729,13 @@ void Sim::writeSummaryRow() {
 }
 
 // MSLane::getMaximumBrakeDist for all lanes
+void Sim::updateMaxBrakeDist(Lane& lane) const noexcept {
+    const double maxSpeed = lane.speed * maxSpeedFactor;
+    lane.maxBrakeDist = std::min(maxSpeed * maxSpeed * 0.5 / minDecel + maxMinGap, 1000.0);
+}
+
 void Sim::updateMaxBrakeDist() {
-    for (Lane& l : net.lanes) {
-        const double maxSpeed = l.speed * maxSpeedFactor;
-        l.maxBrakeDist = std::min(maxSpeed * maxSpeed * 0.5 / minDecel + maxMinGap, 1000.0);
-    }
+    for (Lane& lane : net.lanes) updateMaxBrakeDist(lane);
 }
 
 // MSVehicleControl::vehicleDeparted (first insertion only)
@@ -1732,33 +1752,94 @@ void Sim::vehicleDeparted(int v) {
     }
 }
 
-std::vector<int> Sim::fcdVehicles() const {
-    // like SUMO's fcd-output, parking vehicles are written at their stop (speed 0 after the first parking step)
+std::vector<int> Sim::fcdVehicles() {
+    // Like SUMO, include vehicles parked at a stop, but never a teleport in transit.
     std::vector<int> vs(running.begin(), running.end());
     for (int v : transfer) {
-        if (veh[v].status == VehStatus::PARKING) {
-            vs.push_back(v);
-        }
+        if (veh[v].status == VehStatus::PARKING) vs.push_back(v);
     }
-    std::sort(vs.begin(), vs.end(), [&](int a, int b) { return veh[a].id < veh[b].id; });
+    const auto byId = [&](int a, int b) { return veh[a].id < veh[b].id; };
+    // For sparse traffic avoid scanning the entire day's demand. Interactive
+    // sessions can add vehicles at each step, so they sort only the visible set.
+    constexpr size_t sparseRatio = 8;
+    if (opt.interactive() || vs.size() * sparseRatio < veh.size()) {
+        std::sort(vs.begin(), vs.end(), byId);
+        return vs;
+    }
+    if (fcdRank.size() != veh.size()) {
+        fcdSlots.resize(veh.size());
+        std::iota(fcdSlots.begin(), fcdSlots.end(), 0);
+        std::sort(fcdSlots.begin(), fcdSlots.end(), byId);
+        fcdRank.resize(veh.size());
+        for (size_t i = 0; i < veh.size(); ++i) fcdRank[fcdSlots[i]] = static_cast<int>(i);
+        std::fill(fcdSlots.begin(), fcdSlots.end(), -1);
+    }
+    for (int v : vs) fcdSlots[fcdRank[v]] = v;
+    size_t count = 0;
+    for (int& v : fcdSlots) {
+        if (v < 0) continue;
+        vs[count++] = v;
+        v = -1;
+    }
+    if (count != vs.size()) throw std::logic_error("duplicate FCD vehicle slot");
     return vs;
 }
 
+namespace {
+// As with %.*f, a negative precision selects the default of six digits.
+void appendFixed(std::string& out, double value, int precision) {
+    char field[64];
+    auto result = std::to_chars(field, field + sizeof(field), value, std::chars_format::fixed,
+                                precision < 0 ? 6 : precision);
+    if (result.ec == std::errc{}) {
+        out.append(field, result.ptr);
+        return;
+    }
+    // Preserve unusually long native precision settings without truncation.
+    const int size = std::snprintf(nullptr, 0, "%.*f", precision, value);
+    if (size < 0) throw std::runtime_error("cannot format FCD number");
+    const size_t pos = out.size();
+    out.resize(pos + size);
+    std::snprintf(out.data() + pos, size_t(size) + 1, "%.*f", precision, value);
+}
+}  // namespace
+
 void Sim::writeFcd() {
     const auto vs = fcdVehicles();
+    if (vs.empty()) return;
     static const int precision = getenv("PSIM2_FCD_PRECISION") != nullptr ? std::atoi(getenv("PSIM2_FCD_PRECISION")) : 2;
+    std::string time;
+    appendFixed(time, STEPS2TIME(now), sumoPrecision());
+    time += ',';
+    // Keep the batch bounded even when the consumer is a slow FIFO reader.
+    constexpr size_t batchBytes = 64 * 1024;
+    std::string buffer;
+    buffer.reserve(batchBytes);
+    auto write = [&] {
+        if (std::fwrite(buffer.data(), 1, buffer.size(), fcdFile) != buffer.size())
+            throw std::runtime_error("cannot write fcd.csv");
+        buffer.clear();
+    };
     for (int v : vs) {
+        const Kin& k = kin[v];
+        buffer += time;
+        buffer += veh[v].id;
+        buffer += ',';
+        buffer += net.lanes[k.lane].id;
+        buffer += ',';
+        appendFixed(buffer, k.pos, precision);
+        buffer += ',';
+        appendFixed(buffer, k.speed, precision);
         if (sublane) {
-            std::fprintf(fcdFile, "%.*f,%s,%s,%.*f,%.*f,%.*f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
-                         precision, kin[v].pos, precision, kin[v].speed, precision, kin[v].posLat);
-        } else {
-            std::fprintf(fcdFile, "%.*f,%s,%s,%.*f,%.*f\n", DELTA_T % 10 ? 3 : 2, STEPS2TIME(now), veh[v].id.c_str(), net.lanes[kin[v].lane].id.c_str(),
-                         precision, kin[v].pos, precision, kin[v].speed);
+            buffer += ',';
+            appendFixed(buffer, k.posLat, precision);
         }
+        buffer += '\n';
+        if (buffer.size() >= batchBytes) write();
     }
+    if (!buffer.empty()) write();
 }
 
-// time2string of SUMO (output precision 2): a time in seconds as milliseconds (TIME2STEPS), rounded half up
 std::string formatSumoTime(double seconds) {
     long long ms = (long long)(seconds * 1000. + (seconds >= 0 ? 0.5 : -0.5));
     const bool neg = ms < 0;
@@ -1900,6 +1981,8 @@ void Sim::beginRun() {
         opt.state.offsetSet = false;
         opt.state.remove.clear();
     }
+    // A failed restore must not replace an earlier receipt or event log.
+    if (netUpdates || opt.fcdEvents) openUpdateLogs();
     runStarted = nowSec();
 }
 
@@ -1931,6 +2014,11 @@ void Sim::run() {
 }
 
 void Sim::finishRun() {
+    if (netUpdates) finishNetworkUpdates();
+    if (fcdEvents.is_open()) {
+        fcdEvents.close();
+        if (fcdEvents.fail()) throw std::runtime_error("cannot finish FCD events");
+    }
     if (sensors.hasOutputs()) sensors.flush(*this, now, true);
     if (xmlSummary.file && opt.xmlSummaryPeriod > 0 && (now - TIME2STEPS(opt.begin)) % opt.xmlSummaryPeriod != 0) writeXmlSummary();
     // MSNet::closeSimulation closes unfinished people before statistics
@@ -1948,7 +2036,10 @@ void Sim::finishRun() {
     if (step > 0) { --step; now -= DELTA_T; }
     const double wall = nowSec() - runStarted;
     if (fcdFile != nullptr) {
-        std::fclose(fcdFile);
+        const bool failed = std::ferror(fcdFile) != 0;
+        const int closed = std::fclose(fcdFile);
+        fcdFile = nullptr;
+        if (failed || closed) throw std::runtime_error("cannot finish fcd.csv");
     }
     if (pfcdFile != nullptr) {
         std::fclose(pfcdFile);

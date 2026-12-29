@@ -1,6 +1,7 @@
 // Checked primitive fields in the line-oriented scene format.
 #pragma once
 
+#include "common.hpp"
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -18,6 +19,24 @@ inline double sceneNumber(const std::string& s, const char* field = "number") {
         throw std::runtime_error(std::string("invalid ") + field + " '" + s + "'");
     }
     return value;
+}
+
+// SUMO times accept seconds or [days:]hours:minutes:seconds. Round once in milliseconds.
+inline Time optionTime(std::string value, const char* field) {
+    double factor = 1, result = 0;
+    const bool negative = !value.empty() && value.front() == '-';
+    if (negative) value.erase(0, 1);
+    for (int i = 0; ; ++i) {
+        const size_t colon = value.rfind(':');
+        double v = sceneNumber(value.substr(colon == std::string::npos ? 0 : colon + 1), field);
+        if (i > 3 || v < 0) throw std::runtime_error(std::string("invalid ") + field);
+        result += v * factor;
+        if (colon == std::string::npos) break;
+        factor *= i == 2 ? 24 : 60;
+        value.resize(colon);
+    }
+    if (!(result <= 9e12)) throw std::runtime_error(std::string(field) + " out of range");
+    return TIME2STEPS(negative ? -result : result);
 }
 
 template<class T = int>

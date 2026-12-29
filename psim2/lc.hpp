@@ -398,7 +398,7 @@ struct LaneChanger : Sim::LiveLanes {
         if (!allowsChanging) {
             return false;
         }
-        const int vc = s.veh[veh(ch[candi])].vclass;
+        const SVCPermissions vc = s.veh[veh(ch[candi])].vclass;
         const Lane& cur = net.lanes[ch[candi].lane];
         if (direction == -1) {
             return ch[candi].mayChangeRight && net.lanes[ch[candi - 1].lane].allows(vc) && (cur.changeRight & vc) == vc;
@@ -1655,7 +1655,7 @@ struct LaneChanger : Sim::LiveLanes {
             return true;
         }
         const int dir = laneOffset > 0 ? 1 : -1;
-        const int vc = s.veh[v].vclass;
+        const SVCPermissions vc = s.veh[v].vclass;
         const int neigh = net.parallel(laneOf(v), laneOffset);
         if (neigh < 0) {
             return false;

@@ -160,6 +160,19 @@ class TestSumoCases(unittest.TestCase):
                 self.compare(build, single if "allway" in kind else TRAFFIC, off, "--time-to-teleport", "-1")
 
     # ---------------------------------------------------------------- lanes and stops
+    def test_custom_vehicle_classes(self):
+        # Enter on the right. Only the left lane continues through the middle
+        # road for each custom class, so both route planning and changing matter.
+        def build(folder):
+            road(folder, '<lane index="0" disallow="custom1 custom2"/>', lanes=2)
+
+        for vehicle_class in ("custom1", "custom2"):
+            with self.subTest(vclass=vehicle_class):
+                route = (f'<routes><vType id="c" vClass="{vehicle_class}" {STILL}/>'
+                         '<vehicle id="probe" type="c" depart="0" departLane="0" departSpeed="10">'
+                         '<route edges="beg middle end"/></vehicle></routes>')
+                self.compare(build, route, "", "--time-to-teleport", "5", at_least=40)
+
     def test_lane_change_permissions(self):
         """changeLeft and changeRight, with traffic on the right and on the left"""
         ban = '<lane index="0" changeLeft="truck"/><lane index="1" changeRight="truck" changeLeft="truck passenger"/>'

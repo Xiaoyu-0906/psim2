@@ -19,23 +19,6 @@ std::vector<std::string> split(std::string value) {
     if (result.empty() || value.back() == ',') throw std::runtime_error("empty state option");
     return result;
 }
-Time seconds(std::string value) {
-    double factor = 1, result = 0;
-    const bool negative = !value.empty() && value.front() == '-';
-    if (negative) value.erase(0, 1);
-    for (int i = 0; ; ++i) {
-        const size_t colon = value.rfind(':');
-        double v = sceneNumber(value.substr(colon == std::string::npos ? 0 : colon + 1), "state time");
-        if (i > 3 || v < 0) throw std::runtime_error("invalid state time");
-        result += v * factor;
-        if (colon == std::string::npos) break;
-        factor *= i == 2 ? 24 : 60;
-        value.resize(colon);
-    }
-    if (!(result <= 9e12)) throw std::runtime_error("state time out of range");
-    return TIME2STEPS(negative ? -result : result);
-}
-
 void publishFile(const std::string& path, const std::string& contents) {
     if (path.empty() || path.find('\0') != std::string::npos) throw std::runtime_error("invalid state path");
     std::string tmp = path + ".tmp.XXXXXX";
@@ -65,13 +48,13 @@ void publishFile(const std::string& path, const std::string& contents) {
 void StateOptions::parse(const std::string& name, const std::string& value) {
     if (name == "--save-state.times") {
         for (const auto& t : split(value)) {
-            try { times.push_back(seconds(t)); }
+            try { times.push_back(optionTime(t, "state time")); }
             catch (const std::runtime_error&) {
                 throw std::runtime_error("Invalid time '" + t + "' for option 'save-state.times'. Invalid Number Format (double) " + t);
             }
         }
     } else if (name == "--save-state.files") files = split(value);
-    else if (name == "--save-state.period") period = seconds(value);
+    else if (name == "--save-state.period") period = optionTime(value, "state time");
     else if (name == "--save-state.period.keep") keep = sceneInteger(value);
     else if (name == "--save-state.prefix") prefix = value;
     else if (name == "--save-state.suffix") suffix = value;
@@ -80,7 +63,7 @@ void StateOptions::parse(const std::string& name, const std::string& value) {
         precisionSet = true;
         if (precision < 0 || precision > 17) throw std::runtime_error("state precision must be 0 to 17");
     } else if (name == "--load-state") load = value;
-    else if (name == "--load-state.offset") { offset = seconds(value); offsetSet = true; }
+    else if (name == "--load-state.offset") { offset = optionTime(value, "state time"); offsetSet = true; }
     else if (name == "--load-state.remove-vehicles") remove = split(value);
     else throw std::runtime_error("unknown option " + name);
 }
@@ -104,7 +87,7 @@ void Sim::scheduledState() {
 }
 
 void Sim::saveState(const std::string& path) {
-    for (const auto& output : {stateScene, opt.xmlFcdPath, opt.xmlTripPath, opt.xmlSummaryPath, opt.xmlRoutePath,
+    for (const auto& output : {stateScene, opt.editsFile, opt.netUpdatesFile, opt.netReceiptsFile, opt.xmlFcdPath, opt.xmlTripPath, opt.xmlSummaryPath, opt.xmlRoutePath,
                                opt.xmlStatisticsPath, opt.xmlStopPath, opt.xmlChangePath, opt.xmlPersonSummaryPath}) {
         std::error_code ec;
         if (!output.empty() && fs::equivalent(path, output, ec))
@@ -115,9 +98,7 @@ void Sim::saveState(const std::string& path) {
         if (fs::equivalent(path, file.first, ec)) throw std::runtime_error("state path conflicts with measurement " + path);
     }
     if (!opt.sumoMode) {
-        for (const auto* name : {"fcd.csv", "fcd.csv.gz", "personfcd.csv", "personfcd.csv.gz", "tripinfo.csv",
-                                 "stopinfo.csv", "personinfo.csv", "collisions.csv", "summary.txt", "summary.csv",
-                                 "edgedata.csv", "lanechange.csv", "lanechange.csv.gz", "deadlocks.xml"}) {
+        for (const auto* name : Options::nativeOutputs) {
             if (fs::absolute(path).lexically_normal() == fs::absolute(opt.outPrefix + name).lexically_normal())
                 throw std::runtime_error("state path conflicts with native output " + path);
         }

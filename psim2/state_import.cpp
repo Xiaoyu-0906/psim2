@@ -355,6 +355,7 @@ void readXml(Sim& s, const std::string& data, const std::string& path) {
         restore(s, doc.image, doc.time, doc.header);
         return;
     }
+    check(!s.netUpdates, "cannot bind a foreign snapshot to network updates");
     Options options = s.opt;
     options.threads = 1;
     options.begin = 0;

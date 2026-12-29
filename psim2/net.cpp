@@ -63,6 +63,13 @@ SVCPermissions vclassFromName(const std::string& name) {
             return 1LL << i;
         }
     }
+    // Historic SUMO vClass names accepted by SUMOVehicleClass.cpp.
+    static const std::map<std::string, SVCPermissions> aliases = {
+        {"public_emergency", VC_EMERGENCY}, {"public_authority", VC_AUTHORITY}, {"public_army", VC_ARMY},
+        {"public_transport", VC_BUS}, {"transport", VC_TRUCK}, {"lightrail", VC_TRAM},
+        {"cityrail", VC_RAIL_URBAN}, {"rail_slow", VC_RAIL}};
+    const auto it = aliases.find(name);
+    if (it != aliases.end()) return it->second;
     throw std::runtime_error("unknown vehicle class " + name);
 }
 
@@ -596,40 +603,63 @@ void Network::computeAllowedLanes() {
 
 // MSEdge::rebuildAllowedTargets (myAllowedTargets, or myOrigAllowedTargets with the original permissions)
 void Network::computeAllowedSets(std::vector<std::vector<AllowedSet>>& into, bool original) const {
+    into.assign(edges.size(), {});
+    for (int e = 0; e < int(edges.size()); ++e) computeAllowedEdge(e, into[e], original);
+}
+
+// A link reads just its source, destination and via lane. finish() registers
+// the source edge in both predecessor lists, including the internal lanes.
+void Network::refreshPermissions(const std::vector<int>& affectedEdges) {
+    for (int e : affectedEdges) {
+        for (int lane : edges[e].lanes) for (int index : lanes[lane].links) {
+            Link& k = links[index];
+            // Retain already granted movements when temporarily closing a lane.
+            k.permissions |= lanes[lane].permissions & lanes[k.lane].permissions
+                             & (k.via < 0 ? VC_ALL : lanes[k.via].permissions);
+        }
+    }
+    // The transition into or out of transient closures creates or drops the
+    // second lookup table for routing mode 8. Keep that path synchronized.
+    if (haveTransientPermissions || !permissionChanges.empty()) {
+        computeAllowedLanes();
+        return;
+    }
+    for (int e : affectedEdges) computeAllowedEdge(e, myAllowed[e], false);
+}
+
+void Network::computeAllowedEdge(int e, std::vector<AllowedSet>& into, bool original) const {
+    into.clear();
     auto allows = [&](int lane, SVCPermissions vclass) {
         return ((original ? lanes[lane].origPermissions : lanes[lane].permissions) & vclass) == vclass;
     };
-    into.assign(edges.size(), {});
-    for (int e = 0; e < (int)edges.size(); ++e) {
-        std::vector<int> dests;
-        for (int lane : edges[e].lanes) {
-            for (int l : lanes[lane].links) {
-                const int d = lanes[links[l].lane].edge;
-                if (std::find(dests.begin(), dests.end(), d) == dests.end()) {
-                    dests.push_back(d);
-                }
+    std::vector<int> dests;
+    for (int lane : edges[e].lanes) {
+        for (int l : lanes[lane].links) {
+            const int d = lanes[links[l].lane].edge;
+            if (std::find(dests.begin(), dests.end(), d) == dests.end()) {
+                dests.push_back(d);
             }
         }
-        for (int d : dests) {
-            for (SVCPermissions vclass = usedIgnoring ? 0 : 1; vclass <= VC_CUSTOM2; vclass = vclass == 0 ? 1 : vclass << 1) {
-                if (vclass != 0 && (usedClasses & vclass) == 0) {
+    }
+    for (int d : dests) {
+        for (SVCPermissions vclass = usedIgnoring ? 0 : 1; vclass <= VC_CUSTOM2; vclass = vclass == 0 ? 1 : vclass << 1) {
+            if (vclass != 0 && (usedClasses & vclass) == 0) {
+                continue;
+            }
+            AllowedSet a{d, vclass, {}};
+            for (int lane : edges[e].lanes) {
+                if (!allows(lane, vclass)) {
                     continue;
                 }
-                AllowedSet a{d, vclass, {}};
-                for (int lane : edges[e].lanes) {
-                    if (!allows(lane, vclass)) {
-                        continue;
-                    }
-                    for (int l : lanes[lane].links) {
-                        const Link& k = links[l];
-                        if (lanes[k.lane].edge == d && allows(k.lane, vclass) && (k.via < 0 || allows(k.via, vclass))) {
-                            a.lanes.push_back(lane);
-                            break;
-                        }
+                for (int l : lanes[lane].links) {
+                    const Link& k = links[l];
+                    if (lanes[k.lane].edge == d && allows(k.lane, vclass) && (k.via < 0 || allows(k.via, vclass))) {
+                        a.lanes.push_back(lane);
+                        break;
                     }
                 }
-                into[e].push_back(std::move(a));
             }
+            into.push_back(std::move(a));
         }
     }
 }

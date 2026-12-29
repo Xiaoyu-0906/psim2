@@ -393,8 +393,8 @@ device.bluelight.mingapfactor	FLOAT		unsupported	1	bluelight_device
 device.fcd.probability	FLOAT		unsupported	-1	fcd_device
 device.fcd.explicit	STR[]	device.fcd.knownveh	unsupported		fcd_device
 device.fcd.deterministic	BOOL		unsupported	false	fcd_device
-device.fcd.begin	STR		unsupported	-1	fcd_device
-device.fcd.period	STR		unsupported	0	fcd_device
+device.fcd.begin	STR		engine	-1	fcd_device
+device.fcd.period	STR		engine	0	fcd_device
 device.fcd.radius	FLOAT		unsupported	0	fcd_device
 person-device.fcd.probability	FLOAT		unsupported	-1	fcd_device
 person-device.fcd.explicit	STR[]	person-device.fcd.knownveh	unsupported		fcd_device

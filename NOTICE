@@ -72,7 +72,11 @@ The numeric constants in psim2/traci_constants.hpp are generated from SUMO
 implementation follows the API 22 protocol and libsumo domain semantics.
 Lane and edge measurements, signal control and vehicle state queries in
 traci.cpp and traci_domains.cpp use the corresponding libsumo domains,
-including InductionLoop, TrafficLight and Simulation. The signal comparison
+including Lane, Edge, InductionLoop, TrafficLight and Simulation.
+Lane permissions and class names follow libsumo/Lane.cpp, libsumo/Edge.cpp,
+microsim/MSLane.cpp and utils/common/SUMOVehicleClass.cpp. The trajectory
+sampling clock follows microsim/output/MSFCDExport.cpp and
+microsim/devices/MSDevice_FCD.cpp (Eclipse SUMO 1.28.0, DLR, EPL-2.0). The signal comparison
 in tools/signal_episode.py and tools/tracicheck.py uses the default
 observation and reward equations from sumo-rl. Its license notice follows.
 

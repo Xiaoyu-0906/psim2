@@ -76,6 +76,53 @@ class ControlTest(unittest.TestCase):
     def test_reference(self):
         self.assertEqual(self.trace(HOME / "bin/sumo"), self.trace(LAUNCHER))
 
+    def test_lane_and_edge_permissions(self):
+        def run(binary):
+            trace = []
+            with session(binary, ["-c", EXAMPLE / "scene.sumocfg", "--no-warnings", "--no-step-log"]) as c:
+                edge = "A1B1"
+                lanes = sorted(k for k in c.lane.getIDList() if k.startswith(edge + "_"))
+                self.assertTrue(lanes)
+                for domain, target in [(c.lane, lanes[0]), (c.edge, edge)]:
+                    for setter, classes in [(domain.setAllowed, ["bus", "passenger"]),
+                                            (domain.setAllowed, []), (domain.setDisallowed, ["passenger"]),
+                                            (domain.setDisallowed, ["all"]), (domain.setAllowed, ["public_transport"]),
+                                            (domain.setDisallowed, []), (domain.setAllowed, ["all"])]:
+                        setter(target, classes)
+                        trace.append([(c.lane.getAllowed(k), c.lane.getDisallowed(k)) for k in lanes])
+                    domain.setMaxSpeed(target, 3.5)
+                    trace.append([c.lane.getMaxSpeed(k) for k in lanes])
+                if binary == LAUNCHER:
+                    before = c.lane.getAllowed(lanes[0])
+                    with self.assertRaisesRegex(traci.TraCIException, "unknown vehicle class"):
+                        c.edge.setAllowed(edge, ["bus", "no-such-class"])
+                    self.assertEqual(c.lane.getAllowed(lanes[0]), before)
+                for _ in range(15):
+                    c.simulationStep()
+                    trace.append([(k, c.vehicle.getLaneID(k), round(c.vehicle.getSpeed(k), 6))
+                                  for k in sorted(c.vehicle.getIDList())])
+            return trace
+        self.assertEqual(run(HOME / "bin/sumo"), run(LAUNCHER))
+
+    def test_reference_edit_plan_restores_original_access(self):
+        import editcheck
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            scenes.road(folder, '<lane index="1" allow="passenger custom2 emergency"/>', lanes=2)
+            route = folder / "route.xml"
+            # The most-used single-lane edge must be skipped, not guessed to have lane 1.
+            route.write_text('<routes><route id="a" edges="beg up middle end"/>'
+                             '<route id="b" edges="middle up end beg"/></routes>')
+            self.assertEqual(editcheck.edit_lanes(folder / "net.xml", route), ("middle_0", "end_1"))
+            with session(HOME / "bin/sumo", ["-n", folder / "net.xml", "--no-step-log"]) as c:
+                actions = editcheck.edit_plan(c.lane, "beg_0", "middle_1")
+                self.assertEqual(actions[2][-1], "20.0")
+                self.assertEqual(actions[3][-1], "emergency,passenger,custom2")
+                for _, kind, lane, value in actions:
+                    editcheck.apply(c.lane, kind, lane, value)
+                self.assertEqual(c.lane.getAllowed("middle_1"), ("emergency", "passenger", "custom2"))
+                self.assertEqual(c.lane.getMaxSpeed("beg_0"), 20.0)
+
     def test_imported_programs(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = ET.parse(EXAMPLE / "road.net.xml")

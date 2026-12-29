@@ -1,5 +1,6 @@
 // Engine argument parsing for both the standalone binary and the optional library.
 #include "options.hpp"
+#include "scene.hpp"
 #include <fstream>
 #include <sstream>
 
@@ -96,6 +97,9 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--ignore-junction-blocker") o.ignoreJunctionBlocker = std::stod(next());
         else if (a == "--time-to-impatience") o.timeToImpatience = std::stod(next());
         else if (a == "--fcd") o.fcd = true;
+        else if (a == "--fcd-events") o.fcdEvents = true;
+        else if (a == "--device.fcd.begin") o.fcdBegin = optionTime(next(), "FCD begin");
+        else if (a == "--device.fcd.period") o.fcdPeriod = optionTime(next(), "FCD period");
         else if (a == "--tripinfo-unfinished") o.tripinfoUnfinished = true;
         else if (a == "--with-taz") o.withTaz = true;
         else if (a == "--stop-output") o.stopOutput = true;
@@ -126,6 +130,8 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--lc-single") o.lcSingle = true;
         else if (a == "--lc-dyncolor") o.lcDynColor = true;
         else if (a == "--edgedata-period") o.edgedataPeriod = std::stod(next());
+        else if (a == "--psim2.net-updates") o.netUpdatesFile = next();
+        else if (a == "--psim2.net-receipts") o.netReceiptsFile = next();
         else if (a == "--edits") o.editsFile = next();
         else if (a == "--extrapolate-departpos") o.extrapolateDepartPos = true;
         else if (a == "--summary-period") o.summaryPeriod = std::stod(next());
@@ -227,6 +233,15 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
     TS = 1.;
     BALLISTIC = false;
     readOptions(o, argc, argv);
+    // MSFrame::checkOptions sets a default only while the option is still
+    // writable. An explicit -1 therefore differs from an omitted origin.
+    if (!std::isfinite(o.begin) || std::abs(o.begin) >= STEPS2TIME(TIME_MAX))
+        throw std::runtime_error("invalid --begin");
+    if (std::none_of(o.given.begin(), o.given.end(), [](const auto& arg) {
+            return arg.front() == "--device.fcd.begin";
+        })) o.fcdBegin = TIME2STEPS(o.begin);
+    if (!o.netReceiptsFile.empty() && o.netUpdatesFile.empty())
+        throw std::runtime_error("--psim2.net-receipts requires --psim2.net-updates");
     if (!o.state.files.empty() && o.state.times.size() != o.state.files.size())
         throw std::runtime_error("Wrong number of state file names!");
     if (o.xmlFcdAcceleration && (o.lateralResolution > 0 || o.laneChangeDuration > 0))

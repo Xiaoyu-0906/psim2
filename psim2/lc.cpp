@@ -390,10 +390,16 @@ void Sim::computeEdgeLevels() {
         lcColorRank[e] = (int)edgesByColor[color[e]].size();
         edgesByColor[color[e]].push_back(e);
     }
-    // MSLaneChanger::postloadInitLC (checkOpened)
     lcCheckOpened.assign(n, 0);
-    for (int e : lcEdges) {
+    refreshLaneChangeChecks(lcEdges);
+}
+
+// MSLaneChanger::postloadInitLC. Permission changes affect checkOpened,
+// but no adjacency, dependency level, coloring or tie breaker.
+void Sim::refreshLaneChangeChecks(const std::vector<int>& edges) {
+    for (int e : edges) {
         const Edge& E = net.edges[e];
+        if (!E.hasLaneChanger) continue;
         bool found = false;
         for (int lane : E.lanes) {
             for (int li : net.lanes[lane].links) {
@@ -448,13 +454,16 @@ static double lcClock() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void Sim::changeLanes() {
+void Sim::changeLanes(const std::vector<int>* occupied) {
     struct AnyOwner {
         explicit AnyOwner(bool on) { cfAnyOwner = on; }
         ~AnyOwner() { cfAnyOwner = false; }
     } anyOwner(opt.sumoOrder);
     const double c0 = lcClock();
-    collectOccupiedLanes(lcOccupied);
+    if (!occupied) {
+        collectOccupiedLanes(lcOccupied);
+        occupied = &lcOccupied;
+    }
     // stages: colors (default), one stage with all edges (--lc-single), levels
     // with vehicles (--lc-levels), or with --sumo-order one edge at a time in the
     // order of SUMO's active-lane list
@@ -499,7 +508,7 @@ void Sim::changeLanes() {
         if (lcEdgeMark.size() != net.edges.size()) {
             lcEdgeMark.assign(net.edges.size(), 0);
         }
-        for (int l : lcOccupied) {
+        for (int l : *occupied) {
             lcEdgeMark[net.lanes[l].edge] = 1;
         }
         std::vector<std::vector<int>> byColor(edgesByColor.size());
@@ -510,7 +519,7 @@ void Sim::changeLanes() {
                 }
             }
         }
-        for (int l : lcOccupied) {
+        for (int l : *occupied) {
             lcEdgeMark[net.lanes[l].edge] = 0;
         }
         if (opt.lcDynColor) {
@@ -613,14 +622,13 @@ void Sim::changeLanes() {
     // tasks concurrently if the footprint test failed or exceeded the old limit.
     const bool serialEdges = nFurtherOverflow != 0 ||
                              nLcScheduleConflicts.load(std::memory_order_relaxed) != conflictsBefore;
-    snapshotBrutto(lcOccupied);
+    snapshotBrutto(*occupied);
     lcCurStage = 0;
     kview = kinSnap.data();
     tLcSched += lcClock() - c0;
     std::vector<std::vector<LCMessage>>& pendingMsgs = lcPending;
-    std::vector<std::vector<std::vector<int>>> newLanes;
-    std::vector<std::vector<DetEvent>> stageDet;
-    std::vector<std::vector<int>> stageChanged;
+    std::vector<int> changed, affected, shadowChanged;
+    std::vector<DetEvent> det;
     nLCStages += (long long)sched.size();
     for (size_t k = 0; k < sched.size(); ++k) {
         const std::vector<int>& todo = sched[k];
@@ -630,9 +638,8 @@ void Sim::changeLanes() {
             }
             pendingMsgs[e].clear();
         }
-        newLanes.resize(todo.size());
-        stageDet.resize(todo.size());
-        stageChanged.resize(todo.size());
+        // Allocate outside the parallel region. Each task writes one slot.
+        if (lcWork.size() < todo.size()) lcWork.resize(todo.size());
         lcCurStage = (int)k;
         pool.setTag(ThreadPool::T_LC);
         pool.parallel_for((int)todo.size(), [&](int i) {
@@ -643,16 +650,17 @@ void Sim::changeLanes() {
             if (sublane) {
                 lcShadowPerEdge[e].clear();
             }
-            stageDet[i].clear();
-            stageChanged[i].clear();
+            auto& work = lcWork[i];
+            work.detectors.clear();
+            work.changed.clear();
             if (latRes > 0) {
-                laneChangeSublaneEdge(e, lcMessages[e], lcEventsPerEdge[e], stageDet[i], stageChanged[i], newLanes[i]);
+                laneChangeSublaneEdge(e, lcMessages[e], lcEventsPerEdge[e], work.detectors, work.changed, work.lanes);
             } else {
-                LaneChanger c(*this, e, lcMessages[e], lcEventsPerEdge[e], stageDet[i], stageChanged[i]);
+                LaneChanger c(*this, e, lcMessages[e], lcEventsPerEdge[e], work.detectors, work.changed);
                 c.laneChange();
-                newLanes[i].resize(c.ch.size());
+                work.lanes.resize(c.ch.size());
                 for (size_t j = 0; j < c.ch.size(); ++j) {
-                    newLanes[i][j].swap(c.ch[j].done);
+                    work.lanes[j].swap(c.ch[j].done);
                 }
             }
         }, serialEdges ? static_cast<int>(todo.size()) : 1);
@@ -661,13 +669,15 @@ void Sim::changeLanes() {
         // state before the phase, used just below)
         lcCurStage = (int)k + 1;
         // vehicles whose further lanes change (before the copies are published)
-        std::vector<int> changed;
+        changed.clear();
         for (size_t i = 0; i < todo.size(); ++i) {
-            changed.insert(changed.end(), stageChanged[i].begin(), stageChanged[i].end());
+            const auto& moved = lcWork[i].changed;
+            changed.insert(changed.end(), moved.begin(), moved.end());
         }
-        std::vector<int> affected;
-        std::vector<int> partialChanged = changed;
+        affected.clear();
+        auto& partialChanged = sublane ? shadowChanged : changed;
         if (sublane) {
+            partialChanged = changed;
             // vehicles whose shadow lanes changed (continuous lane changes)
             for (size_t i = 0; i < todo.size(); ++i) {
                 partialChanged.insert(partialChanged.end(), lcShadowPerEdge[todo[i]].begin(), lcShadowPerEdge[todo[i]].end());
@@ -695,13 +705,13 @@ void Sim::changeLanes() {
             const Edge& edge = net.edges[todo[i]];
             for (size_t j = 0; j < edge.lanes.size(); ++j) {
                 const int l = edge.lanes[j];
-                lanes[l].vehs.swap(newLanes[i][j]);
-                newLanes[i][j].clear();
+                lanes[l].vehs.swap(lcWork[i].lanes[j]);
+                lcWork[i].lanes[j].clear();
                 bruttoSnap[l] = lanes[l].brutto;
                 markBruttoSnap(l);
             }
         }
-        std::vector<DetEvent> det;
+        det.clear();
         for (size_t i = 0; i < todo.size(); ++i) {
             const int e = todo[i];
             if (trackActiveList) {
@@ -723,7 +733,7 @@ void Sim::changeLanes() {
                     nLaneChangesTotal++;
                 }
             }
-            det.insert(det.end(), stageDet[i].begin(), stageDet[i].end());
+            det.insert(det.end(), lcWork[i].detectors.begin(), lcWork[i].detectors.end());
         }
         applyDetEvents(det);
         // Replay each move, never replace whole link lists. Two edges

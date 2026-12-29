@@ -1124,7 +1124,8 @@ void Sim::insertVehicles() {
     if (opt.maxDepartDelay >= 0 && !pending.empty()) {
         std::vector<int> keep;
         for (int v : pending) {
-            if (veh[v].status == VehStatus::PENDING && now - veh[v].depart > opt.maxDepartDelay) {
+            if (veh[v].status == VehStatus::PENDING && now - veh[v].depart > opt.maxDepartDelay
+                    && !(netUpdates && updateHolds(v))) {
                 discard(v);
             } else {
                 keep.push_back(v);
@@ -1196,7 +1197,7 @@ void Sim::insertVehicles() {
         if (veh[v].status == VehStatus::REMOVED) {
             continue;  // (removed before its insertion)
         }
-        if (preCheck && !candidate[i]) {
+        if ((netUpdates && updateHolds(v)) || (preCheck && !candidate[i])) {
             refused.push_back(v);
             continue;
         }

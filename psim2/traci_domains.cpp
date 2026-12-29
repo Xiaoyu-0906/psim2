@@ -13,6 +13,37 @@ int lookup(const std::unordered_map<std::string,int>& map, const std::string& id
     if (it == map.end()) throw Error(std::string(kind) + " '" + id + "' is not known" + (std::string(kind) == "Vehicle" ? "." : ""));
     return it->second;
 }
+// Lane and edge setters use SUMO's list variant: an empty allow-list
+// grants no classes and an empty deny-list grants all of them.
+SVCPermissions readPermissions(Reader& in, bool deny) {
+    in.type(tc::TYPE_STRINGLIST);
+    const int count = in.count();
+    SVCPermissions mask = 0;
+    bool all = false;
+    std::string unknown;
+    for (int j = 0; j < count; ++j) {
+        const auto name = in.string();
+        if (name == "all") all = true;
+        else {
+            try {
+                mask |= vclassFromName(name);
+            } catch (const std::runtime_error& error) {
+                unknown = error.what();
+            }
+        }
+    }
+    if (all) mask = VC_ALL;
+    else if (!unknown.empty()) throw Error(unknown);
+    return deny ? VC_ALL & ~mask : mask;
+}
+
+std::vector<std::string> permissionNames(SVCPermissions mask) {
+    std::vector<std::string> names;
+    for (SVCPermissions bit = 1; bit <= VC_ALL; bit <<= 1)
+        if (mask & bit) names.emplace_back(vclassName(bit));
+    return names;
+}
+
 std::vector<std::string> keys(const std::unordered_map<std::string,int>& map) {
     std::vector<std::string> result;
     for (const auto& item : map) result.push_back(item.first);
@@ -269,12 +300,14 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         }
         return w;
     }
-    // @traci lane getLength getMaxSpeed getEdgeID getShape
+    // @traci lane getLength getMaxSpeed getEdgeID getShape getAllowed getDisallowed
     if (domain == tc::CMD_GET_EDGE_VARIABLE || domain == tc::CMD_GET_LANE_VARIABLE) {
         const bool lane = domain == tc::CMD_GET_LANE_VARIABLE;
         const int i = lookup(index, id, lane ? "Lane" : "Edge");
         if (lane && var == tc::VAR_LENGTH) w.typedDouble(s.net.lanes[i].length);
         else if (lane && var == tc::VAR_MAXSPEED) w.typedDouble(s.net.lanes[i].speed);
+        else if (lane && var == tc::LANE_ALLOWED) w.strings(permissionNames(s.net.lanes[i].permissions));
+        else if (lane && var == tc::LANE_DISALLOWED) w.strings(permissionNames(VC_ALL & ~s.net.lanes[i].permissions));
         else if (lane && var == tc::LANE_EDGE_ID) w.typedString(s.net.edges[s.net.lanes[i].edge].id);
         else if (lane && var == tc::VAR_SHAPE) {
             const auto& shape = s.net.lanes[i].shape;
@@ -372,17 +405,29 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         setVehicle(it->second, var, in);
         return;
     }
-    // @traci lane setMaxSpeed
-    if (domain == tc::CMD_SET_LANE_VARIABLE) {
-        int l = lookup(s.net.laneIdx, id, "Lane");
-        if (var != tc::VAR_MAXSPEED) throw unsupported(domain, var);
-        const double speed = in.typedDouble();
+    // @traci lane,edge setMaxSpeed setAllowed setDisallowed
+    if (domain == tc::CMD_SET_LANE_VARIABLE || domain == tc::CMD_SET_EDGE_VARIABLE) {
+        const bool lane = domain == tc::CMD_SET_LANE_VARIABLE;
+        const int index = lane ? lookup(s.net.laneIdx, id, "Lane") : lookup(s.net.edgeIdx, id, "Edge");
+        Sim::EditRequest edit{};
+        if (var == tc::VAR_MAXSPEED) {
+            edit.kind = Sim::EditRequest::LANE_SPEED;
+            edit.value = in.typedDouble();
+            if (edit.value != 0 && (edit.value < MIN_CLIENT_SPEED || edit.value > MAX_CLIENT_SPEED))
+                throw Error("Lane speed outside the supported range");
+        } else if (var == tc::LANE_ALLOWED || var == tc::LANE_DISALLOWED) {
+            edit.kind = Sim::EditRequest::LANE_PERMISSIONS;
+            edit.value = readPermissions(in, var == tc::LANE_DISALLOWED);
+        } else throw unsupported(domain, var);
         in.end();
-        if (speed != 0 && (speed < MIN_CLIENT_SPEED || speed > MAX_CLIENT_SPEED))
-            throw Error("Lane speed outside the supported range");
-        Sim::EditRequest e{};
-        e.kind = Sim::EditRequest::LANE_SPEED; e.target = l; e.value = speed;
-        s.pendingEdits.push_back(e);
+        // Complete validation before changing any lane. An edge command is one
+        // batch, so its neighbors see a single permissions refresh and revision.
+        auto queue = [&](int l) {
+            edit.target = l;
+            s.pendingEdits.push_back(edit);
+        };
+        if (lane) queue(index);
+        else for (int l : s.net.edges[index].lanes) queue(l);
         s.applyEdits();
         return;
     }

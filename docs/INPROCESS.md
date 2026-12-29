@@ -6,6 +6,12 @@ server. The Python adapter uses the installed TraCI 1.28.0 command encoder,
 domain registration and response parser. These are version-specific internal
 interfaces. The ordinary executable has no dependency on Python headers.
 
+The owner thread can call [getNetworkRevision, setLaneSpeeds and
+publishNetwork](NET_UPDATES.md#in-process-publication) between steps. The
+adapter exposes these extensions through `import libsumo`. Standard TraCI
+lane and edge setters work through either transport. The revision check
+also applies after a checkpoint rewind.
+
 Build and run the [Python example](../README.md#control-the-simulation-from-python)
 from the checkout. Test the shared library with `python tests/test_inprocess.py`.
 

@@ -1,0 +1,392 @@
+// Single-writer, step-boundary road publication. See docs/NET_UPDATES.md.
+#include "net_update.hpp"
+#include "scene.hpp"
+
+#include <filesystem>
+#include <iomanip>
+
+namespace ps {
+namespace updates {
+
+std::string json(const std::string& value) {
+    std::ostringstream out;
+    out << '"';
+    for (unsigned char c : value) {
+        if (c == '"' || c == '\\') out << '\\' << c;
+        else if (c < 32) out << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << int(c);
+        else out << c;
+    }
+    return out.str() + '"';
+}
+
+static Time seconds(const std::string& text) {
+    double t = sceneNumber(text, "network update time");
+    if (t < 0 || t > 9e15) throw std::runtime_error("network update time outside range");
+    return TIME2STEPS(t);
+}
+
+static NetworkRequest parse(const std::string& line, const std::filesystem::path& directory) {
+    std::istringstream in(line);
+    NetworkRequest r;
+    std::string time, base, extra;
+    if (!(in >> time >> base >> r.mode)) throw std::runtime_error("expected TIME VERSION ACTION");
+    r.at = seconds(time);
+    r.base = sceneInteger<long long>(base, "graph version");
+    if (r.base < 0) throw std::runtime_error("negative graph version");
+    if (r.mode == "cancel" && !(in >> extra)) return r;
+    if (r.isLimits()) {
+        std::string lane, value;
+        while (in >> std::ws && !in.eof()) {
+            if (!(in >> std::quoted(lane) >> value)) throw std::runtime_error("expected LANE SPEED pairs");
+            r.limits.emplace_back(lane, sceneNumber(value, "lane speed"));
+        }
+        if (r.limits.empty()) throw std::runtime_error("missing lane limits");
+        return r;
+    }
+    if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain")
+        throw std::runtime_error("invalid network action " + r.mode);
+    if (!(in >> std::quoted(r.path)) || r.path.empty()) throw std::runtime_error("missing network");
+    r.path = (directory / r.path).string();
+    in >> std::ws;
+    if (!in.eof()) {
+        if (!(in >> std::quoted(r.mapping))) throw std::runtime_error("invalid lane mapping path");
+        r.mapping = r.mapping == "-" ? "" : (directory / r.mapping).string();
+    }
+    if (r.mode == "drain") {
+        while (in >> std::ws && !in.eof()) {
+            if (!(in >> std::quoted(extra))) throw std::runtime_error("invalid drain argument");
+            r.sources.push_back(extra);
+        }
+        if (r.sources.size() < 2 || (r.deadline = seconds(r.sources.back())) <= r.at)
+            throw std::runtime_error("drain needs source edges and a later deadline");
+        r.sources.pop_back();
+    }
+    if (in >> extra) throw std::runtime_error("unexpected network update fields");
+    return r;
+}
+
+// Preserve every usable segment. Bridge only a broken turn, rejoining as
+// early as possible and never skipping a mandatory stop/via occurrence.
+Repair repairRoute(Sim& s, int v) {
+    Veh& x = s.veh[v];
+    const auto& route = s.routes.at(x.route);
+    const int start = x.routeIdx, end = int(route.size()) - 1;
+    if (!s.net.edgeAllows(route.at(start), x.vclass)) return Repair::Waiting;
+    auto connected = [&](int i) {
+        return s.net.allowedLanes(route[i], route[i + 1], x.vclass) != nullptr;
+    };
+    int first = start;
+    while (first < end && connected(first)) ++first;
+    if (first == end) return Repair::Valid;
+    if (x.status == VehStatus::PENDING && x.depart > s.now) return Repair::Waiting;
+
+    std::set<int> required{end};
+    for (const auto& stop : x.stops) required.insert(stop.routeIdx);
+    auto cursor = route.begin();
+    for (int e : x.exr().via) {
+        cursor = std::find(cursor, route.end(), e);
+        if (cursor == route.end()) throw std::runtime_error("unresolved via occurrence for " + x.id);
+        required.insert(int(cursor++ - route.begin()));
+    }
+    Sim::RouteWS ws;
+    ws.staticEffort = true;
+    ws.queryTime = STEPS2TIME(s.now);
+    std::vector<int> result(route.begin(), route.begin() + first + 1);
+    std::vector<int> occurrence(route.size(), -1);
+    for (int i = 0; i <= first; ++i) occurrence[i] = i;
+    for (int i = first; i < end;) {
+        if (connected(i)) {
+            result.push_back(route[++i]);
+        } else {
+            std::vector<int> path;
+            const int limit = *required.upper_bound(i);
+            int j = i + 1;
+            for (; j <= limit; ++j) {
+                path.clear();
+                if (s.routeComputePos(route[i], s.net.edges[route[i]].length, route[j], 0, v, path, ws)
+                        && path.size() > 1) break;
+            }
+            if (j > limit) return Repair::Waiting;
+            result.insert(result.end(), path.begin() + 1, path.end());
+            i = j;
+        }
+        occurrence[i] = int(result.size()) - 1;
+    }
+    // Do not mutate shared named routes or another vehicle's future intent.
+    s.routes.push_back(std::move(result));
+    x.route = int(s.routes.size()) - 1;
+    for (Stop& stop : x.stops) stop.routeIdx = occurrence.at(stop.routeIdx);
+    ++x.nReroutes;
+    x.bestLanes.clear();
+    x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
+    return Repair::Repaired;
+}
+
+static std::string report(const Sim& s, const NetworkRequest& r, const std::string& status,
+                          const std::string& reason, const Prepared* p = nullptr) {
+    std::ostringstream out;
+    out << std::setprecision(17)
+        << "{\"version\":1,\"timeMs\":" << s.now << ",\"action\":" << json(r.mode)
+        << ",\"expectedRevision\":" << r.base << ",\"before\":" << s.net.version
+        << ",\"revision\":" << s.net.version + (status == "published")
+        << ",\"dryRun\":" << (r.preview() ? "true" : "false")
+        << ",\"status\":" << json(status) << ",\"reason\":" << json(reason)
+        << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size())
+        << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
+        << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
+        << ",\"physicalMigration\":{\"policy\":\"lane-correspondence-relative-length\""
+        << ",\"time\":" << STEPS2TIME(s.now) << ",\"maxDisplacement\":" << r.maxDisplacement
+        << ",\"speedPolicy\":\"preserve-at-publication\",\"vehicles\":[" << (p ? p->vehicles.str() : "")
+        << "],\"followingChecks\":[" << (p ? p->gaps.str() : "") << "]}"
+        << ",\"demandMigration\":{\"vehicles\":[" << (p ? p->repairs.str() : "")
+        << "],\"retiredRoutes\":[" << (p ? p->retired.str() : "") << "]}}";
+    return out.str();
+}
+
+static std::string record(NetworkUpdates& state, std::string result) {
+    if (state.receipts.is_open()) {
+        state.receipts << result << '\n' << std::flush;
+        if (!state.receipts) throw std::runtime_error("cannot write network update receipt");
+    }
+    return result;
+}
+
+// A sparse transaction does not construct a graph or visit the demand. Allocate
+// new overlay keys and validate every target before writing the receipt.
+struct Limits {
+    std::vector<std::pair<int,double>> changes;
+    std::map<std::string,double> originals;
+
+    void prepare(const Sim& s, const NetworkUpdates& state, const NetworkRequest& r) {
+        if (r.limits.empty()) throw std::runtime_error("missing lane limits");
+        if (s.sceneHasSpeedSigns) throw std::runtime_error("variable speed signs control this network");
+        std::set<int> seen;
+        changes.reserve(r.limits.size());
+        for (const auto& [id, speed] : r.limits) {
+            const int i = sceneId(s.net.laneIdx, id, "lane");
+            const auto& lane = s.net.lanes[i];
+            if (!lane.isNormal()) throw std::runtime_error("not an ordinary road lane: " + id);
+            if (!seen.insert(i).second) throw std::runtime_error("duplicate lane limit: " + id);
+            if (!std::isfinite(speed) || speed < 0) throw std::runtime_error("invalid speed on " + id);
+            if (!state.originalSpeed.count(id)) originals.emplace(id, lane.speed);
+            changes.emplace_back(i, speed);
+        }
+    }
+
+    void commit(Sim& s, NetworkUpdates& state) noexcept {
+        // Transfer preallocated nodes. The comparator compares strings only.
+        state.originalSpeed.merge(originals);
+        for (const auto& [lane, speed] : changes) s.setLaneSpeed(lane, speed, true);
+        ++state.attributeBatches;
+        s.seenNetVersion = ++s.net.version;
+    }
+};
+
+static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r) {
+    std::unique_ptr<Prepared> plan;
+    Limits limits;
+    std::string result;
+    try {
+        if (r.base != s.net.version) throw std::runtime_error("stale graph version");
+        if (state.drain) throw std::runtime_error("construction already active");
+        if (!s.pendingEdits.empty()) throw std::runtime_error("pending attribute edits");
+        if (r.isLimits()) {
+            limits.prepare(s, state, r);
+        } else {
+            if (s.net.version - state.published != state.attributeBatches)
+                throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
+            plan = std::make_unique<Prepared>(s);
+            plan->prepare(s, r);
+        }
+        result = report(s, r, r.preview() ? "preview" : "published", "", plan.get());
+    } catch (const std::exception& error) {
+        return record(state, report(s, r, "rejected", error.what(), plan.get()));
+    }
+    // Even receipt allocation or a failed write must not follow the commit.
+    result = record(state, std::move(result));
+    if (!r.preview()) {
+        if (plan) plan->commit(s, state);
+        else limits.commit(s, state);
+    }
+    return result;
+}
+}  // namespace updates
+
+void Sim::loadNetworkUpdates() {
+    namespace fs = std::filesystem;
+    if (opt.interactive()) throw std::runtime_error("network schedules require batch mode");
+    std::ifstream in(opt.netUpdatesFile);
+    if (!in) throw std::runtime_error("cannot open " + opt.netUpdatesFile);
+    auto state = std::make_shared<NetworkUpdates>();
+    state->scheduled = true;
+    const auto dir = fs::absolute(opt.netUpdatesFile).parent_path();
+    int number = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++number;
+        updates::fingerprint(state->scheduleCRC, line);
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == line.npos || line[start] == '#') continue;
+        try {
+            state->requests.push_back(updates::parse(line, dir));
+        } catch (const std::exception& e) {
+            throw std::runtime_error(opt.netUpdatesFile + ":" + std::to_string(number) + ": " + e.what());
+        }
+    }
+    if (!in.eof()) throw std::runtime_error("network schedule read error");
+    std::stable_sort(state->requests.begin(), state->requests.end(),
+                     [](const auto& a, const auto& b) { return a.at < b.at; });
+    if (opt.netReceiptsFile.empty()) opt.netReceiptsFile = opt.netUpdatesFile + ".jsonl";
+    netUpdates = std::move(state);
+}
+
+void Sim::openUpdateLogs() {
+    namespace fs = std::filesystem;
+    const std::string events = opt.fcdEvents ? opt.outPrefix + "fcd-events.jsonl" : "";
+    auto check = [&](const std::string& file) {
+        if (file.empty()) return;
+        if (fs::is_symlink(file)) throw std::runtime_error("update log cannot be a symlink: " + file);
+        auto same = [&](const std::string& other) {
+            return !other.empty() && (fs::absolute(file).lexically_normal() == fs::absolute(other).lexically_normal() ||
+                    (fs::exists(file) && fs::exists(other) && fs::equivalent(file, other)));
+        };
+        auto conflict = [&] { throw std::runtime_error("update log would replace an input or output: " + file); };
+        for (const auto& path : {stateScene, opt.netUpdatesFile, opt.editsFile, opt.state.load,
+                                 opt.xmlTripPath, opt.xmlFcdPath, opt.xmlSummaryPath, opt.xmlRoutePath, opt.xmlStatisticsPath,
+                                 opt.xmlStopPath, opt.xmlChangePath, opt.xmlPersonSummaryPath})
+            if (same(path)) conflict();
+        if (std::any_of(opt.state.files.begin(), opt.state.files.end(), same)) conflict();
+        for (const auto& f : sensors.files) if (same(f.first)) conflict();
+        if (netUpdates) {
+            if (same(netUpdates->sourcePath)) conflict();
+            for (const auto& r : netUpdates->requests) if (same(r.path) || same(r.mapping)) conflict();
+            if (netUpdates->drain && (same(netUpdates->drain->path) || same(netUpdates->drain->mapping))) conflict();
+        }
+        if (file == opt.netReceiptsFile && !opt.sumoMode) {
+            for (const auto* name : Options::nativeOutputs)
+                if (same(opt.outPrefix + name)) conflict();
+        }
+    };
+    check(opt.netReceiptsFile);
+    check(events);
+    if (netUpdates && netUpdates->scheduled) {
+        netUpdates->receipts.open(opt.netReceiptsFile);
+        if (!netUpdates->receipts) throw std::runtime_error("cannot open " + opt.netReceiptsFile);
+    }
+    if (!events.empty()) {
+        fcdEvents.open(events);
+        if (!fcdEvents) throw std::runtime_error("cannot open " + events);
+    }
+}
+
+std::string updates::publish(Sim& live, const NetworkRequest& request, bool subscribed) {
+    if (subscribed && !request.isLimits()) return report(live, request, "rejected", "unsubscribe before publishing a network");
+    auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
+    auto result = attempt(live, *state, request);
+    if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
+    return result;
+}
+
+// A request after the last step, or after the run ran out of traffic, would
+// otherwise leave no trace in the receipts.
+void Sim::finishNetworkUpdates() {
+    using namespace updates;
+    auto& st = *netUpdates;
+    auto seconds = [](Time t) {
+        std::ostringstream out;
+        out << STEPS2TIME(t) << " s";
+        return out.str();
+    };
+    if (st.drain) {
+        record(st, report(*this, *st.drain, "skipped", "simulation ended at " + seconds(now) + " during construction"));
+        st.drain.reset();
+    }
+    for (const auto& r : st.requests)
+        record(st, report(*this, r, "skipped", "simulation ended at " + seconds(now) + " before " + seconds(r.at)));
+    st.requests.clear();
+}
+
+bool Sim::updateHolds(int v) const {
+    const auto& d = netUpdates->drain;
+    if (netUpdates->waiting.count(v)) return true;
+    if (!d || veh[v].status != VehStatus::PENDING) return false;
+    const auto& id = net.edges[curEdge(v)].id;
+    return std::find(d->sources.begin(), d->sources.end(), id) != d->sources.end();
+}
+
+void Sim::processNetworkUpdates() {
+    using namespace updates;
+    auto& st = *netUpdates;
+    while (!st.requests.empty() && st.requests.front().at <= now) {
+        const auto& r = st.requests.front();
+        if (r.mode == "cancel" || r.mode == "drain") {
+            std::string error;
+            if (r.base != net.version) error = "stale graph version";
+            else if (r.mode == "cancel") {
+                if (!st.drain) error = "no construction";
+            } else if (st.drain) error = "construction already active";
+            else if (net.version - st.published != st.attributeBatches ||
+                     nextScheduledEdit < scheduledEdits.size() || !pendingEdits.empty())
+                error = "construction cannot overlap attribute edits";
+            else if (!transfer.empty() || opt.maxDepartDelay >= 0 || opt.interactive() || !persons.empty() || railActive)
+                error = "drain requires batch road traffic without transfers or departure expiry";
+            else {
+                std::set<int> seen;
+                for (const auto& source : r.sources) {
+                    const auto edge = net.edgeIdx.find(source);
+                    if (edge == net.edgeIdx.end() || !net.edges[edge->second].isNormal()
+                            || !net.edges[edge->second].predecessors.empty() || !seen.insert(edge->second).second) {
+                        error = "drain requires distinct source edges without incoming traffic: " + source;
+                        break;
+                    }
+                }
+            }
+            if (!error.empty()) record(st, report(*this, r, "rejected", error));
+            else if (r.mode == "cancel") {
+                record(st, report(*this, r, "cancelled", ""));
+                st.drain.reset();
+            } else {
+                record(st, report(*this, r, "draining", ""));
+                st.drain = r;
+            }
+        } else attempt(*this, st, r);
+        st.requests.pop_front();
+    }
+    if (st.drain) {
+        // Hold all entrances together. Restrict the per-step check to their
+        // approach lanes, downstream junctions and committed movements.
+        bool occupied = false, crossing = false;
+        auto busy = [&](int l) { return !lanes[l].vehs.empty() || !lanes[l].partials.empty(); };
+        for (const auto& source : st.drain->sources) {
+            const auto& edge = net.edges.at(net.edgeIdx.at(source));
+            occupied |= std::any_of(edge.lanes.begin(), edge.lanes.end(), busy);
+            if (occupied || edge.toJ < 0) continue;
+            const auto& j = net.junctions[edge.toJ];
+            crossing |= std::any_of(j.intLanes.begin(), j.intLanes.end(), busy);
+            for (int lane : j.incLanes) for (int link : net.lanes[lane].links)
+                for (const auto& a : approaching[link])
+                    crossing |= a.willPass && veh[a.veh].status == VehStatus::RUNNING;
+        }
+        if (now >= st.drain->deadline || (!occupied && !crossing)) {
+            auto r = std::move(*st.drain);
+            st.drain.reset();
+            if (now >= r.deadline) record(st, report(*this, r, "timeout", ""));
+            else attempt(*this, st, r);
+        }
+    }
+    for (auto it = st.waiting.begin(); it != st.waiting.end();) {
+        const int v = it->first;
+        if (it->second > now) { ++it; continue; }
+        const auto status = veh[v].status;
+        if (status == VehStatus::PENDING || status == VehStatus::RUNNING) {
+            if (repairRoute(*this, v) == Repair::Waiting) {
+                it->second = now + TIME2STEPS(1);
+                ++it;
+                continue;
+            }
+            if (status == VehStatus::RUNNING) updateBestLanes(v, true);
+        }
+        it = st.waiting.erase(it);
+    }
+}
+
+}  // namespace ps

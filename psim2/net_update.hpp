@@ -1,0 +1,71 @@
+// Experimental road network transactions. All mutable state belongs to one Sim.
+#pragma once
+#include "model.hpp"
+#include <fstream>
+#include <optional>
+#include <zlib.h>
+#include <sstream>
+
+namespace ps {
+
+struct NetworkRequest {
+    Time at = 0, deadline = 0;
+    long long base = 0;
+    std::string mode, path, mapping;
+    std::vector<std::string> sources;
+    bool migrateOccupied = true;
+    double maxDisplacement = 10.;
+    std::vector<std::pair<std::string, double>> limits;
+    bool isLimits() const { return mode == "limits" || mode == "dryLimits"; }
+    bool preview() const { return mode == "dryRun" || mode == "dryLimits"; }
+};
+
+// The open receipt stream belongs to the receiving process.
+struct NetworkHistory {
+    std::string sourcePath;
+    uint32_t sourceCRC = 0, scheduleCRC = 0;
+    bool scheduled = false;
+    std::deque<NetworkRequest> requests;
+    std::optional<NetworkRequest> drain;
+    // Vehicle slot -> earliest simulation time to retry a disconnected route.
+    std::map<int, Time> waiting;
+    // Trip output must keep the historical lane ID even after a merge.
+    std::map<int, std::string> departureIDs;
+    long long published = 0;
+    // Permanent lane overrides survive a graph swap by stable lane ID.
+    // Transient rerouter closures and signs never enter this ledger.
+    long long attributeBatches = 0;
+    std::map<std::string, double> originalSpeed;
+    std::map<std::string, SVCPermissions> originalPermissions;
+};
+
+struct NetworkUpdates : NetworkHistory {
+    std::ofstream receipts;
+};
+
+namespace updates {
+// Include line boundaries in the fingerprint as in Sim::load.
+inline void fingerprint(uint32_t& crc, const std::string& line) {
+    crc = crc32(crc, reinterpret_cast<const Bytef*>(line.c_str()), line.size() + 1);
+}
+std::string json(const std::string& value);
+std::string publish(Sim& live, const NetworkRequest& request, bool subscribed);
+struct Prepared {
+    explicit Prepared(const Sim& live);
+    Sim next;
+    std::string sourcePath;
+    uint32_t sourceCRC = 0;
+    std::map<int, Time> waiting;
+    std::map<int, std::string> departureIDs;
+    bool unchanged = false;
+    std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
+    std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
+    std::ostringstream vehicles, gaps, repairs, retired;
+    void prepare(const Sim& live, const NetworkRequest& request);
+    void commit(Sim& live, NetworkUpdates& state) noexcept;
+};
+
+enum class Repair { Valid, Repaired, Waiting };
+Repair repairRoute(Sim& s, int v);
+}  // namespace updates
+}  // namespace ps

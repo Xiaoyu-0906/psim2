@@ -1,6 +1,7 @@
 // Optional, process-local transport for the TraCI command processor.
 // The caller copies the borrowed response before issuing the next command.
 #include "options.hpp"
+#include "net_update.hpp"
 #include "traci.hpp"
 #include <cstdio>
 #include <memory>
@@ -14,6 +15,7 @@ struct Episode {
     ps::Sim sim;
     std::unique_ptr<ps::TraciSession> session;
     ps::wire::Writer reply;
+    std::string receipt;
     const std::thread::id owner = std::this_thread::get_id();
     const pid_t pid = getpid();
     bool failed = false;
@@ -79,6 +81,54 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         *result = e.reply.data.data();
         *size = e.reply.data.size();
         e.failed = false;
+    });
+}
+
+// The same ownership and lifetime rules as psim2_exchange apply.
+extern "C" const char* psim2_publish_network(const char* path, const char* mapping, long long base,
+                                             int preview, int migrate, double limit, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!path || !mapping || !result || e.failed) throw std::runtime_error("invalid network publication");
+        if (!(limit > 0 && limit <= 100)) throw std::runtime_error("invalid maximum displacement");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryRun" : "publish";
+        request.path = path;
+        request.mapping = mapping;
+        request.migrateOccupied = migrate != 0;
+        request.maxDisplacement = limit;
+        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions());
+        *result = e.receipt.c_str();
+    });
+}
+
+extern "C" const char* psim2_network_revision(long long* result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || e.failed) throw std::runtime_error("invalid revision query");
+        *result = e.sim.net.version;
+    });
+}
+
+// The arrays are borrowed only for the duration of this owner-thread call.
+extern "C" const char* psim2_lane_limits(long long base, int preview, size_t count,
+                                         const char* const* ids, const double* speeds, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !ids || !speeds || e.failed) throw std::runtime_error("invalid lane limits");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryLimits" : "limits";
+        request.limits.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!ids[i]) throw std::runtime_error("null lane ID");
+            request.limits.emplace_back(ids[i], speeds[i]);
+        }
+        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions());
+        *result = e.receipt.c_str();
     });
 }
 
