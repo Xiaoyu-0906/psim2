@@ -474,12 +474,7 @@ void Sim::load(const std::string& file) {
         if (line.empty() || line[0] == '#') {
             continue;
         }
-        tok.clear();
-        std::istringstream ss(line);
-        std::string w;
-        while (ss >> w) {
-            tok.push_back(w);
-        }
+        splitSceneRecord(line, tok);
         if (tok.empty() || tok[0][0] == '#') {
             continue;
         }

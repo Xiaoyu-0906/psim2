@@ -33,39 +33,58 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
     // surviving road blocks in their LIVE relative order, then append new
     // IDs in lexical order. An unrelated edit must not reschedule traffic
     // just because the candidate writer enumerated its edges differently.
-    using Block = std::vector<std::pair<size_t, std::vector<std::string>>>;
-    std::map<std::pair<size_t, std::string>, Block> blocks;
-    Block* current = nullptr;
+    // Stream surviving edges in the live order as long as possible. Only
+    // the out-of-order blocks and new roads need storage, as compact raw
+    // lines rather than a heap of individual strings for every lane.
+    using Block = std::vector<std::pair<size_t, std::string>>;
+    std::map<std::pair<size_t, std::string>, Block> pending;
+    Block* deferred = nullptr;
+    size_t next = 0, number = 0;
+    bool inEdges = false, done = false;
     auto flush = [&] {
-        for (const auto& block : blocks)
-            for (const auto& row : block.second) s.loadRecord(row.second, row.first);
-        blocks.clear();
-        current = nullptr;
+        std::vector<std::string> tokens;
+        for (const auto& block : pending) {
+            for (const auto& [index, line] : block.second) {
+                splitSceneRecord(line, tokens);
+                s.loadRecord(tokens, index);
+            }
+        }
+        pending.clear();
+        deferred = nullptr;
+        inEdges = false;
+        done = true;
     };
-    size_t number = 0;
+    std::vector<std::string> fields;
     for (std::string line; std::getline(in, line);) {
         ++number;
         fingerprint(crc, line);
-        std::istringstream row(line);
-        std::vector<std::string> fields;
-        for (std::string token; row >> token;) fields.push_back(token);
+        splitSceneRecord(line, fields);
         if (fields.empty() || fields[0][0] == '#') continue;
-        require(tags.count(fields[0]), "expected network-only records at line " + std::to_string(number));
         const auto& tag = fields[0];
+        if (!tags.count(tag)) throw std::runtime_error("expected network-only records at line " + std::to_string(number));
         if (tag == "EDGE") {
-            require(n.edges.empty() && fields.size() >= 2, "invalid candidate edge section");
-            const auto it = live.edgeIdx.find(fields[1]);
-            const auto rank = it == live.edgeIdx.end() ? live.edges.size() : size_t(it->second);
-            current = &blocks[{rank, fields[1]}];
-            require(current->empty(), "duplicate candidate edge " + fields[1]);
-        } else if (current && tag != "ETYPE" && tag != "LANE" && tag != "LIMIT" && tag != "LANEZ"
+            require(!done && fields.size() >= 2, "invalid candidate edge section");
+            inEdges = true;
+            const auto& id = fields[1];
+            const auto it = live.edgeIdx.find(id);
+            const bool known = it != live.edgeIdx.end();
+            const auto rank = known ? size_t(it->second) : live.edges.size();
+            if (rank < next || (!pending.empty() && pending.count({rank, id})))
+                throw std::runtime_error("duplicate candidate edge " + id);
+            if (known && rank == next) {
+                ++next;
+                deferred = nullptr;
+            } else {
+                deferred = &pending[{rank, id}];
+            }
+        } else if (inEdges && tag != "ETYPE" && tag != "LANE" && tag != "LIMIT" && tag != "LANEZ"
                    && tag != "ACCELLANE" && tag != "STOPOFFSET") {
             flush();
         }
-        if (current) current->emplace_back(number, std::move(fields));
+        if (deferred) deferred->emplace_back(number, std::move(line));
         else s.loadRecord(fields, number);
     }
-    if (current) flush();
+    if (inEdges) flush();
     require(in.eof() && !n.edges.empty(), "incomplete candidate network");
     require(n.lanes.size() == n.laneIdx.size() && n.edges.size() == n.edgeIdx.size()
             && n.junctions.size() == n.junctionIdx.size() && n.tls.size() == n.tlsIdx.size(),

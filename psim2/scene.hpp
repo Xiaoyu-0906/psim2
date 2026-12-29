@@ -8,8 +8,27 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ps {
+
+// Scene records use whitespace-delimited tokens. Escaped characters are
+// decoded by the record parser, after splitting. Keep allocations for fields
+// at the same position on successive rows (notably LANE geometry).
+inline void splitSceneRecord(const std::string& line, std::vector<std::string>& out) {
+    auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    size_t n = 0;
+    for (size_t i = 0; i < line.size();) {
+        while (i < line.size() && space(line[i])) ++i;
+        const size_t first = i;
+        while (i < line.size() && !space(line[i])) ++i;
+        if (i == first) break;
+        if (n < out.size()) out[n].assign(line, first, i - first);
+        else out.emplace_back(line, first, i - first);
+        ++n;
+    }
+    out.resize(n);
+}
 
 inline double sceneNumber(const std::string& s, const char* field = "number") {
     char* end = nullptr;
