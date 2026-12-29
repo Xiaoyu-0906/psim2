@@ -43,30 +43,43 @@ int routeLink(const Sim& s, int from, int to, SVCPermissions vc) {
     return -1;
 }
 
-// Use the current best continuation, then the first allowed connection
-// for the part of the route outside the lane planner's horizon.
+// Both upcoming-link and signal queries walk the same best continuation.
+// Never report the exit from an internal lane as a second junction.
+struct Continuation {
+    int lane;
+    int view;
+    double seen;
+};
+
+template<class Visit>
+Continuation walkContinuation(const Sim& s, int v, Visit visit) {
+    const Veh& x = s.veh[v];
+    const Kin& k = s.kin[v];
+    if (x.status != VehStatus::RUNNING)
+        return {-1, 1, s.net.edges[s.curEdge(v)].length - k.pos};
+    int lane = k.lane, view = 1;
+    double seen = s.net.lanes[lane].length - k.pos;
+    const auto& cont = s.bestContinuation(v);
+    while (true) {
+        const int i = s.succLinkSec(v, view, lane, cont);
+        if (i < 0) break;
+        if (!s.isInternal(lane)) visit(i, lane, seen);
+        lane = s.net.links[i].viaOrLane();
+        if (!s.isInternal(lane)) ++view;
+        seen += s.net.lanes[lane].length;
+    }
+    return {lane, view, seen};
+}
+
 void nextSignals(Writer& w, const Sim& s, int v) {
     const Veh& x = s.veh[v];
     const auto& route = s.routes[x.route];
-    const Kin& k = s.kin[v];
-    int view = 1;
-    double seen = s.net.edges[route[x.routeIdx]].length - k.pos;
     std::vector<std::pair<int,double>> signals;
-    if (x.status == VehStatus::RUNNING) {
-        int lane = k.lane;
-        seen = s.net.lanes[lane].length - k.pos;
-        const auto& cont = s.bestContinuation(v);
-        while (true) {
-            const int i = s.succLinkSec(v, view, lane, cont);
-            if (i < 0) break;
-            const Link& l = s.net.links[i];
-            if (!s.isInternal(lane) && l.tls >= 0) signals.emplace_back(i, seen);
-            lane = l.viaOrLane();
-            if (!s.isInternal(lane)) ++view;
-            seen += s.net.lanes[lane].length;
-        }
-    }
-    for (size_t j = x.routeIdx + view; j < route.size(); ++j) {
+    auto cursor = walkContinuation(s, v, [&](int i, int, double distance) {
+        if (s.net.links[i].tls >= 0) signals.emplace_back(i, distance);
+    });
+    double seen = cursor.seen;
+    for (size_t j = x.routeIdx + cursor.view; j < route.size(); ++j) {
         const int i = routeLink(s, route[j - 1], route[j], x.vclass);
         if (i < 0) break;
         if (s.net.links[i].tls >= 0) signals.emplace_back(i, seen);
@@ -195,8 +208,54 @@ void changeType(Sim& s, int v, int type) {
 }
 }  // namespace
 
+// libsumo Lane::getLinks, Vehicle::getNextLinks and TraCIServer::wrapConnectionVector.
+// The read is step-local. A later graph publication can renumber links, so
+// never cache indices across calls.
+Writer TraciSession::getLinks(int lane, int vehicle) const {
+    std::vector<std::pair<int,int>> links;  // link and speed reference lane
+    if (vehicle < 0) {
+        for (int i : s.net.lanes[lane].links) links.emplace_back(i, lane);
+    } else if (s.veh[vehicle].status == VehStatus::RUNNING) {
+        const auto end = walkContinuation(s, vehicle, [&](int i, int from, double) {
+            links.emplace_back(i, from);
+        });
+        const auto& x = s.veh[vehicle];
+        const auto& route = s.routes[x.route];
+        // Beyond the best-lane horizon SUMO uses the first allowed source
+        // lane and tests every matching turn at the last tracked lane speed.
+        for (size_t j = x.routeIdx + end.view; j < route.size(); ++j) {
+            const auto* allowed = s.net.allowedLanes(route[j-1], route[j], x.vclass);
+            if (!allowed || allowed->empty()) break;
+            for (int i : s.net.lanes[allowed->front()].links)
+                if (s.net.lanes[s.net.links[i].lane].edge == route[j]) links.emplace_back(i, end.lane);
+        }
+    }
+    static const VType defaults;
+    const auto& type = vehicle < 0 ? defaults : s.vt(vehicle);
+    const double impatience = vehicle < 0 ? defaults.impatience : s.impatience(vehicle);
+    const Time waited = vehicle < 0 ? 0 : s.veh[vehicle].waitingTime;
+    Writer result;
+    auto flag = [&](bool value) { result.byte(tc::TYPE_UBYTE); result.byte(value); };
+    result.compound(1 + 8 * int(links.size()));
+    result.typedInt(int(links.size()));
+    for (const auto& [i, from] : links) {
+        const auto& link = s.net.links[i];
+        const auto& to = s.net.lanes[link.lane];
+        const double speed = std::min(s.net.lanes[from].speed, to.speed);
+        result.typedString(to.id);
+        result.typedString(link.via < 0 ? "" : s.net.lanes[link.via].id);
+        flag(link.havePriority());
+        flag(s.opened(i, s.now, speed, speed, type.length, impatience, type.decel, waited, vehicle));
+        flag(s.hasApproachingFoe(i, s.now, s.now, 0, defaults.decel));
+        result.typedString(std::string(1, link.state));
+        result.typedString(std::string(1, link.dir));
+        result.typedDouble(link.length);
+    }
+    return result;
+}
+
 // @traci vehicle getAcceleration getSpeedMode getLaneChangeMode getMaxSpeed getSpeedFactor getAccel getDecel getEmergencyDecel getTau getWidth
-// @traci vehicle getRouteID getRoutingMode getStopState isStopped getRoute getRouteIndex getDistance getDrivingDistance getNextTLS getLeader getColor getParameter getParameterWithKey
+// @traci vehicle getRouteID getRoutingMode getStopState isStopped getRoute getRouteIndex getDistance getDrivingDistance getNextTLS getNextLinks getLeader getColor getParameter getParameterWithKey
 Writer TraciSession::getVehicle(int v, int var, Reader* args) const {
     Writer w;
     const Veh& x = s.veh[v];
@@ -235,6 +294,7 @@ Writer TraciSession::getVehicle(int v, int var, Reader* args) const {
         case tc::VAR_DISTANCE: w.typedDouble(x.departTime < 0 ? tc::INVALID_DOUBLE_VALUE : x.routeLength + k.pos); break;
         case tc::DISTANCE_REQUEST: w.typedDouble(drivingDistance(s, v, input())); break;
         case tc::VAR_NEXT_TLS: nextSignals(w, s, v); break;
+        case tc::VAR_NEXT_LINKS: return getLinks(-1, v);
         case tc::VAR_LEADER: {
             double dist = input().typedDouble();
             if (dist < 0) throw Error("Negative leader search distance");

@@ -116,9 +116,11 @@ def case_files(tests, case):
     script = next((a for a in args if a.endswith(".py")), None)
     if script:
         args.remove(script)
-        candidate = tests.parent / script
-        if candidate.is_file():
-            return candidate, args, settings, dirs
+        # TextTest paths beginning in tests/ are rooted at the supplied
+        # test suite, even when it was unpacked under a different name.
+        ref = Path(script)
+        candidate = tests.joinpath(*ref.parts[1:]) if ref.parts[:1] == ("tests",) else tests.parent / ref
+        return (candidate if candidate.is_file() else None), args, settings, dirs
     return next((d / "runner.py" for d in reversed(dirs) if (d / "runner.py").exists()), None), args, settings, dirs
 
 
@@ -227,6 +229,7 @@ def main():
     p.add_argument("--timeout", type=int, default=10)
     p.add_argument("--list", action="store_true")
     p.add_argument("--case", help="only run case paths matching this regular expression")
+    p.add_argument("--expect-count", type=int, help="require this many runnable cases after filtering")
     a = p.parse_args()
     tests, output = a.tests.resolve(), a.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -258,14 +261,16 @@ def main():
     manifest = dict(scripts=len(list(suite.rglob("runner.py"))), referenced_scripts=len(names), excluded=skipped,
                     selected=[c.relative_to(suite).as_posix() for c, *_ in selected])
     (output / "selection.json").write_text(json.dumps(manifest, indent=2))
+    if a.case:
+        selected = [entry for entry in selected if re.search(a.case, entry[0].relative_to(suite).as_posix())]
+    if a.expect_count is not None and len(selected) != a.expect_count:
+        p.error(f"expected {a.expect_count} runnable cases, selected {len(selected)}")
     if a.list:
-        print("\n".join(manifest["selected"]))
+        print("\n".join(entry[0].relative_to(suite).as_posix() for entry in selected))
         return 0
     rows = []
     with (output / "results.jsonl").open("w") as receipt:
         for case, script, args, settings, dirs in selected:
-            if a.case and not re.search(a.case, str(case.relative_to(suite))):
-                continue
             timeout = a.timeout
             if case.parent.name == "repeatedConnection":
                 timeout = max(timeout, 60)  # twenty client/server restarts

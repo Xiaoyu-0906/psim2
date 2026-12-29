@@ -326,6 +326,7 @@ class NetworkUpdates(unittest.TestCase):
     def test_inprocess(self):
         self.traffic(car("one", "a b", 10, 3))
         self.net.write_text(road(speed=4))
+        (self.root / "expanded.xml").write_text(add_side_road(road()))
         env = dict(os.environ, LIBSUMO_AS_TRACI="quiet", PYTHONPATH=str(ROOT / "experimental/inprocess"))
         subprocess.run([sys.executable, "-c", """
 import libsumo as api
@@ -354,6 +355,16 @@ try:
     api.simulationStep(2)
     assert api.publishNetwork("initial.xml", migrateOccupied=True, expectedRevision=1)["revision"] == 2
     assert state()[-1] == 10
+    links = v.getNextLinks("one")
+    assert len(links) == api.lane.getLinkNumber("a_0") == 1
+    assert links == api.lane.getLinks("a_0") and links[0][0] == "b_0"
+    api.simulation.saveState("two.xml")
+    assert api.publishNetwork("expanded.xml", migrateOccupied=True, expectedRevision=2)["revision"] == 3
+    assert api.lane.getLinks("side_0") == ()
+    assert v.getNextLinks("one") == links
+    api.simulation.loadState("two.xml")
+    assert api.getNetworkRevision() == 2 and "side_0" not in api.lane.getIDList()
+    assert v.getNextLinks("one") == links
 finally:
     api.close()
 """], env=env, cwd=self.root, check=True, timeout=30)

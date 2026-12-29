@@ -300,12 +300,14 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         }
         return w;
     }
-    // @traci lane getLength getMaxSpeed getEdgeID getShape getAllowed getDisallowed
+    // @traci lane getLength getMaxSpeed getEdgeID getShape getAllowed getDisallowed getLinks getLinkNumber
     if (domain == tc::CMD_GET_EDGE_VARIABLE || domain == tc::CMD_GET_LANE_VARIABLE) {
         const bool lane = domain == tc::CMD_GET_LANE_VARIABLE;
         const int i = lookup(index, id, lane ? "Lane" : "Edge");
         if (lane && var == tc::VAR_LENGTH) w.typedDouble(s.net.lanes[i].length);
         else if (lane && var == tc::VAR_MAXSPEED) w.typedDouble(s.net.lanes[i].speed);
+        else if (lane && var == tc::LANE_LINK_NUMBER) w.typedInt(static_cast<int>(s.net.lanes[i].links.size()));
+        else if (lane && var == tc::LANE_LINKS) return getLinks(i);
         else if (lane && var == tc::LANE_ALLOWED) w.strings(permissionNames(s.net.lanes[i].permissions));
         else if (lane && var == tc::LANE_DISALLOWED) w.strings(permissionNames(VC_ALL & ~s.net.lanes[i].permissions));
         else if (lane && var == tc::LANE_EDGE_ID) w.typedString(s.net.edges[s.net.lanes[i].edge].id);

@@ -28,6 +28,7 @@ private:
     Sim& s;
     bool closed = false;
     std::vector<std::string>& routeNames = s.client.routeNames;
+    wire::Writer getLinks(int lane, int vehicle = -1) const;
     wire::Writer getStops(int v, bool full, int limit) const;
     wire::Writer getStopParameter(int v, wire::Reader& in) const;
     void setStop(int v, int var, wire::Reader& in);

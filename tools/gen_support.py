@@ -55,6 +55,9 @@ def traci_document():
                   "leader, driving distance, stops with a limit and parameter lookups. Traffic light installation accepts fixed-time "
                   "programs. See [checkpoints](STATE.md) for saveState and loadState. Context subscriptions, multiple clients and traci.load are outside this interface.",
                   "", "The TCP server also writes rejected commands to standard error with their command ID. The local adapter returns the client error without a separate server log.",
+                  "", "Lane `getLinkNumber` and `getLinks` describe the lane's outgoing connections. Vehicle `getNextLinks` "
+                  "returns upcoming movements on the current route while the vehicle is on the road. "
+                  "The open and foe flags refer to the query time. Read them again after an edit or a signal change.",
                   "", "## Vehicle control", "",
                   "Changes apply between steps. TCP and the in-process adapter use the same command handlers. "
                   "Use instantaneous lane changes and ordinary road vehicles, except for the station edits below. "
