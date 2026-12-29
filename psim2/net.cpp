@@ -325,7 +325,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         d.id = tlsToken(t[1]);
         d.type = t[2];
         d.programID = tlsToken(t[3]);
-        d.offset = TIME2STEPS(toD(t[4]));
+        d.offset = optionTime(t[4], "signal offset");
         if (d.type != "static" && d.type != "actuated" && d.type != "rail_signal" && d.type != "rail_crossing" && d.type != "off") {
             throw std::runtime_error("unsupported traffic light type " + d.type);
         }
@@ -337,15 +337,15 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         SignalProgram p;
         p.type = t[2];
         p.programID = tlsToken(t[3]);
-        p.offset = TIME2STEPS(toD(t[4]));
+        p.offset = optionTime(t[4], "signal offset");
         d.alternatives.push_back(std::move(p));
     } else if (k == "PHASE" || k == "ALTPHASE") {
         TLSDef& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];
         Phase p;
-        p.duration = TIME2STEPS(toD(t[2]));
+        p.duration = optionTime(t[2], "signal duration");
         if (p.duration <= 0) throw std::runtime_error("non-positive phase duration");
-        p.minDur = TIME2STEPS(toD(t[3]));
-        p.maxDur = TIME2STEPS(toD(t[4]));
+        p.minDur = optionTime(t[3], "signal minDur");
+        p.maxDur = optionTime(t[4], "signal maxDur");
         if (p.maxDur < p.minDur) p.maxDur = p.duration;
         p.state = t[5];
         if (t.size() > 6 && t[6] != "-") for (const auto& n : splitBy(t[6], ',')) p.next.push_back(sceneInteger(n, "next phase"));
@@ -361,8 +361,8 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             }
         }
         if (t.size() > 11) {
-            if (t[8] != "-") p.earliestEnd = TIME2STEPS(toD(t[8]));
-            if (t[9] != "-") p.latestEnd = TIME2STEPS(toD(t[9]));
+            if (t[8] != "-") p.earliestEnd = optionTime(t[8], "signal earliestEnd");
+            if (t[9] != "-") p.latestEnd = optionTime(t[9], "signal latestEnd");
             if (t[10] != "-") p.earlyTarget = tlsToken(t[10]);
             if (t[11] != "-") p.finalTarget = tlsToken(t[11]);
         }
@@ -714,7 +714,10 @@ void Network::finish(size_t& line) {
         auto validate = [&](const SignalProgram& plan) {
             if ((plan.type == "static" || plan.type == "actuated") && plan.phases.empty())
                 throw std::runtime_error("traffic light '" + d.id + "' has no phases");
+            Time cycle = 0;
             for (const Phase& p : plan.phases) {
+                if (p.duration > TIME_MAX - cycle) throw std::runtime_error("signal cycle too long at " + d.id);
+                cycle += p.duration;
                 if (p.state.size() < d.links.size()) throw std::runtime_error("short phase state for " + d.id);
                 for (int n : p.next) if (n < 0 || n >= (int)plan.phases.size()) throw std::runtime_error("invalid next phase for " + d.id);
             }

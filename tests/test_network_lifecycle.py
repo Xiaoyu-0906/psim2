@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from test_net_updates import ROOT, add_side_road, car, road
+from test_net_updates import ROOT, add_side_road, car, road, signal
 
 
 class Lifecycle(unittest.TestCase):
@@ -114,6 +114,20 @@ class Lifecycle(unittest.TestCase):
             self.assertIn('replace', error)
             self.assertEqual(old, (self.d / path).read_bytes())
 
+    def test_invalid_cycle_during_preview_or_publish(self):
+        active = signal()
+        for cycle in ("0", "0.0001", "-2", "nan", "1e25"):
+            with self.subTest(cycle=cycle):
+                candidate = active.replace('<phase duration="10"', '<phase earliestEnd="6" duration="10"', 1)
+                candidate = candidate.replace('</tlLogic>', f'<param key="cycleTime" value="{cycle}"/></tlLogic>')
+                self.prepare(active, car("moving", "a b", 10, 4), candidate)
+                before = self.run_plan('')
+                rows, *after = self.run_plan('1 0 dryRun next.network\n1 0 publish next.network\n')
+                self.assertEqual([(r['status'], r['revision']) for r in rows], [('rejected', 0), ('rejected', 0)])
+                for receipt in rows:
+                    self.assertIn('cycleTime', receipt['reason'])
+                self.assertEqual(tuple(after), before[1:])
+
     def test_variable_sign_remains_authoritative_after_initialization(self):
         self.prepare(road(), car('v', 'a b', 10, 3))
         with (self.d / 'input.psim2').open('a') as f:
@@ -138,14 +152,36 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([(r['status'], r['revision']) for r in after], [('published', 3)])
 
     def test_transfer_keeps_clock_and_lane_after_reindex(self):
+        self.check_transfer(road(length=10), 'b_0', 0)
+
+    def test_transfer_waits_for_a_different_lane_than_its_detector(self):
+        # transferAdd enters b_0 virtually. The failed reinsertion attempts
+        # use b_1 because b_0 does not permit a passenger car.
+        network = road(length=10, speed=1).replace(
+            '<lane id="b_0"', '<lane id="b_0" index="0" allow="bus" speed="1" length="10" '
+            'shape="100,-3 140,-3"/><lane id="b_1"').replace(
+            'id="b_1" index="0"', 'id="b_1" index="1"').replace(
+            'incLanes="b_0"', 'incLanes="b_0 b_1"').replace('toLane="0"', 'toLane="1"')
+        self.check_transfer(network, 'b_1', 1)
+        # The detector lane remains protected even when the car tried b_1.
+        changed = network.replace('100,-3 140,-3', '100,-4 140,-4')
+        (self.d / 'shift.xml').write_text(changed)
+        self.command(sys.executable, ROOT / 'tools/psim2net.py', 'shift.xml', 'shift.network')
+        rows, *outputs = self.run_plan('7 0 publish shift.network\n', '--time-to-teleport', '1')
+        self.assertEqual(rows[0]['status'], 'rejected')
+        self.assertIn('b_0', rows[0]['reason'])
+        self.assertEqual(tuple(outputs), self.run_plan('', '--time-to-teleport', '1')[1:])
+
+    def check_transfer(self, network, lane, index):
         blocked = car('block', 'b', 6).replace('</vehicle>',
-                  '<stop lane="b_0" endPos="6" duration="9" parking="false"/></vehicle>')
-        network = road(length=10)
+                  f'<stop lane="{lane}" endPos="6" duration="9" parking="false"/></vehicle>')
+        blocked = blocked.replace('<vehicle ', f'<vehicle departLane="{index}" ')
         self.prepare(add_side_road(network), blocked + car('rear', 'a b', 93), network)
         args = ['--time-to-teleport', '1']
         base = self.run_plan('', *args)
         events = [e for e in base[1] if e['id'] == 'rear']
         self.assertEqual([e['event'] for e in events], ['start', 'reinserted'], base[1])
+        self.assertEqual(events[1]['lane'], lane)
         self.assertLess(events[0]['timeMs'], 7000)
         self.assertGreater(events[1]['timeMs'], 8000)
         plan = '7 0 publish next.network\n'

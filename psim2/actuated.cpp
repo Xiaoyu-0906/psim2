@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "actuated.hpp"
+#include "scene.hpp"
 
 namespace ps {
 namespace {
@@ -138,7 +139,11 @@ Time Actuated::latest() {
 void Actuated::initCycle() {
     r.cycleTime = 0;
     for (const Phase& p : d.phases) r.cycleTime += p.duration;
-    r.cycleTime = TIME2STEPS(number(d, "cycleTime", STEPS2TIME(r.cycleTime)));
+    // earliest() below may read the clock immediately, including when we
+    // only stage a candidate. Validate the rounded millisecond period first.
+    const auto cycle = d.param("cycleTime", "");
+    if (!cycle.empty()) r.cycleTime = optionTime(cycle, "cycleTime");
+    if (r.cycleTime <= 0) throw std::runtime_error("cycleTime must be positive at " + d.id);
     r.coordinated = isTrue(d.param("coordinated", "false"));
     raw = true;
     r.nextSwitch = std::max(r.nextSwitch, s.now + earliest(-1));

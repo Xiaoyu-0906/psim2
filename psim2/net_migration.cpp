@@ -312,7 +312,7 @@ struct Correspondence {
 void checkScope(const Sim& s, const Network& net) {
     require(s.persons.empty() && s.triggeredWaiting.empty(), "persons, containers or triggered departures");
     require(!s.railActive && s.railSignals.empty() && s.driveWays.empty(), "railway reservations");
-    require(s.busStops.empty() && s.parkingAreas.empty(), "stop or parking facilities");
+    require(s.parkingAreas.empty(), "parking facilities");
     for (int v : s.transfer)
         require(s.veh.at(v).status == VehStatus::TELEPORTING && !s.veh[v].jumping,
                 "parking or jump in progress: " + s.veh[v].id);
@@ -331,6 +331,36 @@ void checkScope(const Sim& s, const Network& net) {
         }
         for (const auto& l : graph->lanes)
             require(l.bidi < 0 && !isRailway(l.permissions), "railway or bidirectional lane " + l.id);
+    }
+}
+
+// Roadside stops come from the original additional files, not the new net.
+// Keep facility indices and occupancy in their original order. Lane indices
+// can change even on an untouched platform when an earlier edge is removed.
+void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m) {
+    if (live.busStops.empty()) return;
+    next.busStops = live.busStops;
+    next.stopsForbidOvertaking = live.stopsForbidOvertaking;
+    next.namedStops = live.namedStops;
+    next.busStopIdx = live.busStopIdx;
+    for (size_t i = 0; i < next.busStops.size(); ++i) {
+        auto& stop = next.busStops[i];
+        require(stop.category == 'B' && stop.accesses.empty() && stop.numWaitingPersons == 0 &&
+                stop.lastParking < 0, "unsupported roadside stop " + stop.id);
+        const int lane = m.lane(stop.lane);
+        const auto& old = m.old.lanes.at(stop.lane);
+        const auto& now = m.net.lanes.at(lane);
+        require(old.isNormal() && now.isNormal() && old.id == now.id && old.index == now.index &&
+                m.edge(old.edge) == now.edge && sameGeometry(old, now) && old.permissions == now.permissions,
+                "changed platform lane at stop " + stop.id);
+        for (const auto& occupied : stop.endPositions) {
+            const int v = occupied.first;
+            const auto& x = live.veh.at(v);
+            require(x.status == VehStatus::RUNNING && live.kin.at(v).lane == stop.lane &&
+                    !x.stops.empty() && x.stops.front().busStop == int(i) && x.stops.front().reached &&
+                    !x.stops.front().parking, "unresolved occupancy at stop " + stop.id);
+        }
+        stop.lane = lane;
     }
 }
 
@@ -458,9 +488,11 @@ void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
     }
     for (Stop& stop : x.stops) {
         require(stop.lane >= 0 && !stop.parking && !stop.triggered && !stop.containerTriggered &&
-                stop.jump < 0 && stop.busStop < 0 && stop.parkingArea < 0,
+                stop.jump < 0 && stop.parkingArea < 0,
                 "active or complex stop " + x.id);
         const int l = m.lane(stop.lane);
+        if (stop.busStop >= 0)
+            require(s.busStops.at(stop.busStop).lane == l, "stop lost its platform " + x.id);
         if (stop.reached)
             require(active && k.lane == stop.lane && m.old.lanes[stop.lane].id == m.net.lanes[l].id,
                     "cannot relocate active stop " + x.id);
@@ -500,9 +532,13 @@ void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
         if (x.departNetworkLane < 0 && (active || transferring)) plan.departureIDs.emplace(v, id);
     }
     if (transferring) {
+        // transferAdd installs reminders on the first lane of this edge.
+        // A failed freeInsertion can leave k.lane on a different lane of
+        // that same edge. Preserve both identities and the original clock.
         k.lane = reminder(k.lane);
-        require(k.lane >= 0 && k.lane == x.teleportLoopLane && k.further.empty() &&
-                m.net.lanes[k.lane].edge == s.curEdge(v), "unresolved vehicle transfer " + x.id);
+        require(k.lane >= 0 && x.teleportLoopLane >= 0 && k.further.empty() &&
+                m.net.lanes[k.lane].edge == s.curEdge(v) &&
+                m.net.lanes[x.teleportLoopLane].edge == s.curEdge(v), "unresolved vehicle transfer " + x.id);
         const auto& route = s.routes.at(x.route);
         for (size_t i = x.routeIdx; i + 1 < route.size(); ++i)
             require(m.net.allowedLanes(route[i], route[i + 1], x.vclass) != nullptr,
@@ -805,6 +841,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     }
     require(!live.sublane, "continuous lane changes or sublanes");
     checkScope(live, s.net);
+    preserveRoadStops(live, s, m);
     preserveSignals(live, s, m);
     scheduledEdits = live.scheduledEdits;
     for (size_t i = live.nextScheduledEdit; i < scheduledEdits.size(); ++i) {
@@ -914,6 +951,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.net, next.net);
         swap(s.tlsRT, next.tlsRT);
         swap(s.loops, next.loops);
+        swap(s.busStops, next.busStops);
         swap(s.scheduledEdits, next.scheduledEdits);
         swap(s.veh, next.veh);
         swap(s.kin, next.kin);

@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
-from test_net_updates import LAUNCH, LIB, ROOT, car, road
+from test_net_updates import LAUNCH, LIB, ROOT, add_side_road, car, road
 
 
 class PublishedState(unittest.TestCase):
@@ -39,6 +40,49 @@ class PublishedState(unittest.TestCase):
         for a, b, tag in zip(full[1:], tail[1:], (b"<timestep ", b"<step ", b"<tripinfo ")):
             self.assertTrue(a.endswith(b[b.index(tag):]))
         self.assertEqual(full[-1], tail[-1])
+
+    def test_occupied_bus_stop_survives_reindex_and_restart(self):
+        (self.root / "old.xml").write_text(add_side_road(road()))
+        (self.root / "new.xml").write_text(road())
+        (self.root / "third.xml").write_text(add_side_road(road()))
+        (self.root / "stops.add.xml").write_text(
+            '<additional><busStop id="platform" lane="a_0" name="A" startPos="15" endPos="45"/></additional>')
+        cars = "".join(car(name, "a b", pos, depart=t).replace(
+            "</vehicle>", '<stop busStop="platform" duration="9"/></vehicle>')
+                       for name, pos, t in [("leader", 40, 0), ("follower", 25, 0), ("late", 8, 6)])
+        (self.root / "cars.xml").write_text(
+            '<routes><vType id="car" sigma="0" speedDev="0"/>' + cars + '</routes>')
+        options = ("-a", "stops.add.xml", "--stop-output", "stops.xml")
+
+        def stopped():
+            return [s.attrib for s in ET.parse(self.root / "stops.xml").iter("stopinfo")]
+
+        self.plan.write_text("")
+        baseline = self.launch(*options)
+        reference = stopped()
+        self.assertEqual(len(reference), 3)
+        self.assertEqual(sum(float(r["started"]) < 7 < float(r["ended"]) for r in reference), 2, reference)
+        self.assertTrue(all(s["busStop"] == "platform" for s in reference))
+        self.plan.write_text("7 0 dryRun new.xml\n7 0 publish new.xml\n9 1 publish third.xml\n")
+        full = self.launch(*options, "--save-state.times", "8", "--save-state.files", "cut.xml.gz")
+        changes = list(map(json.loads, full[0].splitlines()))
+        self.assertEqual([r["status"] for r in changes], ["preview", "published", "published"], changes)
+        self.assertEqual(full[1:], baseline[1:])
+        self.assertEqual(stopped(), reference)
+        after = self.launch(*options, "--threads", 4, "--load-state", "cut.xml.gz")
+        self.compare(full, after, 8)
+        self.assertEqual(stopped(), reference)
+
+        # A moved platform lane must be refused even before the first bus arrives.
+        (self.root / "new.xml").write_text(road().replace("0,0 100,0", "0,1 100,1"))
+        for at in (0, 7):
+            self.plan.write_text(f"{at} 0 publish new.xml\n")
+            failed = self.launch(*options)
+            receipt = json.loads(failed[0])
+            self.assertEqual((receipt["status"], receipt["revision"]), ("rejected", 0))
+            self.assertIn("platform", receipt["reason"])
+            self.assertEqual(failed[1:], baseline[1:])
+            self.assertEqual(stopped(), reference)
 
     def test_restart(self):
         full = self.launch("--threads", "1")
