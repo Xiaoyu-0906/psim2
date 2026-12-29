@@ -103,6 +103,10 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
 }
 }  // namespace
 
+std::string Measurements::destination(const std::string& definition) {
+    return fields(definition).at("file");
+}
+
 void Measurements::open(const Sim& s) {
     for (const auto& definition : s.opt.measurements) {
         auto f = fields(definition);

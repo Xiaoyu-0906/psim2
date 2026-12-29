@@ -43,7 +43,10 @@ tools/psim2-sumo -c examples/signal/scene.sumocfg --end 120 \
 cat work/update/plan.jsonl
 ```
 
-The launcher compiles the candidate XML files when preparing the run.
+The launcher compiles each distinct candidate XML path once while preparing
+a run. A preview and a later publication naming the same file use the same
+version. New launches and separate in-process calls check content again,
+even if the file size and modification time did not change.
 The native executable takes a network-only file from `psim2net.py`.
 For the native equivalent, use the candidate above with these commands.
 
@@ -60,6 +63,14 @@ cat work/update/native.jsonl
 Use one request per line. Paths are relative to the schedule. Use double
 quotes around paths with spaces. Blank lines and whole-line comments
 starting with `#` are allowed.
+
+Keep the schedule, candidates and mapping files separate from all output
+paths. The launcher and `--psim2.check-json` validate the original names
+before conversion. This includes existing hard links, the receipt, named
+state files and additional measurement outputs. The static check catches
+invalid plan structure and missing candidate networks without converting
+them or creating the cache. Use a preview to check the live traffic,
+revision, lane mappings and the proposed geometry.
 
 ```text
 SECONDS EXPECTED_REVISION dryLimits LANE SPEED [LANE SPEED ...]

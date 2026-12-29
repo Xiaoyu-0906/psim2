@@ -16,6 +16,7 @@
 #include <zlib.h>
 
 #include "model.hpp"
+#include "net_update.hpp"
 
 #include "scene.hpp"
 
@@ -1928,6 +1929,8 @@ void Sim::writeUnfinishedTrips() {
 }
 
 void Sim::beginRun() {
+    // The plan may still need an input many steps after outputs are opened.
+    if (netUpdates || opt.fcdEvents) updates::validatePaths(*this);
     sensors.open(*this);
     xmlTrip.open(opt.xmlTripPath, "tripinfos", "tripinfo_file.xsd");
     xmlFcd.open(opt.xmlFcdPath, "fcd-export", "fcd_file.xsd");

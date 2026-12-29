@@ -272,3 +272,8 @@ class Report:
             launcher.validate_measurements(self.measurements, occupied)
         except ValueError as exc:
             self.add("measurement", "outputs", origin, str(exc))
+        if "psim2.net-updates" in v:
+            try:
+                launcher.network_schedule(v, self.measurements)
+            except (ValueError, OSError) as exc:
+                self.add("network schedule", "psim2.net-updates", origin, str(exc))

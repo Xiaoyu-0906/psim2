@@ -77,6 +77,7 @@ struct Measurements {
     std::vector<std::vector<int>> loopsByLane;
     bool active() const { return !means.empty() || !loops.empty(); }
     bool hasOutputs() const { return active() || !signals.empty(); }
+    static std::string destination(const std::string& definition);
     void open(const Sim&);
     void crossing(const Sim&, int veh, int lane, Crossing);
     void collect(const Sim&);

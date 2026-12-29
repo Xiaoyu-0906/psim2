@@ -2,8 +2,11 @@
 #include "net_update.hpp"
 #include "scene.hpp"
 
+#include <cerrno>
 #include <filesystem>
 #include <iomanip>
+#include <string_view>
+#include <sys/stat.h>
 
 namespace ps {
 namespace updates {
@@ -239,35 +242,84 @@ void Sim::loadNetworkUpdates() {
     netUpdates = std::move(state);
 }
 
-void Sim::openUpdateLogs() {
-    namespace fs = std::filesystem;
-    const std::string events = opt.fcdEvents ? opt.outPrefix + "fcd-events.jsonl" : "";
-    auto check = [&](const std::string& file) {
-        if (file.empty()) return;
-        if (fs::is_symlink(file)) throw std::runtime_error("update log cannot be a symlink: " + file);
-        auto same = [&](const std::string& other) {
-            return !other.empty() && (fs::absolute(file).lexically_normal() == fs::absolute(other).lexically_normal() ||
-                    (fs::exists(file) && fs::exists(other) && fs::equivalent(file, other)));
+namespace {
+namespace fs = std::filesystem;
+
+// A path may not yet exist. Compare its resolved parent and name as well
+// as the identity of existing files, including hard links. Build an index
+// so a large update plan is not compared pairwise with every output.
+struct OutputPaths {
+    std::set<fs::path> names;
+    std::set<std::pair<dev_t, ino_t>> identities;
+
+    bool add(const std::string& path) {
+        if (path.empty()) return true;
+        if (!names.insert(fs::weakly_canonical(fs::absolute(path))).second) return false;
+        struct stat info{};
+        if (::stat(path.c_str(), &info) == 0)
+            return identities.emplace(info.st_dev, info.st_ino).second;
+        if (errno != ENOENT && errno != ENOTDIR)
+            throw std::system_error(errno, std::generic_category(), "cannot inspect " + path);
+        return true;
+    }
+
+    void checkInput(const std::string& path) const {
+        if (path.empty()) return;
+        struct stat info{};
+        const bool exists = ::stat(path.c_str(), &info) == 0;
+        if (!exists && errno != ENOENT && errno != ENOTDIR)
+            throw std::system_error(errno, std::generic_category(), "cannot inspect " + path);
+        if (names.count(fs::weakly_canonical(fs::absolute(path))) ||
+                (exists && identities.count({info.st_dev, info.st_ino})))
+            throw std::runtime_error("output conflict: would replace an input " + path);
+    }
+
+    void checkSources(const NetworkUpdates& state) const {
+        checkInput(state.sourcePath);
+        auto check = [&](const NetworkRequest& r) {
+            checkInput(r.path);
+            checkInput(r.mapping);
         };
-        auto conflict = [&] { throw std::runtime_error("update log would replace an input or output: " + file); };
-        for (const auto& path : {stateScene, opt.netUpdatesFile, opt.editsFile, opt.state.load,
-                                 opt.xmlTripPath, opt.xmlFcdPath, opt.xmlSummaryPath, opt.xmlRoutePath, opt.xmlStatisticsPath,
-                                 opt.xmlStopPath, opt.xmlChangePath, opt.xmlPersonSummaryPath})
-            if (same(path)) conflict();
-        if (std::any_of(opt.state.files.begin(), opt.state.files.end(), same)) conflict();
-        for (const auto& f : sensors.files) if (same(f.first)) conflict();
-        if (netUpdates) {
-            if (same(netUpdates->sourcePath)) conflict();
-            for (const auto& r : netUpdates->requests) if (same(r.path) || same(r.mapping)) conflict();
-            if (netUpdates->drain && (same(netUpdates->drain->path) || same(netUpdates->drain->mapping))) conflict();
-        }
-        if (file == opt.netReceiptsFile && !opt.sumoMode) {
-            for (const auto* name : Options::nativeOutputs)
-                if (same(opt.outPrefix + name)) conflict();
-        }
+        if (state.drain) check(*state.drain);
+        for (const auto& r : state.requests) check(r);
+    }
+};
+}  // namespace
+
+void updates::validatePaths(const Sim& s) {
+    const auto& o = s.opt;
+    OutputPaths outputs;
+    for (const auto& f : {o.xmlTripPath, o.xmlFcdPath, o.xmlSummaryPath, o.xmlRoutePath, o.xmlStatisticsPath,
+                          o.xmlStopPath, o.xmlChangePath, o.xmlPersonSummaryPath})
+        outputs.add(f);
+    for (const auto& f : o.state.files) outputs.add(f);
+    for (const auto& definition : o.measurements) outputs.add(Measurements::destination(definition));
+    if (!o.sumoMode) {
+        for (const auto* name : Options::nativeOutputs)
+            if (std::string_view(name) != "fcd-events.jsonl") outputs.add(o.outPrefix + name);
+        if (o.railsignalBlockOutput) outputs.add(o.outPrefix + "railsignal_blocks.xml");
+        if (o.railsignalVehicleOutput) outputs.add(o.outPrefix + "railsignal_vehicles.xml");
+    }
+    auto log = [&](const std::string& f) {
+        if (!f.empty() && (fs::is_symlink(f) || !outputs.add(f)))
+            throw std::runtime_error("update log conflict: would replace an output " + f);
     };
-    check(opt.netReceiptsFile);
-    check(events);
+    log(o.netReceiptsFile);
+    if (o.fcdEvents) log(o.outPrefix + "fcd-events.jsonl");
+    for (const auto& f : {s.stateScene, o.netUpdatesFile, o.editsFile, o.state.load}) outputs.checkInput(f);
+    if (s.netUpdates) outputs.checkSources(*s.netUpdates);
+}
+
+void updates::checkStatePath(const NetworkUpdates& state, const std::string& path) {
+    // Also covers periodic saves and paths supplied by an in-process client.
+    OutputPaths outputs;
+    outputs.add(path);
+    outputs.checkSources(state);
+}
+
+void Sim::openUpdateLogs() {
+    if (!opt.state.load.empty()) updates::validatePaths(*this);
+    const std::string events = opt.fcdEvents ? opt.outPrefix + "fcd-events.jsonl" : "";
     if (netUpdates && netUpdates->scheduled) {
         netUpdates->receipts.open(opt.netReceiptsFile);
         if (!netUpdates->receipts) throw std::runtime_error("cannot open " + opt.netReceiptsFile);

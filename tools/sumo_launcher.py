@@ -495,38 +495,98 @@ def candidate_network(path, *, no_internal=False, begin=0):
     return output.resolve()
 
 
-def candidate_schedule(schedule, options):
+def _path_keys(paths):
+    """Compare future filenames and existing file identities (including hard links)."""
+    for path in dict.fromkeys(paths):
+        if not path:
+            continue
+        p = Path(path)
+        yield p.resolve()
+        try:
+            info = p.stat()
+        except FileNotFoundError:
+            continue
+        yield info.st_dev, info.st_ino
+
+
+def network_schedule(v, measurements, original_inputs=()):
+    """Check the original paths before conversion replaces them with cache keys."""
     import shlex
 
-    def quoted(s):
-        if any(c in s for c in "\r\n\x00"):
-            raise ValueError("Invalid network update field")
-        return json.dumps(s, ensure_ascii=False)
-
+    if int(v.get("remote-port", 0)):
+        raise ValueError("Scheduled network updates require batch mode.")
+    schedule = Path(v["psim2.net-updates"])
+    receipt = Path(str(schedule) + ".jsonl")
     rows = []
-    for i, line in enumerate(schedule.read_text().splitlines(), 1):
+    protected = [schedule, *original_inputs]
+    for name in ("net-file", "route-files", "additional-files", "weight-files", "load-state", "configuration-file"):
+        protected.extend(v.get(name, "").split(",") if name in FILE_LISTS else [v.get(name)])
+    for i, line in enumerate(schedule.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        fields = shlex.split(line)
-        if len(fields) == 3 and fields[2] == "cancel":
-            rows.append(" ".join(fields))
+        try:
+            fields = shlex.split(line)
+            if len(fields) < 3 or any(not f or "\0" in f or "\t" in f for f in fields):
+                raise ValueError("expected TIME VERSION ACTION")
+            at, base, action = fields[:3]
+            if not 0 <= float(at) <= 9e15 or not base.isascii() or not base.isdigit() or int(base) >= 1 << 63:
+                raise ValueError("invalid network update time or revision")
+            if action in ("dryLimits", "limits"):
+                if len(fields) < 5 or len(fields) % 2 == 0:
+                    raise ValueError("expected LANE SPEED pairs")
+                if not all(math.isfinite(float(speed)) for speed in fields[4::2]):
+                    raise ValueError("invalid lane speed")
+            elif action in ("dryRun", "publish", "drain"):
+                if action == "drain":
+                    if len(fields) < 7 or not float(at) < float(fields[-1]) <= 9e15:
+                        raise ValueError("drain needs source edges and a later deadline")
+                elif len(fields) not in (4, 5):
+                    raise ValueError("expected TIME VERSION ACTION NETWORK [LANES]")
+                network = schedule.parent / fields[3]
+                if not network.is_file():
+                    raise ValueError(f"missing candidate network {network}")
+                protected.append(network)
+                if len(fields) > 4 and fields[4] != "-":
+                    protected.append(schedule.parent / fields[4])
+            elif action != "cancel" or len(fields) != 3:
+                raise ValueError("invalid network action or number of fields")
+        except ValueError as exc:
+            raise ValueError(f"{schedule}:{i}: {exc}") from exc
+        rows.append(fields)
+    outputs = [v.get(k) for k in XML_OUTPUTS] + v.get("save-state.files", "").split(",")
+    for definition in measurements:
+        outputs.append(dict(item.split("=", 1) for item in definition.split("\t"))["file"])
+    output_keys = set(_path_keys(outputs))
+    receipt_keys = set(_path_keys([receipt]))
+    if (receipt.is_symlink() or output_keys.intersection(receipt_keys) or
+            output_keys.union(receipt_keys).intersection(_path_keys(protected))):
+        raise ValueError(f"Network update input, output or receipt conflict for {schedule}")
+    return schedule, receipt, rows
+
+
+def candidate_schedule(schedule, rows, options):
+    def quoted(s):
+        return json.dumps(str(s), ensure_ascii=False)
+
+    # A schedule is one snapshot. Resolve a repeated dryRun/publish input
+    # once here, but re-hash the file on the next schedule or embedded call.
+    networks = {}
+    for fields in rows:
+        action = fields[2]
+        if action == "cancel":
             continue
-        if len(fields) >= 3 and fields[2] in ("limits", "dryLimits"):
-            if len(fields) < 5 or len(fields) % 2 == 0:
-                raise ValueError(f"{schedule}:{i}: expected LANE SPEED pairs")
+        if action in ("limits", "dryLimits"):
             fields[3::2] = map(quoted, fields[3::2])
-            rows.append(" ".join(fields))
             continue
-        drain = len(fields) >= 7 and fields[2] == "drain"
-        if not drain and len(fields) not in (4, 5):
-            raise ValueError(f"{schedule}:{i}: expected TIME VERSION ACTION NETWORK [LANES]")
-        fields[3] = quoted(str(candidate_network(schedule.parent / fields[3], **options)))
+        source = schedule.parent / fields[3]
+        if source not in networks:
+            networks[source] = quoted(candidate_network(source, **options))
+        fields[3] = networks[source]
         if len(fields) > 4 and fields[4] != "-":
-            fields[4] = quoted(str((schedule.parent / fields[4]).absolute()))
-        if drain:
+            fields[4] = quoted((schedule.parent / fields[4]).absolute())
+        if action == "drain":
             fields[5:-1] = map(quoted, fields[5:-1])
-        rows.append(" ".join(fields))
-    data = ("\n".join(rows) + "\n").encode()
+    data = "".join(" ".join(row) + "\n" for row in rows).encode()
     output = cache_directory() / (hashlib.sha256(data).hexdigest() + ".schedule")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         path = Path(tmp) / "schedule"
@@ -602,24 +662,15 @@ def prepare(argv, resources=None, *, embedded=False, network_options=None):
         flags.extend(["--route-steps", v["route-steps"]])
     for error in option_errors(v):
         raise ValueError(error)
-    if network_options is not None or "psim2.net-updates" in v:
-        conversion = dict(no_internal=v.get("no-internal-links") == "true", begin=float(v.get("begin", 0)))
-        if network_options is not None:
-            network_options.update(conversion)
-        if "psim2.net-updates" in v:
-            if embedded or int(v.get("remote-port", 0)):
-                raise ValueError("Scheduled network updates require batch mode. Use publishNetwork in process.")
-            schedule = Path(v["psim2.net-updates"])
-            receipt = Path(str(schedule) + ".jsonl")
-            names = (*XML_OUTPUTS, "net-file", "route-files", "additional-files")
-            if any(receipt.resolve() == Path(path).resolve() for k in names
-                   for path in v.get(k, "").split(",") if path):
-                raise ValueError("The network receipt needs its own filename.")
-            engine.extend(["--psim2.net-updates", candidate_schedule(schedule, conversion),
-                           "--psim2.net-receipts", str(receipt)])
+    conversion = dict(no_internal=v.get("no-internal-links") == "true", begin=float(v.get("begin", 0)))
+    if network_options is not None:
+        network_options.update(conversion)
+    if embedded and "psim2.net-updates" in v:
+        raise ValueError("Scheduled network updates require batch mode. Use publishNetwork in process.")
+    originals = v.get("additional-files", "").split(",")
     with sumo_check.expanded_additional(v.get("additional-files")) as files:
         v["additional-files"] = files
-        return prepare_scene(v, prefix, engine, flags, resources, embedded=embedded)
+        return prepare_scene(v, prefix, engine, flags, resources, conversion, originals, embedded=embedded)
 
 
 def add_default_measurements(v, definitions):
@@ -631,10 +682,14 @@ def add_default_measurements(v, definitions):
     return {v[name] for name in XML_OUTPUTS if v.get(name) and name not in ("edgedata-output", "lanedata-output")}
 
 
-def prepare_scene(v, prefix, engine, flags, resources, *, embedded=False):
+def prepare_scene(v, prefix, engine, flags, resources, conversion, originals, *, embedded=False):
     definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
                                          v.get("no-warnings") == "true", prefix)
     occupied = add_default_measurements(v, definitions)
+    if "psim2.net-updates" in v:
+        schedule, receipt, rows = network_schedule(v, definitions, originals)
+        engine.extend(["--psim2.net-updates", candidate_schedule(schedule, rows, conversion),
+                       "--psim2.net-receipts", str(receipt)])
     engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:
