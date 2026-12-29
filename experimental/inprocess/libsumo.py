@@ -198,6 +198,18 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
         raise ValueError("dryRun and migrateOccupied must be booleans")
     if not math.isfinite(maxDisplacement) or not 0 < maxDisplacement <= 100:
         raise ValueError("maxDisplacement must be in (0, 100] metres")
+
+    def submit(path, lanes):
+        result = ct.c_char_p()
+        _check(_lib.psim2_publish_network(path, lanes, expectedRevision, dryRun, migrateOccupied,
+                                          maxDisplacement, ct.byref(result)))
+        return json.loads(result.value)
+
+    # Single owner: there is no step between the query and submission. Let
+    # the native revision guard issue its normal receipt before opening stale
+    # files. The same guard still runs after a successful conversion.
+    if expectedRevision != getNetworkRevision():
+        return submit(b"", b"")
     with tempfile.TemporaryDirectory() as tmp:
         if isinstance(networkXML, str) and networkXML.lstrip().startswith("<"):
             xml = Path(tmp) / "candidate.net.xml"
@@ -216,10 +228,7 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
         lanes = os.fsencode(laneReplacements) if laneReplacements is not None else b""
         if b"\0" in path or b"\0" in lanes:
             raise ValueError("Null byte in network path")
-        result = ct.c_char_p()
-        _check(_lib.psim2_publish_network(path, lanes, expectedRevision, dryRun, migrateOccupied,
-                                          maxDisplacement, ct.byref(result)))
-        return json.loads(result.value)
+        return submit(path, lanes)
 
 
 def simulationStep(step=0.):

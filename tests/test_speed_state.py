@@ -86,6 +86,18 @@ try:
     api.simulationStep(2)
     assert api.lane.getSubscriptionResults("a_0")[VAR_MAXSPEED] == 4
     api.lane.unsubscribe("a_0")
+    # Stale editor work can outlive its candidate file. The revision guard
+    # must still return the current revision, for both preview and publish.
+    for dry in (False, True):
+        stale = api.publishNetwork("no-longer-present.net.xml", expectedRevision=0, dryRun=dry)
+        assert (stale["status"], stale["revision"], stale["dryRun"]) == ("rejected", 1, dry)
+        assert "stale" in stale["reason"] and state() == (1, 4, 3)
+    try:
+        api.publishNetwork("no-longer-present.net.xml", expectedRevision=1)
+    except FileNotFoundError:
+        assert state() == (1, 4, 3)
+    else:
+        raise AssertionError("A current request must check the candidate file")
     api.lane.setAllowed("a_0", ["bus", "passenger"])
     assert api.getNetworkRevision() == 2
     api.simulation.saveState("rev.xml")
