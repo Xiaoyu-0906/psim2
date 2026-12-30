@@ -14,7 +14,6 @@
 // those for vehicles of later stages arrive before their edge is swept.
 #include <chrono>
 #include <cstdio>
-#include <functional>
 
 #include "model.hpp"
 
@@ -278,117 +277,120 @@ void Sim::computeEdgeLevels() {
             lcEdges.push_back(e);
         }
     }
-    // successors in the graph of lane-changing edges
-    std::vector<std::vector<int>> succ(n);
-    auto nextEdges = [&](int e) {
-        std::vector<int> out;
-        for (int l : net.edges[e].lanes) {
-            for (int k : net.lanes[l].links) {
-                const int to = net.lanes[net.links[k].viaOrLane()].edge;
-                if (std::find(out.begin(), out.end(), to) == out.end()) {
-                    out.push_back(to);
-                }
-            }
-        }
-        return out;
+    // Visit successors in link order, including internal lanes. The
+    // level walk needs only the first occurrence of a parallel link.
+    auto outgoing = [&](int edge, auto visit) {
+        for (int lane : net.edges[edge].lanes)
+            for (int link : net.lanes[lane].links)
+                visit(net.lanes[net.links[link].viaOrLane()].edge);
     };
-    for (int e : lcEdges) {
-        std::vector<int> stack = nextEdges(e);
-        std::vector<int> seen;
-        while (!stack.empty()) {
-            const int f = stack.back();
-            stack.pop_back();
-            if (std::find(seen.begin(), seen.end(), f) != seen.end() || f == e) {
-                continue;
+    std::vector<int> seen(n, -1);
+    {
+        std::vector<std::vector<int>> succ(n);
+        std::vector<int> work;
+        auto append = [&](int edge) {
+            const size_t first = work.size();
+            outgoing(edge, [&](int next) {
+                if (std::find(work.begin() + first, work.end(), next) == work.end()) work.push_back(next);
+            });
+        };
+        for (int e : lcEdges) {
+            int visited = 0;
+            seen[e] = e;
+            append(e);
+            while (!work.empty()) {
+                const int f = work.back();
+                work.pop_back();
+                if (seen[f] == e) continue;
+                seen[f] = e;
+                ++visited;
+                if (net.edges[f].hasLaneChanger) succ[e].push_back(f);
+                else if (visited < 16) append(f);
             }
-            seen.push_back(f);
-            if (net.edges[f].hasLaneChanger) {
-                succ[e].push_back(f);
-            } else if (seen.size() < 16) {
-                for (int g : nextEdges(f)) {
-                    stack.push_back(g);
-                }
-            }
         }
-    }
-    edgeLevel.assign(n, -1);
-    std::vector<char> onStack(n, 0);
-    std::function<int(int)> level = [&](int e) -> int {
-        if (edgeLevel[e] >= 0) {
-            return edgeLevel[e];
-        }
-        if (onStack[e]) {
-            return 0;
-        }
-        onStack[e] = 1;
-        int lv = 0;
-        for (int sE : succ[e]) {
-            lv = std::max(lv, level(sE) + 1);
-        }
-        onStack[e] = 0;
-        edgeLevel[e] = lv;
-        return lv;
-    };
-    int maxLevel = 0;
-    for (int e : lcEdges) {
-        maxLevel = std::max(maxLevel, level(e));
-    }
-    edgesByLevel.assign(maxLevel + 1, {});
-    for (int e : lcEdges) {
-        edgesByLevel[edgeLevel[e]].push_back(e);
-    }
-    // colors: lane-changing edges within LC_COLOR_HOPS edge hops (forward or backward,
-    // through any edges) never share a stage, so that a vehicle partially on two
-    // edges is never moved by two lane changers working on stale copies at once
-    constexpr int LC_COLOR_HOPS = 3;
-    std::vector<std::vector<int>> nbr(n);
-    for (int e : lcEdges) {
-        std::vector<int> frontier{e}, seen{e};
-        for (int hop = 0; hop < LC_COLOR_HOPS && !frontier.empty(); ++hop) {
-            std::vector<int> next;
-            for (int f : frontier) {
-                std::vector<int> adj = nextEdges(f);
-                adj.insert(adj.end(), net.edges[f].predecessors.begin(), net.edges[f].predecessors.end());
-                for (int g : adj) {
-                    if (std::find(seen.begin(), seen.end(), g) == seen.end()) {
-                        seen.push_back(g);
-                        next.push_back(g);
-                        if (net.edges[g].hasLaneChanger) {
-                            nbr[e].push_back(g);
-                        }
+        // A long directed corridor may exhaust the process stack. Keep
+        // the original depth-first order: a back edge contributes one.
+        struct Frame { int edge; size_t next = 0; int level = 0; };
+        constexpr int visiting = -2;
+        std::vector<Frame> path;
+        edgeLevel.assign(n, -1);
+        int maxLevel = 0;
+        for (int e : lcEdges) {
+            if (edgeLevel[e] >= 0) continue;
+            edgeLevel[e] = visiting;
+            path.push_back({e});
+            while (!path.empty()) {
+                Frame& here = path.back();
+                const auto& children = succ[here.edge];
+                if (here.next < children.size()) {
+                    const int child = children[here.next++];
+                    if (edgeLevel[child] == -1) {
+                        edgeLevel[child] = visiting;
+                        path.push_back({child});
+                    } else {
+                        const int known = edgeLevel[child] == visiting ? 0 : edgeLevel[child];
+                        here.level = std::max(here.level, known + 1);
                     }
+                    continue;
                 }
+                const int level = here.level;
+                edgeLevel[here.edge] = level;
+                maxLevel = std::max(maxLevel, level);
+                path.pop_back();
+                if (!path.empty()) path.back().level = std::max(path.back().level, level + 1);
             }
-            frontier.swap(next);
+        }
+        edgesByLevel.assign(maxLevel + 1, {});
+        for (int e : lcEdges) edgesByLevel[edgeLevel[e]].push_back(e);
+    }
+    // Edges within three forward/backward hops cannot sweep the same
+    // partially occupying vehicle in parallel. Record neighbors in their
+    // first-discovery order. The root index tags a visit without a scan.
+    constexpr int LC_COLOR_HOPS = 3;
+    lcNbr.assign(n, {});
+    std::fill(seen.begin(), seen.end(), -1);
+    std::vector<int> queue;
+    for (int e : lcEdges) {
+        seen[e] = e;
+        queue.clear();
+        queue.push_back(e);
+        auto visit = [&](int g) {
+            if (seen[g] == e) return;
+            seen[g] = e;
+            queue.push_back(g);
+            if (net.edges[g].hasLaneChanger) lcNbr[e].push_back(g);
+        };
+        size_t head = 0;
+        for (int hop = 0; hop < LC_COLOR_HOPS && head < queue.size(); ++hop) {
+            const size_t end = queue.size();
+            while (head < end) {
+                const int f = queue[head++];
+                outgoing(f, visit);
+                for (int g : net.edges[f].predecessors) visit(g);
+            }
         }
     }
-    lcNbr = nbr;
-    // greedy coloring, edges with many neighbours first (deterministic: ties by index)
+    // Greedy coloring, edges with many neighbours first, ties by index.
     std::vector<int> byDegree = lcEdges;
-    std::stable_sort(byDegree.begin(), byDegree.end(), [&](int a, int b) { return nbr[a].size() > nbr[b].size(); });
-    std::vector<int> color(n, -1);
-    int nColors = 0;
+    std::stable_sort(byDegree.begin(), byDegree.end(), [&](int a, int b) { return lcNbr[a].size() > lcNbr[b].size(); });
+    lcEdgeColor.assign(n, -1);
+    std::vector<int> used;
     for (int e : byDegree) {
-        std::vector<char> used(nColors + 1, 0);
-        for (int g : nbr[e]) {
-            if (color[g] >= 0) {
-                used[color[g]] = 1;
-            }
+        for (int g : lcNbr[e]) {
+            const int color = lcEdgeColor[g];
+            if (color >= 0) used[color] = e;
         }
         int c = 0;
-        while (used[c]) {
-            ++c;
-        }
-        color[e] = c;
-        nColors = std::max(nColors, c + 1);
+        while (c < int(used.size()) && used[c] == e) ++c;
+        if (c == int(used.size())) used.push_back(-1);
+        lcEdgeColor[e] = c;
     }
-    edgesByColor.assign(nColors, {});
-    lcEdgeColor.assign(n, -1);
+    edgesByColor.assign(used.size(), {});
     lcColorRank.assign(n, -1);
     for (int e : lcEdges) {
-        lcEdgeColor[e] = color[e];
-        lcColorRank[e] = (int)edgesByColor[color[e]].size();
-        edgesByColor[color[e]].push_back(e);
+        auto& group = edgesByColor[lcEdgeColor[e]];
+        lcColorRank[e] = int(group.size());
+        group.push_back(e);
     }
     lcCheckOpened.assign(n, 0);
     refreshLaneChangeChecks(lcEdges);

@@ -37,10 +37,41 @@ void writeGrid(const std::string& example) {
     candidate.close();
     require(source.eof() && initial && candidate, "fixture creation failed");
 }
+
+// A chain longer than a small worker stack can hold recursively. Two
+// lanes target the same next edge. Discovery must suppress duplicates.
+void checkLongChain() {
+    constexpr int count = 12000;
+    ps::Sim sim(ps::Options{});
+    auto& net = sim.net;
+    net.edges.resize(count);
+    net.lanes.resize(count * 2);
+    for (int i = 0; i < count; ++i) {
+        auto& e = net.edges[i];
+        e.hasLaneChanger = true;
+        for (int lane : {2 * i, 2 * i + 1}) {
+            e.lanes.push_back(lane);
+            net.lanes[lane].edge = i;
+            if (i + 1 == count) continue;
+            net.lanes[lane].links.push_back(int(net.links.size()));
+            auto& link = net.links.emplace_back();
+            link.laneBefore = lane;
+            link.lane = lane + 2;
+            link.state = ps::LS_MAJOR;
+        }
+        if (i) e.predecessors.push_back(i - 1);
+    }
+    sim.computeEdgeLevels();
+    require(sim.edgesByColor.size() == 4, "invalid coloring on a corridor");
+    for (int i = 0; i < count; ++i)
+        require(sim.edgeLevel[i] == count - 1 - i, "invalid corridor dependency level");
+    require(sim.lcNbr[0] == std::vector<int>({1, 2, 3}), "duplicate or out-of-order neighbor");
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
     require(argc == 2, "pass the grid3x3 scene and run in a temporary directory");
+    checkLongChain();
     writeGrid(argv[1]);
     ps::Options opt;
     opt.embedded = opt.sumoMode = true;
