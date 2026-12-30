@@ -124,6 +124,7 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--deterministic-speedfactor") o.deterministicSpeedFactor = true;
         else if (a == "--trace") o.trace = next();
         else if (a == "--sumo-order" || a == "--ordered-parallel") o.sumoOrder = true;
+        else if (a == "--grouped-parallel") o.groupedParallel = o.sumoOrder = true;
         else if (a == "--reference-random") o.referenceRandom = true;
         else if (a == "--step-method.ballistic") {
             ps::BALLISTIC = true;
@@ -286,7 +287,7 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         throw std::runtime_error("Negative value for device.rerouting.adaptation-interval!");
     }
     if (o.referenceRandom && !o.sumoOrder)
-        throw std::runtime_error("--reference-random requires --sumo-order or --ordered-parallel");
+        throw std::runtime_error("--reference-random requires --sumo-order, --ordered-parallel or --grouped-parallel");
     // Mixing the single-stage and ordered/level sweeps would evaluate
     // the same occupied edges twice. Validate before opening outputs.
     const int schedules = int(o.sumoOrder) + int(o.lcColor) + int(o.lcSingle) + int(o.lcLevels) + int(o.lcDynColor);
@@ -295,12 +296,10 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         const auto supplied = [&](const char* name) {
             return std::any_of(o.given.begin(), o.given.end(), [name](const auto& arg) { return arg.front() == name; });
         };
-        const bool workers = supplied("--ordered-parallel");
-        if (workers && supplied("--sumo-order"))
+        const bool orderedWorkers = supplied("--ordered-parallel");
+        if (int(orderedWorkers) + int(o.groupedParallel) + int(supplied("--sumo-order")) > 1)
             throw std::runtime_error("conflicting lane change schedules");
-        // Both modes preserve dependency order. Only the worker mode
-        // dispatches independent phases and ranges of lane movements.
-        if (!workers) o.threads = 1;
+        if (!orderedWorkers && !o.groupedParallel) o.threads = 1;
     }
     if (o.sumoMode) {
         o.lcOutput = !o.xmlChangePath.empty();

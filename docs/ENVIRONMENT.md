@@ -41,7 +41,9 @@ a larger scene and omit `--fcd` to exclude trajectory writes. Keep 1
 in the worker list. `--force-workers` disables the small-step shortcut.
 `--mode ordered` compares the one-thread reference sweep to the ordered
 worker implementation. `--mode reference` also enables the supported
-reference draws. Use `--teleport 90` to set a 90-second timeout for
+reference draws. `--mode grouped` and `--mode grouped-reference` use
+the same [lane groups](SUBLANE.md#grouped-lane-changes) at every
+worker count. Use `--teleport 90` to set a 90-second timeout for
 gridlock and `--timeout` to bound each benchmark process in real seconds.
 
 `--compare PATH` runs a second compatible executable. Across builds,
@@ -88,7 +90,7 @@ positions, order-sensitive speed decisions and final admission in order.
 The pool can stay serial when traffic is sparse.
 
 Use at most one native schedule selector per run. The alternatives
-are `--sumo-order`, `--ordered-parallel`, `--lc-color`, `--lc-single`,
+are `--sumo-order`, `--ordered-parallel`, `--grouped-parallel`, `--lc-color`, `--lc-single`,
 `--lc-levels` and `--lc-dyncolor`. Mixing selectors can otherwise
 process an occupied edge twice in the same step. The engine rejects
 conflicting selectors before opening any output.

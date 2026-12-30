@@ -170,6 +170,7 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 | Default | Parallel planning, movement and staged lane changing with per-vehicle random draws. |
 | `--psim2.sumo-order` | Single worker in the active-lane order used by the reference sweep. |
 | `--psim2.ordered-parallel --threads 6` | Preserve order-sensitive decisions and the sequential lane-change sweep. Share independent planning, registration, movement, integration and collision tasks. |
+| `--psim2.grouped-parallel --threads 6` | Experimental. Use ordered movement and group eligible lane changes by their dependencies on downstream traffic. |
 
 Choose one schedule. Ordered movement can be useful when different
 orders at a junction lead to different trajectories. Small steps can
@@ -181,6 +182,14 @@ or a read of a live foe's motion at its position in the original sweep.
 Trains, pedestrians, active rerouting, parking, continuous lane changes
 and disconnection-specific timeouts retain serial movement. Other phases
 can still use the pool.
+
+For a large discrete road network, the grouped mode also looks at
+occupied continuation lanes, connecting turns and upstream vehicle
+tails. It runs unrelated lane changes together and publishes each group
+in order. Group members see a snapshot until publication. Their
+decisions can differ from those of a sequential lane sweep.
+Use the same schedule when comparing worker counts or loading a
+checkpoint. See [eligibility and fallbacks](docs/SUBLANE.md#grouped-lane-changes).
 
 An optional mode aligns selected random draws with SUMO 1.28.0.
 Run from the project root with a built engine and the SUMO Python tools.
@@ -217,7 +226,7 @@ Runtime-generated flows, scaled demand, route distributions and triggered
 departures can prevent reconstruction of the parsing sequence.
 [Native checkpoints](docs/STATE.md) retain the generator states.
 
-For fixed vehicle demand, the two ordered schedules also follow SUMO 1.28's
+For fixed vehicle demand, schedules with ordered movement also follow SUMO 1.28's
 order of vehicle-type draws. The converter records when routes are read,
 including look-ahead into independent files and flow definitions that
 consume a draw before any vehicle leaves. New scenes store the ordering
@@ -233,8 +242,9 @@ metadata. Keep the original scene for existing checkpoint fingerprints.
 Use `probabilities` on `vTypeDistribution`. The previous `probs` spelling
 is accepted if the SUMO attribute is absent.
 
-For stepwise comparisons, `tools/sumotest.py --ordered-parallel N`
-forces worker regions even on small inputs. Add `--reference-random` for
+For stepwise comparisons, `tools/sumotest.py --ordered-parallel N` and
+`tools/sumotest.py --grouped-parallel N` force worker regions even on
+small inputs. Add `--reference-random` for
 the supported draws or `--check-signals` to require nonempty matching
 signal transitions. Keep these separate from statistical sampling.
 

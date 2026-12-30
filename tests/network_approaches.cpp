@@ -98,6 +98,27 @@ void checkLongChain() {
     for (int i = 0; i < count; ++i)
         require(sim.edgeLevel[i] == count - 1 - i, "invalid corridor dependency level");
     require(sim.lcNbr[0] == std::vector<int>({1, 2, 3}), "duplicate or out-of-order neighbor");
+    // Body and shadow reference the same edges. Each pair counts
+    // once, including when a long footprint forces the serial path.
+    sim.kin.resize(1);
+    auto& k = sim.kin.front();
+    k.lane = 0;
+    k.shadowLane = 1;
+    sim.lcSchedPos.assign(count, 0);
+    for (int i = 1; i < count; ++i) {
+        k.further.push_back(2 * i);
+        k.shadowFurther.push_back(2 * i + 1);
+    }
+    std::vector<std::atomic<bool>> conflicts(2);
+    for (auto& item : conflicts) item.store(false);
+    sim.checkLCSchedule(0, conflicts);
+    require(sim.lcMaxSpanEdges == count && conflicts[0] && !conflicts[1], "oversized footprint stages");
+    require(sim.nLcScheduleConflicts == 1LL * count * (count - 1) / 2, "duplicate shadow counts");
+    for (int i = 0; i < count; ++i) sim.lcSchedPos[i] = i < 2 ? 1 : -1;
+    sim.nLcScheduleConflicts.store(0);
+    conflicts[0].store(false);
+    sim.checkLCSchedule(0, conflicts);
+    require(!conflicts[0] && conflicts[1] && sim.nLcScheduleConflicts == 1, "inactive oversized footprint");
 }
 }  // namespace
 

@@ -21,6 +21,31 @@ and wait for publication of the preceding stage. The whole step uses
 serial lane changes when the vehicle or its shadow extends across more
 than 12 upstream lanes. Both paths keep the ordering within one schedule.
 
+## Grouped lane changes
+
+The experimental `--psim2.grouped-parallel` launcher mode keeps
+ordered vehicle movement. Workers read each occupied road's upstream
+tails and best continuations, including intermediate connections.
+The scheduler visits the active roads in order and separates
+neighbours, producers and readers of those continuations. A group
+publishes its lane lists and messages after the workers join. Newly
+active lanes and change events retain their original road order.
+
+Grouping is available for discrete Krauss and KraussPS traffic without
+stateful following variables, stochastic continuation ties or lateral
+drift. Continuous changes, sublanes, rail, joining or splitting,
+persons, parking areas, rerouters, active measurement devices and
+junction collision checks retain the one-edge sweep. The eligibility
+test does not depend on worker count. On a small scene, the submitting
+thread can execute a whole group by itself. The native summary records
+the number of calls that actually ran in parallel under `pool.lc`.
+
+Neighbourhood and continuation dependencies do not cover every
+possible read in a long chain of intersections. To compare with a
+sequential lane-change sweep, use `--psim2.ordered-parallel` on the
+same input and check the trajectory files. Group construction has a
+cost, so measure the intended workload before selecting this mode.
+
 ## Comparison with SUMO
 
 Both models were checked against SUMO's own test cases with the same random

@@ -1,6 +1,6 @@
 """Run SUMO's official texttest cases (sumo-src/tests/sumo/...) with SUMO and psim2.
 
-Usage: sumotest.py TESTDIR [TESTDIR ...] [--keep-sigma] [--parallel | --ordered-parallel N]
+Usage: sumotest.py TESTDIR [TESTDIR ...] [--keep-sigma] [--parallel | --ordered-parallel N | --grouped-parallel N]
                    [--derandomize] [--reference-random] [--check-signals] [--stats N]
 
 TESTDIR is relative to sumo-src/tests/sumo (e.g. junction_model/junction_type/zipper/3links)
@@ -607,7 +607,8 @@ def compare_switches(work):
     return count
 
 
-def run_test(test, keep_sigma, parallel, derand, *, reference_random=False, ordered_workers=None, check_signals=False):
+def run_test(test, keep_sigma, parallel, derand, *, reference_random=False, ordered_workers=None,
+             grouped_workers=None, check_signals=False):
     rel = os.path.relpath(test, TESTS)
     if rel in SKIP_TESTS:
         return rel, "SKIP " + SKIP_TESTS[rel]
@@ -639,7 +640,9 @@ def run_test(test, keep_sigma, parallel, derand, *, reference_random=False, orde
     sumo_failed = r.returncode != 0
     sumo_error = first_error(r) if sumo_failed else None
     ps = [PSIM2_BIN, "scenario.psim2", "--fcd", "--gzip", "--out", "P/"] + p.psim
-    if ordered_workers is not None:
+    if grouped_workers is not None:
+        ps += ["--grouped-parallel", "--threads", str(grouped_workers), "--parallel-min-vehicles", "0"]
+    elif ordered_workers is not None:
         ps += ["--ordered-parallel", "--threads", str(ordered_workers), "--parallel-min-vehicles", "0"]
     elif not parallel:
         ps.append("--sumo-order")
@@ -836,6 +839,7 @@ def main():
     schedules = ap.add_mutually_exclusive_group()
     schedules.add_argument("--parallel", action="store_true")
     schedules.add_argument("--ordered-parallel", type=int, metavar="N", help="ordered movement and N workers")
+    schedules.add_argument("--grouped-parallel", type=int, metavar="N", help="group lane changes with N workers")
     ap.add_argument("--reference-random", action="store_true", help="reproduce supported SUMO simulation draws")
     ap.add_argument("--check-signals", action="store_true", help="require matching nonempty road signal transitions")
     ap.add_argument("--derandomize", action="store_true")
@@ -847,9 +851,11 @@ def main():
     a = ap.parse_args()
     if a.ordered_parallel is not None and a.ordered_parallel < 1:
         ap.error("--ordered-parallel requires a positive worker count")
+    if a.grouped_parallel is not None and a.grouped_parallel < 1:
+        ap.error("--grouped-parallel requires a positive worker count")
     if a.reference_random and a.parallel:
         ap.error("--reference-random needs ordered movement")
-    if a.stats and (a.ordered_parallel is not None or a.reference_random or a.check_signals):
+    if a.stats and (a.ordered_parallel is not None or a.grouped_parallel is not None or a.reference_random or a.check_signals):
         ap.error("stepwise switches, ordered workers and reference draws require a stepwise comparison")
     TESTS = os.path.realpath(a.sumo_tests)
     EXTRA_OPTIONS.extend(shlex.split(a.add_options))
@@ -876,7 +882,8 @@ def main():
             rel, result = run_stats(t, a.stats)
         else:
             rel, result = run_test(t, a.keep_sigma, a.parallel, a.derandomize, reference_random=a.reference_random,
-                                   ordered_workers=a.ordered_parallel, check_signals=a.check_signals)
+                                   ordered_workers=a.ordered_parallel, grouped_workers=a.grouped_parallel,
+                                   check_signals=a.check_signals)
         print("%-70s %s" % (rel, result), flush=True)
         matched = result.startswith("expected error matched:")
         exact = result.startswith("compared ") and "differing steps reported: 0" in result

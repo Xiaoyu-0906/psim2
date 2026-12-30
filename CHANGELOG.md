@@ -4,6 +4,7 @@
 
 ### Parallel phases and reference comparisons
 
+- Add an opt-in grouped lane-change schedule with ordered movement, cross-worker restarts and a schedule check in checkpoint format 15. Count shared edges under oversized vehicles without enumerating all conflict pairs.
 - Count only the caller in serial regions. Publish elapsed worker spans before completion and report serial time, occupied capacity and worker-count speedup separately.
 - Reject simultaneous schedule selectors before opening outputs. Combining a single-stage and an ordered or level sweep could process the same lane twice.
 - Use the current lane's reference stream for additional car-following draws. Follow BKerner creation order and preserve the global EIDM error sequence across movement ranges.

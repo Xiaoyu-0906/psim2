@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from test_net_updates import ROOT, LAUNCH, add_side_road
 from test_long_lane_recovery import long_tail_scene
+from test_stage_fallback import corridors
 
 
 class OrderedWorkers(unittest.TestCase):
@@ -81,8 +82,46 @@ class OrderedWorkers(unittest.TestCase):
         suffix = run("--ordered-parallel", 6, "--load-state", "eight.xml")
         self.assertTrue(ref["fcd.csv"].endswith(suffix["fcd.csv"].split(b"\n", 1)[1]))
 
+    def test_grouped_independent_roads_and_worker_threshold(self):
+        scene = self.d / "corridors"
+        scene.write_text(corridors(64))
+        def run(workers, threshold, mode="--grouped-parallel"):
+            self.run_process(self.binary, scene, "--threads", workers, mode, "--parallel-min-vehicles", threshold,
+                             "--end", 24, "--fcd", "--fcd-events", "--out", "./")
+            report = (self.d / "summary.txt").read_text().splitlines()
+            calls = next(line for line in report if line.startswith("pool.lc ")).split()[1]
+            return int(calls.split("=")[1]), {p.name: p.read_bytes() for p in self.d.glob("*.csv")}
+        _, expected = run(1, 0, "--sumo-order")
+        for n, threshold in ((1, 0), (6, 0), (4, 5000), (8, 0)):
+            calls, rows = run(n, threshold)
+            self.assertEqual(expected, rows)
+            self.assertEqual(calls > 0, n > 1 and not threshold)
+
+    def test_grouped_checkpoint_preserves_edits_and_rejects_schedule_change(self):
+        self.d.joinpath("batch").write_text("2 0 reshape 4 A1B1_0 7.2,198.4;100,201;192.8,198.4\n"
+                                             "20 1 reshape 4 A1B1_0 -\n25 2 offsets 3 A0A1_0 0 1\n"
+                                             "29 3 offsets 3 A0A1_0 0 0\n")
+        common = (self.binary, self.grid, "--psim2.net-updates", "batch", "--reference-random",
+                  "--end", 120, "--out", "./", "--fcd", "--fcd-edit-events", "--parallel-min-vehicles", 0)
+        def run(mode, workers, *extra):
+            self.run_process(*common, mode, "--threads", workers, *extra)
+            return self.d.joinpath("fcd.csv").read_bytes(), self.d.joinpath("batch.jsonl").read_bytes()
+        full, receipts = run("--grouped-parallel", 6, "--save-state.times", 12, "--save-state.files", "group.xml")
+        self.assertIn("revision=15 ", self.d.joinpath("group.xml").read_text())
+        self.assertEqual(run("--grouped-parallel", 1), (full, receipts))
+        tail, after = run("--grouped-parallel", 4, "--load-state", "group.xml")
+        self.assertTrue(full.endswith(tail.split(b"\n", 1)[1]))
+        self.assertEqual(after, b"".join(receipts.splitlines(keepends=True)[1:]))
+        run("--ordered-parallel", 4, "--save-state.times", 12, "--save-state.files", "ordered.xml")
+        for mode, cut in (("--grouped-parallel", "ordered.xml"), ("--ordered-parallel", "group.xml")):
+            p = subprocess.run(list(map(str, (*common, mode, "--load-state", cut))), cwd=self.d, env=self.env,
+                               timeout=35, capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("grouped lane-change schedule differs", p.stderr)
+
     def test_conflicting_schedules(self):
-        switches = ("--sumo-order", "--ordered-parallel", "--lc-color", "--lc-single", "--lc-levels", "--lc-dyncolor")
+        switches = ("--sumo-order", "--ordered-parallel", "--grouped-parallel", "--lc-color",
+                    "--lc-single", "--lc-levels", "--lc-dyncolor")
         protected = self.d / "fcd.csv"
         protected.write_text("previous output")
         for one in switches:
@@ -91,7 +130,7 @@ class OrderedWorkers(unittest.TestCase):
                 if one != other:
                     self.run_process(self.binary, self.grid, one, other, "--fcd", "--out", "./", error=True)
                     self.assertEqual(protected.read_text(), "previous output")
-        for other in ("--psim2.sumo-order", "--psim2.lc-color"):
+        for other in ("--psim2.sumo-order", "--psim2.lc-color", "--psim2.grouped-parallel"):
             for check in ([], ["--psim2.check-json"]):
                 self.run_process(LAUNCH, "-c", ROOT / "examples/signal/scene.sumocfg",
                                  "--psim2.ordered-parallel", other, *check, error=True)

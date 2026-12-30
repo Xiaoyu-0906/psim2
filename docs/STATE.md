@@ -66,6 +66,7 @@ its own network-history flag.
 | 12 | Construction contacts and pending construction or combined lane rules |
 | 13 | Lane translations and their original shapes, or pending translations |
 | 14 | Fixed-endpoint road curves and their original points, or pending reshapes |
+| 15 | Grouped lane-change schedule, followed by the compatible payload revision and its state |
 
 After the last permission request has run, the permanent changes fit the
 existing network ledger. Later saves use the format required by the remaining
@@ -154,13 +155,21 @@ those requests and contacts are gone, a new cut can use an older
 compatible schema. Background graph drafts and preview results are
 transient. A rewind creates a fresh vehicle-frame epoch.
 
+## Grouped lane changes
+
+Only `--psim2.grouped-parallel` writes revision 15. Supply the same
+schedule when reopening it. The payload can contain any combination
+of vehicle, road, signal and random state already supported by an
+earlier revision. A grouped session rejects a checkpoint made with
+another schedule and vice versa. Worker count can change at restart.
+
 ## Reference random streams
 
 With `--psim2.reference-random`, native checkpoints store the parsing,
 departure and 64 driving generators plus the lane-to-stream assignments.
 The extension starts at archive revision 11. Use the same reference
-random setting, seed and converted demand when loading. Both ordered
-schedules can resume a cut with a different worker count. A plain SUMO
+random setting, seed and converted demand when loading. The ordered
+worker schedules can resume a cut with a different worker count. A plain SUMO
 state lacks the native stream assignments and cannot initialize this mode.
 
 Replay includes the global draws for BKerner creation and EIDM error

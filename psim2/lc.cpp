@@ -456,6 +456,77 @@ static double lcClock() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The order of an edge relative to any occupied continuation matters:
+// lcDistToLaneEnd, nextOccupation and the roundabout rule can all
+// consult lanes outside the local neighborhood. Discover those reads
+// independently, then assign stages in the exact active-list order.
+static std::vector<int> continuationStages(Sim& s) {
+    const auto& net = s.net;
+    auto& stageOf = s.lcSchedPos;
+    auto& groups = s.lcSched;
+    std::vector<int> active;
+    std::vector<int> order(net.edges.size(), -1);
+    for (int lane : s.activeList) {
+        const int e = net.lanes[lane].edge;
+        if (!net.edges[e].hasLaneChanger) break;
+        if (order[e] != -1) continue;
+        order[e] = int(active.size());
+        active.push_back(e);
+    }
+    std::vector<std::vector<int>> reads(active.size());
+    s.pool.setTag(ThreadPool::T_LC_SNAP);
+    s.pool.parallel_for(int(active.size()), [&](int i) {
+        const int edge = active[i];
+        auto& work = reads[i];
+        auto need = [&](int lane) {
+            const int e = net.lanes[lane].edge;
+            if (order[e] < 0 || edge == e) return;
+            if (std::find(work.begin(), work.end(), e) == work.end()) work.push_back(e);
+        };
+        for (int lane : net.edges[edge].lanes) {
+            for (int v : s.lanes[lane].vehs) {
+                for (int l : s.kin[v].further) need(l);
+                const auto& x = s.veh[v];
+                if (x.bestLanes.empty() || !x.actionStep) continue;
+                for (const auto& choice : x.bestLanes.front()) {
+                    int previous = -1;
+                    for (int target : choice.bestContinuations) {
+                        if (target < 0) continue;
+                        need(target);
+                        if (previous >= 0) {
+                            for (int link : net.lanes[previous].links) {
+                                const auto& turn = net.links[link];
+                                if (turn.lane == target && turn.via >= 0) need(turn.via);
+                            }
+                        }
+                        previous = target;
+                    }
+                }
+            }
+        }
+    }, 4);
+    std::vector<int> earliest(active.size());
+    int stages = 0;
+    for (size_t i = 0; i < active.size(); ++i) {
+        const int e = active[i];
+        int stage = earliest[i];
+        for (int next : s.lcNbr[e]) stage = std::max(stage, stageOf[next] + 1);
+        for (int next : reads[i]) stage = std::max(stage, stageOf[next] + 1);
+        for (int next : reads[i]) {
+            if (stageOf[next] < 0) {
+                auto& after = earliest[order[next]];
+                after = std::max(after, stage + 1);
+            }
+        }
+        if (stage == int(groups.size())) groups.emplace_back();
+        stages = std::max(stages, stage + 1);
+        groups[stage].push_back(e);
+        stageOf[e] = stage;
+    }
+    groups.resize(stages);
+    return order;
+}
+
 void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touched) {
     struct AnyOwner {
         explicit AnyOwner(bool on) { cfAnyOwner = on; }
@@ -477,6 +548,15 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
     std::vector<std::vector<int>>& sched = lcSched;
     const bool sweep = opt.sumoOrder ||
         (opt.sumoMode && !opt.lcColor && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor);
+    // Eligibility depends on the traffic model, never on the thread
+    // count or whether the executor happens to be serial on this step.
+    const bool orderedGroups = opt.groupedParallel && !sublane && !haveJoinSplit && !cfHaveVars &&
+        !railActive && persons.empty() && !hasParkingAreas() && !hasRerouters() && !sensors.active() &&
+        !opt.checkJunctions && std::all_of(types.begin(), types.end(), [](const auto& t) {
+            return (t.cfm == CFM::KRAUSS || t.cfm == CFM::KRAUSS_PS) && t.lcContRight >= 1 && t.lcSigma == 0;
+        });
+    const size_t firstEvent = lcEvents.size();
+    std::vector<int> position;
     for (auto& todo : sched) {
         for (int e : todo) {
             schedPos[e] = -1;
@@ -484,7 +564,9 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
         if (sweep) todo.clear();
     }
     if (!sweep) sched.clear();
-    if (sweep) {
+    if (orderedGroups) {
+        position = continuationStages(*this);
+    } else if (sweep) {
         // Reuse each stage's storage. In SUMO order each occupied edge
         // would otherwise allocate a new one-element vector on every step.
         int stages = 0;
@@ -792,6 +874,12 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
         lcStageEdges += (long long)todo.size();
     }
     kview = nullptr;
+    if (orderedGroups) {
+        auto before = [&](int a, int b) { return position[net.lanes[a].edge] < position[net.lanes[b].edge]; };
+        std::stable_sort(lcToAdd.begin(), lcToAdd.end(), before);
+        std::stable_sort(lcEvents.begin() + firstEvent, lcEvents.end(),
+                         [&](const auto& a, const auto& b) { return before(a.from, b.from); });
+    }
     activeList.insert(activeList.begin(), lcToAdd.rbegin(), lcToAdd.rend());
     lcToAdd.clear();
 }
@@ -852,10 +940,11 @@ void Sim::checkLCSchedule(int v, std::vector<std::atomic<bool>>& conflicts) {
     }
     thread_local std::vector<int> edges;
     edges.clear();
+    const bool oversized = k.nFurther() > LEGACY_FURTHER_LIMIT || k.nShadowFurther() > LEGACY_FURTHER_LIMIT;
     auto add = [&](int lane) {
         if (lane < 0) return;
         const int e = net.lanes[lane].edge;
-        if (std::find(edges.begin(), edges.end(), e) == edges.end()) edges.push_back(e);
+        if (oversized || std::find(edges.begin(), edges.end(), e) == edges.end()) edges.push_back(e);
     };
     add(k.lane);
     for (int i = 0; i < k.nFurther(); ++i) add(k.further[i]);
@@ -863,9 +952,33 @@ void Sim::checkLCSchedule(int v, std::vector<std::atomic<bool>>& conflicts) {
         add(k.shadowLane);
         for (int i = 0; i < k.nShadowFurther(); ++i) add(k.shadowFurther[i]);
     }
+    if (oversized) {
+        // Count distinct edges per stage without enumerating all
+        // pairs along a long chain of short connectors.
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        for (int& e : edges) e = lcSchedPos[e];
+        std::sort(edges.begin(), edges.end());
+    }
     const int n = static_cast<int>(edges.size());
     int span = lcMaxSpanEdges.load(std::memory_order_relaxed);
     while (n > span && !lcMaxSpanEdges.compare_exchange_weak(span, n, std::memory_order_relaxed)) {
+    }
+    if (oversized) {
+        long long pairs = 0;
+        for (int first = 0; first < n;) {
+            const int stage = edges[first];
+            int last = first + 1;
+            while (last < n && edges[last] == stage) ++last;
+            const long long count = last - first;
+            if (stage >= 0 && count > 1) {
+                conflicts[stage].store(true, std::memory_order_relaxed);
+                pairs += count * (count - 1) / 2;
+            }
+            first = last;
+        }
+        nLcScheduleConflicts.fetch_add(pairs, std::memory_order_relaxed);
+        return;
     }
     for (int a = 0; a < n; ++a) {
         for (int b = a + 1; b < n; ++b) {

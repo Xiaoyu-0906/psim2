@@ -857,6 +857,7 @@ struct Options {
     bool deadlockOutput = false;         // deadlocks.xml (SUMO deadlock-output)
     bool railsignalVehicleOutput = false;  // railsignal_vehicles.xml (SUMO railsignal-vehicle-output)
     bool sumoOrder = false;
+    bool groupedParallel = false;  // ordered movements and opt-in continuation groups
     bool referenceRandom = false;
     bool lcColor = false;  // use the native static coloring in SUMO mode
     bool lcLevels = false;  // lane changing in stages by edge level (downstream first)

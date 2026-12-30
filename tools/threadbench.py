@@ -75,7 +75,9 @@ def measure(exe, scene, workers, seed, options):
         args.append("--fcd")
     if options.mode in ("ordered", "reference"):
         args.append("--sumo-order" if workers == 1 else "--ordered-parallel")
-    if options.mode == "reference":
+    if options.mode in ("grouped", "grouped-reference"):
+        args.append("--grouped-parallel")
+    if options.mode in ("reference", "grouped-reference"):
         args.append("--reference-random")
     if options.force_workers:
         args.extend(["--parallel-min-vehicles", 0])
@@ -142,7 +144,8 @@ def main():
     ap.add_argument("scene", type=Path)
     ap.add_argument("--binary", type=Path, default=DEFAULT)
     ap.add_argument("--compare", type=Path, help="additional compatible binary, subject to the same output check")
-    ap.add_argument("--mode", choices=("default", "ordered", "reference"), default="default")
+    ap.add_argument("--mode", choices=("default", "ordered", "reference", "grouped", "grouped-reference"),
+                    default="default")
     ap.add_argument("--workers", type=integers, default="1,2,4,6,8")
     ap.add_argument("--seeds", type=integers, default="1,42,73")
     ap.add_argument("--repeat", type=int, default=1)

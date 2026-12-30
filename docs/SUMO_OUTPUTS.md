@@ -39,7 +39,8 @@ performance or agreement with SUMO. Always run a short window as well.
 
 Set `--end` to -1 for an open-ended run or to a time at or after `--begin`.
 Choose at most one positive setting for `--lanechange.duration` and
-`--lateral-resolution`. The alternative schedules `--psim2.lc-color` and
+`--lateral-resolution`. The alternative schedules `--psim2.lc-color`,
+`--psim2.ordered-parallel`, `--psim2.grouped-parallel` and
 `--psim2.sumo-order` are mutually exclusive. A negative rerouting
 adaptation interval fails both preflight and startup.
 
