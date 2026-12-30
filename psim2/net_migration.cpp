@@ -1534,7 +1534,6 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.laneActive, next.laneActive);
         swap(s.partialLanes, next.partialLanes);
         s.nFurtherOverflow += next.nFurtherOverflow;
-        swap(s.laneLock, next.laneLock);
         swap(s.laneTouched, next.laneTouched);
         swap(s.approaching, next.approaching);
         s.approachMoved.clear();

@@ -155,7 +155,7 @@ void updates::retireConstructionContacts(const Sim& s, ConstructionContacts& con
 // collision.action teleport, collision.mingap-factor -1 (Krauss: 1) and no
 // junction collision check: a follower closer to its leader than its minGap is
 // teleported. Lanes are checked in parallel, the teleports applied in lane order.
-const std::vector<int>* Sim::detectCollisions(const char* stage, int firstDeparture) {
+const std::vector<int>* Sim::detectCollisions(const char* stage, const std::vector<int>* changed) {
     if (netUpdates && !netUpdates->constructionContacts.empty())
         updates::retireConstructionContacts(*this, netUpdates->constructionContacts);
     if (opt.collisionAction == "none") return nullptr;
@@ -167,31 +167,29 @@ const std::vector<int>* Sim::detectCollisions(const char* stage, int firstDepart
     // lanes with vehicles; with --sumo-order in the order of the active-lane list
     // (MSEdgeControl::myActiveLanes, then myInactiveCheckCollisions)
     std::vector<int>& check = colCheck;
-    bool local = firstDeparture >= 0;
+    bool local = changed != nullptr;
     if (local) {
-        // A successful insertion can also put the rear on an earlier
-        // lane. The preceding lane-change scan covered all other pairs.
-        // Fall back for bidirectional traffic, whose victims can be on
-        // the opposite lane. Keep the original scan and reporting order.
+        // Bidirectional victims can be on the opposite lane. Keep
+        // the full scan in that case, including the original order.
         check.clear();
-        auto include = [&](int lane) {
-            if (net.lanes[lane].bidi >= 0) local = false;
+        for (int lane : *changed) {
+            if (net.lanes[lane].bidi >= 0) {
+                local = false;
+                break;
+            }
             if (!lanes[lane].vehs.empty()) check.push_back(lane);
-        };
-        for (int i = firstDeparture; local && i < int(running.size()); ++i) {
-            const auto& k = kin[running[i]];
-            include(k.lane);
-            for (int lane : k.further) include(lane);
         }
         if (local) {
             std::sort(check.begin(), check.end());
             check.erase(std::unique(check.begin(), check.end()), check.end());
-            ++reusedInsertionChecks;
+            if (std::strcmp(stage, "insertion") == 0) ++reusedInsertionChecks;
+            else ++reusedLaneChangeChecks;
             if (check.empty()) return nullptr;
         }
     }
     if (!local) collectOccupiedLanes(check);
     if (std::strcmp(stage, "insertion") == 0) insertionLanesChecked += check.size();
+    if (std::strcmp(stage, "laneChange") == 0) laneChangeLanesChecked += check.size();
     std::vector<int> passedJC;  // (MSEdgeControl::myInactiveCheckCollisions: after the active lanes)
     if (opt.checkJunctions && std::strcmp(stage, "move") == 0) {
         for (int v : running) {

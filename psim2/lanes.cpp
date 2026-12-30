@@ -142,15 +142,6 @@ int Sim::nextLinkPriority(const std::vector<int>& conts) const {
     return l->havePriority() ? 1 : 0;
 }
 
-const std::vector<int>& Sim::bestContinuation(int v) const {
-    static const std::vector<int> empty;
-    const Veh& x = veh[v];
-    if (x.bestLanes.empty() || x.bestLanes[0].empty()) {
-        return empty;
-    }
-    return x.bestLanes[0][x.currentLaneInBestLanes].bestContinuations;
-}
-
 const std::vector<int>& Sim::bestContinuationOf(int v, int lane) const {
     static const std::vector<int> empty;
     if (isInternal(lane)) {
@@ -168,26 +159,17 @@ const std::vector<int>& Sim::bestContinuationOf(int v, int lane) const {
     return empty;
 }
 
-int Sim::bestLaneOffset(int v) const {
-    const Veh& x = veh[v];
-    if (x.bestLanes.empty() || x.bestLanes[0].empty()) {
-        return 0;
-    }
-    return x.bestLanes[0][x.currentLaneInBestLanes].bestLaneOffset;
-}
-
-double Sim::bestLaneDist(int v) const {
-    const Veh& x = veh[v];
-    if (x.bestLanes.empty() || x.bestLanes[0].empty()) {
-        return -1;
-    }
-    return x.bestLanes[0][x.currentLaneInBestLanes].length;
-}
-
 void Sim::updateOccupancyAndCurrentBestLane(int v, int startLane, bool occupancy) {
     Veh& x = veh[v];
     std::vector<LaneQ>& cur = x.bestLanes.front();
     if (!occupancy) {
+        // On an ordinary edge there is one entry per lane, in lane
+        // order. An internal edge may have several entries per target.
+        const auto& lane = net.lanes[startLane];
+        if (!lane.internal && size_t(lane.index) < cur.size() && cur[lane.index].lane == startLane) {
+            x.currentLaneInBestLanes = lane.index;
+            return;
+        }
         for (int i = 0; i < (int)cur.size(); ++i) {
             if (cur[i].lane == startLane) {
                 x.currentLaneInBestLanes = i;

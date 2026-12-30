@@ -584,7 +584,6 @@ void commit(Sim& s, Sim& x) noexcept {
     s.lcSchedPos.clear();
     s.lcEdgeMark.clear();
     s.lcWork.clear();
-    s.laneLock.clear();
     s.laneTouched.clear();
     s.fcdRank.clear();
     s.fcdSlots.clear();

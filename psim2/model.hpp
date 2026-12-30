@@ -60,15 +60,15 @@ constexpr int LEGACY_FURTHER_LIMIT = 12;
 // MSVehicle::DriveProcessItem
 struct DriveItem {
     int link = -1;
+    bool setRequest = false;
+    bool hadStoppedVehicle = false;
     double vLinkPass = 0;
     double vLinkWait = 0;
-    bool setRequest = false;
     Time arrivalTime = 0;
     double arrivalSpeed = 0;
     double arrivalSpeedBraking = 0;
     double distance = 0;
     double accelV = -1;
-    bool hadStoppedVehicle = false;
     double availableSpace = 0;
 
     void adaptLeaveSpeed(double v) { accelV = accelV < 0 ? v : std::min(accelV, v); }
@@ -79,17 +79,17 @@ struct DriveItem {
 // MSLink::ApproachingVehicleInformation
 struct Approach {
     int veh;
+    int lane;  // lane of the vehicle when registering (zipper merging reads it in parallel)
     Time arrivalTime;
     Time leavingTime;
     double arrivalSpeed;
     double leaveSpeed;
-    bool willPass;
     double arrivalSpeedBraking;
     Time waitingTime;
     double dist;
     double speed;
-    int lane;  // lane of the vehicle when registering (zipper merging reads it in parallel)
     double latOffset = 0;  // MSLink::ApproachingVehicleInformation::latOffset (sublane model)
+    bool willPass;
 };
 
 // hot state touched by every neighbour lookup
@@ -1212,7 +1212,7 @@ public:
     void vehicleDeparted(int v);
     // Borrowed until the next collision check, only when the occupied
     // lanes are still current and in native lane order.
-    const std::vector<int>* detectCollisions(const char* stage, int firstDeparture = -1);
+    const std::vector<int>* detectCollisions(const char* stage, const std::vector<int>* changed = nullptr);
     bool hasCollisionStop(int v) const {
         return !veh[v].stops.empty() && veh[v].stops.front().collision;
     }
@@ -1224,6 +1224,7 @@ public:
     Shape vehBoundingPoly(int v, double offset) const;
     void junctionCollisions(int lane, std::vector<std::pair<int, int>>& out) const;
     std::vector<int> colCheck;
+    std::vector<int> changedForCollision;
     std::vector<std::vector<int>> colFound, colVictims;
     std::vector<std::vector<std::string>> colRows;
     std::vector<std::string> collisionRows;  // collisions.csv
@@ -1257,9 +1258,9 @@ public:
     void collectOccupiedLanes(std::vector<int>& out);
     void compactRunning();
     std::vector<int> partialLanes;   // lanes with partial occupants
-    std::vector<std::atomic_flag> laneLock;
     std::vector<char> laneTouched;
-    std::vector<std::vector<int>> touchedOfChunk;
+    struct PartialOccupant { int lane, vehicle; };
+    std::vector<std::vector<PartialOccupant>> partialsOfChunk;
     std::vector<std::vector<DetEvent>> laneDet;
     std::vector<std::vector<StopEvent>> laneStop;
     std::vector<std::vector<EdSample>> laneEd;
@@ -1276,6 +1277,8 @@ public:
     double tAdmission = 0, tInsertionCheck = 0, tAfterInsertion = 0;
     int reusedInsertionChecks = 0;
     long long insertionLanesChecked = 0;
+    int reusedLaneChangeChecks = 0;
+    long long laneChangeLanesChecked = 0;
     double tLcSched = 0, tLcSerial = 0, tLcPartials = 0;  // parts of the lane-changing phase run by the main thread
     long long nLcPartialRebuilds = 0, lcStageEdges = 0;
 
@@ -1493,10 +1496,24 @@ public:
     void updateOccupancyAndCurrentBestLane(int v, int startLane, bool occupancy = true);
     const std::vector<LaneQ>& bestLanesOf(int v) const { return veh[v].bestLanes.front(); }
     const LaneQ& curLaneQ(int v) const { return veh[v].bestLanes.front()[veh[v].currentLaneInBestLanes]; }
-    const std::vector<int>& bestContinuation(int v) const;
+    const LaneQ* laneChoice(int v) const {
+        const auto& x = veh[v];
+        return x.bestLanes.empty() || x.bestLanes.front().empty() ? nullptr : &curLaneQ(v);
+    }
+    const std::vector<int>& bestContinuation(int v) const {
+        if (const auto* choice = laneChoice(v)) return choice->bestContinuations;
+        static const std::vector<int> empty;
+        return empty;
+    }
     const std::vector<int>& bestContinuationOf(int v, int lane) const;
-    int bestLaneOffset(int v) const;
-    double bestLaneDist(int v) const;
+    int bestLaneOffset(int v) const {
+        const auto* choice = laneChoice(v);
+        return choice ? choice->bestLaneOffset : 0;
+    }
+    double bestLaneDist(int v) const {
+        const auto* choice = laneChoice(v);
+        return choice ? choice->length : -1;
+    }
     int nextLinkPriority(const std::vector<int>& conts) const;
 
     // MSCriticalFollowerDistanceInfo with a single sublane
@@ -2218,7 +2235,7 @@ public:
     }
     void computeEdgeLevels();
     void refreshLaneChangeChecks(const std::vector<int>& edges);
-    void changeLanes(const std::vector<int>* occupied);
+    void changeLanes(const std::vector<int>* occupied, std::vector<int>* touched);
     std::vector<int> lcEdgeColor, lcColorRank;   // static color of each lane-changing edge, position in it
     std::vector<std::vector<int>> lcNbr;         // lane-changing edges within the color distance
     std::vector<int> lcSchedPos;                 // stage of each edge in the current phase (-1: none)

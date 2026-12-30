@@ -892,6 +892,15 @@ void Sim::setJunctionApproaches() {
         for (size_t i = from; i < to; ++i) {
             const int v = running[i];
             const Veh& x = veh[v];
+#if defined(__GNUC__) || defined(__clang__)
+            // Link registrations follow vehicle order, while each plan
+            // lives in a separate allocation. All plans are immutable here.
+            constexpr size_t lookahead = 4;
+            if (i + lookahead < to) {
+                const auto& next = veh[running[i + lookahead]].lf;
+                if (!next.empty()) __builtin_prefetch(next.data());
+            }
+#endif
             if (x.status != VehStatus::RUNNING) {
                 continue;
             }
@@ -1159,38 +1168,27 @@ void Sim::executeMovements() {
     execTaskLane = -1;
 }
 
-// partial occupants of every lane, ordered by the position of their backs, then by vehicle index. The vehicles
-// append themselves in parallel (one spin lock per lane), then each touched lane sorts its list.
+// Gather tails in private buffers. A failed allocation cannot strand a
+// lane lock. Visiting the chunks in order also makes the first occurrence
+// of each lane independent of worker timing in saved states.
 void Sim::rebuildPartials() {
     for (int l : partialLanes) {
         lanes[l].partials.clear();
     }
     partialLanes.clear();
-    if (laneLock.size() != lanes.size()) {
-        laneLock = std::vector<std::atomic_flag>(lanes.size());
-        laneTouched.assign(lanes.size(), 0);
-    }
-    touchedOfChunk.resize(pool.size() * 8 + 1);
-    const int nChunks = (int)touchedOfChunk.size();
+    if (laneTouched.size() != lanes.size()) laneTouched.assign(lanes.size(), 0);
+    partialsOfChunk.resize(pool.size() * 8 + 1);
+    const int nChunks = (int)partialsOfChunk.size();
     pool.setTag(ThreadPool::T_PARTIALS);
     pool.parallel_for(nChunks, [&](int c) {
-        std::vector<int>& mine = touchedOfChunk[c];
+        auto& mine = partialsOfChunk[c];
         mine.clear();
         const size_t from = running.size() * c / nChunks;
         const size_t to = running.size() * (c + 1) / nChunks;
         for (size_t i = from; i < to; ++i) {
             const int v = running[i];
             const Kin& k = kin[v];
-            auto add = [&](int l) {
-                while (laneLock[l].test_and_set(std::memory_order_acquire)) {
-                }
-                lanes[l].partials.push_back(v);
-                if (!laneTouched[l]) {
-                    laneTouched[l] = 1;
-                    mine.push_back(l);
-                }
-                laneLock[l].clear(std::memory_order_release);
-            };
+            auto add = [&](int l) { mine.push_back({l, v}); };
             for (int j = 0; j < k.nFurther(); ++j) {
                 add(k.further[j]);
             }
@@ -1203,8 +1201,14 @@ void Sim::rebuildPartials() {
             }
         }
     }, 1);
-    for (const std::vector<int>& mine : touchedOfChunk) {
-        partialLanes.insert(partialLanes.end(), mine.begin(), mine.end());
+    for (const auto& mine : partialsOfChunk) {
+        for (const auto& [lane, vehicle] : mine) {
+            if (!laneTouched[lane]) {
+                partialLanes.push_back(lane);
+                laneTouched[lane] = 1;
+            }
+            lanes[lane].partials.push_back(vehicle);
+        }
     }
     pool.parallel_for((int)partialLanes.size(), [&](int i) {
         const int l = partialLanes[i];
@@ -1644,11 +1648,18 @@ void Sim::stepOnce() {
     double t4 = nowSec();
     integrate();
     noticeClosings();
+    // A clean scan stays valid on lanes whose occupants did not change.
+    // Allow a sparse follow-up only for discrete, lane-local road checks.
+    const bool localChecks = !sublane && !railActive && !haveJoinSplit && !opt.checkJunctions &&
+                             !opt.collisionStopTime && opt.collisionAction != "none";
+    const int beforeMoveCheck = nCollisions;
     const auto* occupied = detectCollisions("move");  // MSNet::STAGE_MOVEMENTS
     double t5 = nowSec();
-    changeLanes(occupied);  // keeps the partial occupants up to date (updatePartials)
+    changedForCollision.clear();
+    auto* changed = localChecks && nCollisions == beforeMoveCheck ? &changedForCollision : nullptr;
+    changeLanes(occupied, changed);
     const int beforeCheck = nCollisions;
-    detectCollisions("laneChange");  // MSNet::STAGE_LANECHANGE
+    detectCollisions("laneChange", changed);  // MSNet::STAGE_LANECHANGE
     personCheckWaiting();
     double t6 = nowSec();
     railWaitRelations.clear();  // (those of the insertion are kept for the next step)
@@ -1659,10 +1670,17 @@ void Sim::stepOnce() {
     // Failed departures leave road occupancy intact. A previous collision
     // can expose a new pair or require a repeated warning. In that case,
     // and for non-local detectors, retain the full scan.
-    const bool local = nCollisions == beforeCheck && !sublane && !railActive &&
-            !haveJoinSplit && !opt.checkJunctions && !opt.collisionStopTime &&
-            int(running.size()) - firstDeparture == nInserted - beforeInsert;
-    detectCollisions("insertion", local ? firstDeparture : -1);
+    const bool local = localChecks && nCollisions == beforeCheck &&
+                       int(running.size()) - firstDeparture == nInserted - beforeInsert;
+    if (local) {
+        changedForCollision.clear();
+        for (int i = firstDeparture; i < int(running.size()); ++i) {
+            const auto& k = kin[running[i]];
+            changedForCollision.push_back(k.lane);
+            changedForCollision.insert(changedForCollision.end(), k.further.begin(), k.further.end());
+        }
+    }
+    detectCollisions("insertion", local ? &changedForCollision : nullptr);
     const double checked = nowSec();
     checkTransfers();
     if (hasParkingAreas()) {
@@ -2228,6 +2246,8 @@ void Sim::finishRun() {
     std::fprintf(f, "tAdmission %.6f\ntInsertionCheck %.6f\ntAfterInsertion %.6f\n"
                  "reusedInsertionChecks %d\ninsertionLanesChecked %lld\n",
                  tAdmission, tInsertionCheck, tAfterInsertion, reusedInsertionChecks, insertionLanesChecked);
+    std::fprintf(f, "reusedLaneChangeChecks %d\nlaneChangeLanesChecked %lld\n",
+                 reusedLaneChangeChecks, laneChangeLanesChecked);
     std::fprintf(f, "lcScheduleConflicts %lld\nmaxSpanEdges %d\nfurtherOverflow %lld\n", nLcScheduleConflicts.load(), lcMaxSpanEdges.load(),
                  nFurtherOverflow);
     if (!railSignals.empty()) {

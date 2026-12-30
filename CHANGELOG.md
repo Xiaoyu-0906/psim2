@@ -4,6 +4,7 @@
 
 ### Parallel phases and reference comparisons
 
+- Collect partial lane occupants in worker-private buffers and merge in running order for deterministic checkpoints. Reenable parallel lane changes when an oversized footprint clears. Narrow collision scans after independent discrete lane changes.
 - Prepare eligible departure routes and best-lane choices on workers, with ordered admission and error reporting. Reuse lane scan buffers and check the lanes affected by new arrivals after a clean road collision scan.
 - Add `--psim2.ordered-parallel` and optional `--psim2.reference-random`. Preserve lane stream assignments across graph edits and checkpoints. Add stepwise signal comparisons to `tools/sumotest.py`.
 

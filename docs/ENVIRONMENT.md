@@ -35,13 +35,19 @@ fresh best-lane departures. The owner still handles capacity, random
 positions, order-sensitive speed decisions and final admission in order.
 The pool can stay serial when traffic is sparse.
 
-`reusedInsertionChecks` counts steps where the prior collision scan was
-clean and the engine could check just the newly occupied lanes, including
-tails upstream. `insertionLanesChecked` counts lane visits, so two
-insertions on the same lane in a step can share one check. Junction,
+`reusedInsertionChecks` and `reusedLaneChangeChecks` count steps where
+the preceding collision scan was clean and only changed lanes required
+another scan. This includes vacated lanes and the old and new upstream
+tails. `insertionLanesChecked` and `laneChangeLanesChecked` count lane
+visits. Two insertions on the same lane can share one check. Junction,
 bidirectional, continuous lane-change and timed collision handling use
 the full path when relevant. Compare `vehSteps` and output hashes as
 well as wall time when changing worker counts.
+
+`furtherOverflow` counts occupied lanes beyond the historical 12-lane
+threshold. It is cumulative. A long tail forces serial lane changes while
+present. Once clear, unrelated steps can resume parallel work, including
+after a checkpoint. See `pool.lc` for actual parallel and serial calls.
 
 ## Native report clocks
 

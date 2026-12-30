@@ -171,8 +171,9 @@ from the same revision.
 - Independent of this threshold, the engine runs lane-change stages
   serially for the step if one vehicle occupies two edges of the same
   stage. The engine retains every lane under a long vehicle. Spanning
-  more than 12 upstream lanes still selects serial lane-change stages for
-  the rest of the run. The native `furtherOverflow` diagnostic counts
-  those excess lanes, which are now retained.
+  more than 12 upstream lanes with the vehicle or its shadow selects
+  serial lane-change stages for the affected step. The cumulative native
+  `furtherOverflow` diagnostic survives a checkpoint. The scheduler
+  reevaluates the current footprint at each step.
 - For batches of small independent scenarios, start separate single-thread
   processes and limit concurrency to the available CPU and memory.

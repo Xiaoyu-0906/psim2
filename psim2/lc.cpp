@@ -456,7 +456,7 @@ static double lcClock() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void Sim::changeLanes(const std::vector<int>* occupied) {
+void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touched) {
     struct AnyOwner {
         explicit AnyOwner(bool on) { cfAnyOwner = on; }
         ~AnyOwner() { cfAnyOwner = false; }
@@ -613,9 +613,12 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
     // the check of the stage assumption
     pool.setTag(ThreadPool::T_LC_SNAP);
     const auto conflictsBefore = nLcScheduleConflicts.load(std::memory_order_relaxed);
+    std::atomic<bool> longFootprint{false};
     pool.parallel_for((int)running.size(), [&](int i) {
         const int v = running[i];
         kinSnap[v] = kin[v];
+        if (kin[v].nFurther() > LEGACY_FURTHER_LIMIT || kin[v].nShadowFurther() > LEGACY_FURTHER_LIMIT)
+            longFootprint.store(true, std::memory_order_relaxed);
         lcStateSnap[v] = veh[v].lc.ownState;
         lcLeftSpaceSnap[v] = veh[v].lc.leftSpace;
         if (sublane) {
@@ -630,7 +633,9 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
     // A long vehicle can span multiple tasks in one color (or in --lc-single).
     // Keep this step's snapshots and publish order, but never run its edge
     // tasks concurrently if the footprint test failed or exceeded the old limit.
-    const bool serialEdges = nFurtherOverflow != 0 ||
+    // nFurtherOverflow is cumulative and survives checkpoints. Only a
+    // footprint present in this step needs the conservative fallback.
+    const bool serialEdges = longFootprint.load(std::memory_order_relaxed) ||
                              nLcScheduleConflicts.load(std::memory_order_relaxed) != conflictsBefore;
     snapshotBrutto(*occupied);
     lcCurStage = 0;
@@ -771,6 +776,15 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
         // vehicles that changed lanes moved their back onto other lanes
         if (!partialChanged.empty()) {
             updatePartials(partialChanged, affected);
+            if (touched) {
+                // A removed front can expose a new pair. The rear can
+                // be several lanes upstream, before or after the move.
+                for (int v : changed) {
+                    touched->push_back(kinSnap[v].lane);
+                    touched->push_back(kin[v].lane);
+                }
+                touched->insert(touched->end(), affected.begin(), affected.end());
+            }
             nLcPartialRebuilds++;
         }
         tLcPartials += lcClock() - c2;
