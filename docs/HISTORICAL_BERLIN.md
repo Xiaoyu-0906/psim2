@@ -36,12 +36,12 @@ with the same SUMO runs on 2026-12-22 (seeds 1–3, 49,107 edge-hours): the RMS
 difference between psim2 and SUMO was 2.422 vehicles per hour in flow and
 0.365 m/s in mean speed, against 2.357 and 0.367 between two SUMO runs. For
 the larger seed samples see
-[the validation results](../README.md#agreement-with-sumo).
+[the validation results](COMPARISONS.md#traffic-distributions-and-individual-trajectories).
 
 ## Paired timings
 
 The same Mitte inputs were timed on 2026-12-12 on the shared Apple M4 Mac
-described under [performance](../README.md#performance). For each window and
+described under [performance](COMPARISONS.md#wall-time-and-cpu-measurements). For each window and
 seed, SUMO 1.28.0 on one thread and psim2 on one and four threads ran back to
 back in rotating order, while other work kept the one-minute load average
 between 4 and 11. Times include loading the 170 MB network, about 10 s in
@@ -62,4 +62,4 @@ for psim2 on one thread and 1,276–1,712 MiB on four threads. With
 `--psim2.lc-color`, four threads took 1.22–1.71 times the default's wall time
 in the morning window and 0.60–1.08 times over the full day.
 
-These runs used `eb9f650` with the traffic-light identifier fix. A repeat of the morning window with `706b896` retired the same number of instructions to within 1% and gave the ratios in the [README](../README.md#performance).
+These runs used `eb9f650` with the traffic-light identifier fix. A repeat of the morning window with `706b896` retired the same number of instructions to within 1% and gave the ratios in the [timing comparison](COMPARISONS.md#wall-time-and-cpu-measurements).

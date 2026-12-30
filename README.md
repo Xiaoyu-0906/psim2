@@ -3,82 +3,45 @@
 [![Build and test](https://github.com/Xiaoyu-0906/psim2/actions/workflows/ci.yml/badge.svg)](https://github.com/Xiaoyu-0906/psim2/actions/workflows/ci.yml)
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-blue.svg)](LICENSE)
 
-psim2 is a multithreaded microscopic traffic simulator written in C++17. It reimplements a subset of the [Eclipse SUMO 1.28.0](https://github.com/eclipse-sumo/sumo/tree/v1_28_0) models, runs SUMO configuration, network and route files directly, and implements part of the TraCI protocol, so the standard Python client can control it.
+**psim2 is a parallel microscopic traffic simulator for SUMO scenarios.**
+It reads SUMO networks, routes and configurations, and runs individual vehicles through lane changes, junctions and traffic lights. You can control an episode from Python, modify a road while vehicles are moving, or run a batch of scenarios from the command line.
 
-- **Runs SUMO scenarios.** `tools/psim2-sumo` takes a `.sumocfg` file and the usual SUMO options and writes SUMO XML output. It can take the place of `sumo` in `duaIterate.py` and in TraCI scripts that use the [supported calls](docs/TRACI.md).
-- **Faster than SUMO.** In the [city scenarios measured below](#performance), psim2 finished 1.9 to 2.6 times sooner than SUMO on one thread and 2.1 to 4.1 times sooner on four. Extra threads help most on large scenarios and when cores are free.
-- **Independent of the thread count.** With the same build, inputs, seed and client commands, one thread and four threads produce byte-identical output.
-- **Statistical comparisons with SUMO.** The default per-vehicle sampler gives different trajectories for a given seed. Over 30 seeds per engine on Bologna and two 30-seed batches on a RESCO grid, every network-level measure was identical or within a predefined equivalence margin. The optional [ordered modes](#scheduling-and-random-draws) align selected individual decisions.
+[Quick start](#quick-start) · [Live road edits](#live-road-edits) · [Parallel modes](#scheduling-and-random-draws) · [Performance](#performance) · [SUMO compatibility](#scope) · [Tests](#testing) · [Changelog](CHANGELOG.md)
 
-psim2 is an independent, experimental project. It is not affiliated with the Eclipse SUMO project or the German Aerospace Center (DLR), and the `.psim2` scene format and native command-line options may still change. It suits headless experiments, repeated traffic assignment and signal-control training. Use SUMO itself for its GUI, for the devices and TraCI commands psim2 lacks, or to reproduce a specific SUMO trajectory.
+| Goal | Start here |
+|---|---|
+| Run a bundled scenario with no Python dependencies | [Native 3×3 grid](#quick-start) |
+| Run a `.sumocfg` and write SUMO XML | [SUMO launcher](#run-a-sumo-configuration) |
+| Control traffic and read vehicle state | [TraCI client](#control-the-simulation-from-python) or [in-process adapter](docs/INPROCESS.md) |
+| Edit an occupied road and undo the change | [Runnable construction example](examples/live_construction.py) |
+| Check whether additional threads help | [Worker benchmark](#performance) |
 
-For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
-edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
-adapter. `setLaneSpeeds` and `setLanePermissions` apply a group of limits
-or allow-lists in one call. `setLaneRules` changes both in one revision.
-Experimental
-`publishNetwork` stages a replacement road graph between steps and returns
-a revisioned receipt. Compatible subscriptions, detector histories and
-open lane or edge intervals can continue across a publication.
-A controller can request totals with
-`includePhysicalDetails=False` while keeping every validation check.
-Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
-to convert a proposed XML file while the original episode keeps running.
-`native=True` also builds its static road network in the background.
-`discardNetworkPreparation()` lets the owner abandon a preview and
-its native preload without stepping or changing traffic.
-For [construction with traffic](docs/NET_UPDATES.md#construction-with-traffic),
-`construction=True` permits overlapping vehicles at the edit boundary.
-Ordinary publications retain the strict checks.
-The [live construction example](docs/NET_UPDATES.md#run-a-construction-example)
-shows both policies on the same occupied road and rewinds a running session.
-For a small shift of an ordinary road, [setLaneOffsets](docs/NET_UPDATES.md#translating-lanes-in-place)
-moves the lane shape with its vehicles. Set the offset to zero to
-restore the original coordinates. This path allows clipping and leaves
-longitudinal positions and connectivity unchanged.
-[setLaneShapes](docs/NET_UPDATES.md#reshaping-a-lane-between-fixed-endpoints)
-can bend a flat lane between its existing endpoints and restore it
-without loading a second graph.
-[getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
-visible vehicles, positions, headings and continuity markers in one local call.
-Use optional `bounds` to return only the vehicles in a local view.
-`getVehicleFrameBytes` returns the same frame as an owned byte string
-for clients that decode rows outside Python.
-[getLaneGeometry](docs/INPROCESS.md#reading-the-live-map) returns selected
-lane polylines or the current set of locally edited shapes. Match its
-epoch and revision to the vehicle frame before drawing. Reading these
-shapes, traffic frames and the documented view queries between preview
-and commit keeps the prepared road graph.
-[Native FCD](docs/ENVIRONMENT.md#recording-trajectories) supports a
-recording window and a separate log of discontinuities. Use
-`--fcd-edit-events` for transfers and road changes together. The optional
-[streaming output](docs/ENVIRONMENT.md#a-streaming-vehicle-reader)
-sends the same vehicle CSV directly to a reader.
+psim2 implements a [subset](#scope) of [Eclipse SUMO 1.28.0](https://github.com/eclipse-sumo/sumo/tree/v1_28_0). It is an independent, experimental project with no affiliation to Eclipse SUMO or DLR. Native scene and checkpoint formats may evolve. Use SUMO itself when you need its GUI, an unsupported model or an exact reference trajectory.
 
 ## Build
 
-psim2 builds on Linux and macOS. It needs Make, a C++17 compiler, POSIX threads and development headers and libraries for zlib and Expat. The Makefile uses `clang++` on macOS and `g++` elsewhere; set `CXX` to choose another compiler.
+Build on Linux or macOS. On Windows, run the same commands inside a WSL2 Linux distribution. You need Make, a C++17 compiler, POSIX threads and the development files for zlib and Expat. The Makefile uses `clang++` on macOS and `g++` elsewhere. Set `CXX` to choose another compiler.
 
 ```sh
 make -C psim2 -j4
 ```
 
-This builds `psim2/psim2`. Other targets are `inprocess` (the shared library for the in-process Python adapter), `psim2-tsan` (ThreadSanitizer), `psim2-debug` (AddressSanitizer and UndefinedBehaviorSanitizer) and `clean`. `make install PREFIX="$HOME/.local"` installs the simulator as `bin/psim2`, the SUMO launcher as `bin/psim2-sumo` and the scene converter as `bin/psim2scen`.
+This builds `psim2/psim2`. For an embedded client, add the `inprocess` target. The diagnostic targets are `psim2-tsan` (ThreadSanitizer) and `psim2-debug` (AddressSanitizer and UndefinedBehaviorSanitizer). Use `clean` to remove build products.
+
+`make install PREFIX="$HOME/.local"` installs the simulator as `bin/psim2`, the SUMO launcher as `bin/psim2-sumo` and the scene converter as `bin/psim2scen`.
 
 ## Quick start
 
-`examples/grid3x3/` contains a preconverted 3×3 grid with 113 vehicles. It runs without SUMO or Python.
-Native scene files can be plain or gzip-compressed. Keep their original
-record bytes for checkpoint restarts, including whitespace.
+After the [build](#build), run the bundled 3×3 grid with 113 vehicles. It needs no SUMO installation or Python environment.
+Native scene files can be plain or gzip-compressed. Keep the original bytes of a scene when loading a checkpoint, including whitespace.
 
 ```sh
-make -C psim2 -j4
 mkdir -p work/grid
 ./psim2/psim2 examples/grid3x3/scene.psim2 --threads 4 --fcd --out work/grid/
 wc -l work/grid/fcd.csv work/grid/tripinfo.csv
 ```
 
-`fcd.csv` has 7,244 lines (7,243 vehicle states and a header) and `tripinfo.csv` has 114 (113 trips and a header). `--out` is a filename prefix, so keep the trailing slash. [Checkpoints](docs/STATE.md) describes exact restarts and SUMO snapshot interchange. [Native scenes and diagnostics](docs/ENVIRONMENT.md) lists the native options and shows how to convert SUMO files to a `.psim2` scene.
+`fcd.csv` has 7,244 lines (7,243 vehicle states and a header) and `tripinfo.csv` has 114 (113 trips and a header). `--out` is a filename prefix, so keep the trailing slash. See [native options and conversion](docs/ENVIRONMENT.md) and [checkpoint compatibility](docs/STATE.md).
 
 ### Run a SUMO configuration
 
@@ -91,6 +54,7 @@ python -m pip install --no-cache-dir -r tools/requirements.txt
 export SUMO_HOME="$(python -c 'from sumo import SUMO_HOME; print(SUMO_HOME)')"
 export PSIM2_CACHE_DIR="$PWD/work/cache"
 export SUMO_BINARY="$PWD/tools/psim2-sumo"
+mkdir -p work
 tools/psim2-sumo --psim2.check -c examples/signal/scene.sumocfg
 tools/psim2-sumo -c examples/signal/scene.sumocfg --threads 4 --seed 42 \
     --tripinfo-output work/trips.xml.gz --summary-output work/summary.xml.gz
@@ -98,7 +62,36 @@ tools/psim2-sumo -c examples/signal/scene.sumocfg --threads 4 --seed 42 \
 
 `--psim2.check` inspects a configuration without running it. A clean check covers only the [recognized options](docs/SUMO_OPTIONS.md) and the [input checks](docs/SUMO_OUTPUTS.md), so try a short run before a large batch. To run your own scenario, replace `examples/signal/scene.sumocfg`. Paths inside a configuration file resolve from its directory, and paths on the command line from the working directory.
 
-### Route assignment
+## Live road edits
+
+Run this example from the repository root after setting up the [Python environment](#run-a-sumo-configuration).
+
+```sh
+make -C psim2 -j4 inprocess
+LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python examples/live_construction.py
+```
+
+Two cars start on separate roads. The example first shows strict validation rejecting an overlap. It then prepares a replacement in the background, keeps driving, and commits the same change under the construction policy. Look for `construction` in the JSON output. The cars share a position but retain different IDs and slots. The example restores the original road, bends it, undoes the bend, rewinds to the overlap and continues driving.
+
+| Change | In-process API | Batch operation |
+|---|---|---|
+| Speed, access or both | `setLaneSpeeds`, `setLanePermissions`, [`setLaneRules`](docs/NET_UPDATES.md#combined-lane-rules) | `limits`, `access`, `rules` |
+| Restore tracked limits and access | [`restoreLaneOverrides`](docs/NET_UPDATES.md#release-temporary-lane-edits) | `restore` |
+| Translate a lane or bend it between fixed endpoints | [`setLaneOffsets`](docs/NET_UPDATES.md#translating-lanes-in-place), [`setLaneShapes`](docs/NET_UPDATES.md#reshaping-a-lane-between-fixed-endpoints) | `offsets`, `reshape` |
+| Replace a connected road graph under strict checks | [`publishNetwork`](docs/NET_UPDATES.md#in-process-publication) | `dryRun`, `publish` |
+| Project traffic onto a replacement with temporary overlaps | [`publishNetwork(..., construction=True)`](docs/NET_UPDATES.md#construction-with-traffic) | `dryBuild`, `build` |
+
+For scripted changes, pass [`--psim2.net-updates FILE`](docs/NET_UPDATES.md#batch-example) to the SUMO launcher. Standard lane and edge setters remain available over [TraCI](docs/TRACI.md).
+
+**Publishing a change.** Preview on the owner thread between steps. Check the returned status and revision before committing. A preview reserves nothing. A stale revision or a failed validation leaves the live graph in place. Local shape edits keep lane length, vehicle speed and connectivity. Use a complete graph for lane merges, length changes or new turns.
+
+**Keeping the session responsive.** [`precompileNetwork(..., native=True)`](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs) prepares a detached road graph while the original episode advances. The owner still validates live traffic at publication. A full-network switch can pause the simulation. Read-only [view queries](docs/INPROCESS.md#reading-the-live-map) can share a preview. Use `discardNetworkPreparation()` to cancel an unused draft.
+
+**Construction and playback.** The construction policy allows temporary vehicle overlap while retaining identity and checking displacement and route validity. Normal collision handling resumes for an affected pair after separation. Exclude these artificial contacts from collision-rate studies.
+
+Read [`getVehicleFrame`](docs/INPROCESS.md#reading-a-vehicle-frame) or `getVehicleFrameBytes` with optional viewport bounds. Match the frame time, epoch and revision to [`getLaneGeometry`](docs/INPROCESS.md#reading-the-live-map). Interpolate only when the epoch, slot and continuous segment agree. For offline playback, [`--fcd-edit-events`](docs/ENVIRONMENT.md#recording-trajectories) records transfers and relocations alongside the original CSV. The reader also needs the corresponding road geometry.
+
+## Route assignment
 
 SUMO's `duaIterate.py` runs the program named by `SUMO_BINARY` for each simulation and keeps `duarouter` for routing. With `SUMO_BINARY` set as above, psim2 simulates and writes the [edge travel times](docs/MEASUREMENTS.md) that the router reads. This example runs two iterations in a fresh directory.
 
@@ -114,9 +107,9 @@ SUMO's `duaIterate.py` runs the program named by `SUMO_BINARY` for each simulati
 )
 ```
 
-### Control the simulation from Python
+## Control the simulation from Python
 
-Because `SUMO_BINARY` points to the launcher, `sumolib.checkBinary("sumo")` starts psim2, so a client can use the same launch code for either engine. Unset `SUMO_BINARY` to run the same script with SUMO. psim2 accepts one client over local TCP and supports the [calls listed here](docs/TRACI.md). For ordinary road vehicles you can set and release speed, request lane changes, add and remove vehicles, change routes, manage timed stops, and inspect leaders and upcoming lights. The linked reference describes limits on parameters, vehicle types and relocation. This example runs until the last vehicle arrives.
+With `SUMO_BINARY` set as above, `sumolib.checkBinary("sumo")` returns the psim2 launcher path. Unset `SUMO_BINARY` to run the same script with SUMO. psim2 accepts one client over local TCP and supports the [calls listed here](docs/TRACI.md). For ordinary road vehicles you can set and release speed, request lane changes, add and remove vehicles, change routes, manage timed stops, and inspect leaders and upcoming lights. The linked reference describes limits on parameters, vehicle types and relocation. This example runs until the last vehicle arrives.
 
 ```sh
 python - <<'PY'
@@ -134,9 +127,9 @@ PY
 
 Eight fixed-driver examples in [the vehicle tests](tests/test_traci_vehicle.py) compare step-by-step observations with SUMO. The [stop tests](tests/test_traci_stops.py) also cover changes to a live schedule, repeated visits and route output. See [the command table](docs/TRACI.md) for restrictions on individual calls.
 
-In a baseline before checkpoint support, of 168 SUMO 1.28.0 TraCI scripts selected by [the comparison tool](tools/traci_official.py), 43 matched every expected output stream with the original driving parameters. Another 64 finished with differences, 46 exited with errors and 15 timed out. This measures complete scenarios in that selection. A supported command can still produce a different trace because of speed sampling, driver imperfection or lane-change order. The launcher retains the endpoint in port-conflict errors. Some output options and several stop and vehicle parameters remain unsupported.
+Earlier runs of selected upstream TraCI scripts are [documented separately](docs/COMPARISONS.md#traci-clients).
 
-The optional [in-process adapter](docs/INPROCESS.md) runs the engine inside the Python process instead of behind a socket. It supports one session per process. Enable it only for the command that needs it:
+The optional [in-process adapter](docs/INPROCESS.md) runs one session inside the Python process. The following command enables it for this example only.
 
 ```sh
 make -C psim2 -j4 inprocess
@@ -153,20 +146,24 @@ finally:
 PY
 ```
 
-## Scope
+## How it works
 
-| Area | Supported features |
-|---|---|
-| Inputs | Native `.psim2` scenes, `.sumocfg`, networks, routes, trips, flows, additional files and local additional-file includes |
-| Roads | Internal junctions, priority and zipper merges, [type calibration](docs/ROAD_CONTROL.md#type-calibration), [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs), static, actuated and [delay-based signals](docs/ROAD_CONTROL.md), actuated conditions using E1 loops and single-lane E2 areas, timed vehicle collision stops, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
-| Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
-| Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
-| [TraCI API 22](docs/TRACI.md) | Lane and edge speed and permission changes, outgoing and upcoming link queries, vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
-| Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
+Each step plans movements, registers junction approaches, moves and merges vehicles, changes lanes and admits departures. Workers join before the next phase. The default sampler uses a counter-based hash. In reference mode, a single task consumes each shared stream in the original lane order.
 
-**Not supported:** E2 and E3 reports, multi-lane detection areas, flow and speed calibrators, WAUT Stretch and adaptive WAUT targets, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, unrestricted topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
+## Performance
 
-Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release permanent speed and permission changes before removing a temporary road. [Signal event logs](docs/SUMO_OUTPUTS.md) expose program changes even in the absence of vehicles. Native checkpoints preserve pending WAUT switches and lane restorations.
+Measure worker scaling on the same scene, seeds and output options. This small example forces worker regions so you can check the pipeline on the bundled grid.
+
+```sh
+python3 tools/threadbench.py examples/grid3x3/scene.psim2 --end 120 \
+    --workers 1,2,4 --seeds 1,42 --force-workers --fcd
+```
+
+The [benchmark](tools/threadbench.py) compares work counters and CSV hashes before reporting speedup, parallel efficiency and vehicle steps per second. Speedup uses the one-worker simulator time. Process CPU and end-to-end time are reported separately in the optional JSON output.
+
+For throughput measurements, use a larger network and omit `--fcd` unless trajectory output is part of the workload. Leave out `--force-workers` to measure the normal small-step shortcut. By default, steps with fewer than 256 running vehicles and fewer than 256 running people run serially. See [timing fields and benchmark options](docs/ENVIRONMENT.md#measuring-the-parallel-phases).
+
+Earlier [city benchmarks](docs/COMPARISONS.md#wall-time-and-cpu-measurements) compare psim2 to stock SUMO on the same machine. Those ratios measure different engines. Worker scaling compares a single build at different thread counts. Both depend on the scenario, system load and output volume.
 
 ## Agreement with SUMO
 
@@ -200,8 +197,7 @@ decisions can differ from those of a sequential lane sweep.
 Use the same schedule when comparing worker counts or loading a
 checkpoint. See [eligibility and fallbacks](docs/SUBLANE.md#grouped-lane-changes).
 
-An optional mode aligns selected random draws with SUMO 1.28.0.
-Run from the project root with a built engine and the SUMO Python tools.
+Use `--psim2.reference-random` with an ordered or grouped schedule to reproduce selected SUMO 1.28.0 draws. Run this example with the [Python environment](#run-a-sumo-configuration) active.
 
 ```sh
 mkdir -p work
@@ -210,8 +206,12 @@ tools/psim2-sumo -c examples/signal/scene.sumocfg --seed 42 \
     --fcd-output work/ordered.xml
 ```
 
-`--psim2.reference-random` requires one of the ordered schedules. It
-tracks type and speed-factor sampling for eligible fixed demand, random
+Reconvert the original XML so the converter can retain the demand draw order. Keep the same mode and source files when [restarting](docs/STATE.md). Identical seeds alone do not guarantee identical trajectories.
+
+<details>
+<summary>Which draws and demand formats are covered?</summary>
+
+`--psim2.reference-random` tracks type and speed-factor sampling for eligible fixed demand, random
 departure lanes, positions and speeds, Krauss and KraussPS dawdling,
 all-way-stop ties and selected junction conflict draws. The routing
 device assignment stream is separate. Eligible fixed departures use
@@ -257,97 +257,58 @@ small inputs. Add `--reference-random` for
 the supported draws or `--check-signals` to require nonempty matching
 signal transitions. Keep these separate from statistical sampling.
 
-The stochastic comparisons measure distributions across runs. Fixed-demand comparisons also check individual vehicles. Equal seed numbers do not synchronize the two random generators, so each run counts as one sample and the two engines are compared as independent groups. [statcheck](tools/statcheck/README.md) reports psim2 minus SUMO with a Welch 95% interval. A measure counts as equivalent when its 90% interval lies strictly inside ±max(one SUMO sample standard deviation, 1% of the absolute SUMO mean), with the margin estimated from the observed runs. Constants that are identical in both engines are counted separately.
-
-The Bologna "joined" scenario from the [DLR sumo-scenarios repository](https://github.com/DLR-TS/sumo-scenarios) ran with seeds 1201–1230 on each engine for 4,200 simulated seconds. All 16 network measures (including trip duration, departure delay, waiting time, time loss, arrivals and unfinished traffic) and all 11 trip duration quantiles were identical or equivalent.
-
-| Bologna measure | SUMO | psim2 | Difference [95% interval] |
-|---|---:|---:|---:|
-| Mean trip duration (s) | 354.937 | 355.516 | +0.579 [−1.399, 2.557] |
-| Mean departure delay (s) | 5.739 | 5.457 | −0.282 [−1.036, 0.471] |
-| Completed trips | 10,757.33 | 10,756.67 | −0.67 [−14.63, 13.30] |
-| 95th percentile duration (s) | 826.3 | 837.6 | +11.3 [−1.10, 23.63] |
-
-The equivalence margin for the 95th percentile was 24.34 s. In a time series with one point per minute, 9 of 280 points were inconclusive and the others equivalent. An earlier comparison on the same seeds at `eb9f650` also recorded every edge and detector: 441 of 11,214 edge measures and 35 of 636 E1 loop measures were inconclusive. Check the locations and intervals that matter for your study.
-
-On the RESCO grid4x4 network distributed with [sumo-rl](https://github.com/LucasAlegre/sumo-rl), with stochastic demand, each engine ran two batches of 30 seeds (701–730 and 901–930) for 3,600 s. All 16 network measures and 11 trip duration quantiles met the same criterion in both batches, with mean trip duration differences of −0.029 s and +0.120 s. In the first batch, after correction for multiple comparisons, speed at 1,800 s was 0.201 m/s lower and three more vehicles were halting. The second batch gave +0.009 m/s and −0.2 vehicles at the same time, and the overall time-series permutation test gave p = 0.0050 and p = 0.9882 for the two batches.
-
-The RESCO runs used `eb9f650`, as did a count of the lane changes on Bologna: psim2 made 22,990.57 lane changes per run and SUMO 23,076.30. The total, the left and right counts and the counts for five lane-change reasons were all identical or within their margins. Neither engine reported a collision on these seeds.
-
-Lane changes on different edges run in parallel stages. By default the launcher orders the stages by active lanes, following SUMO's sequential sweep. `--psim2.lc-color` uses the static edge coloring of the native engine instead. It also met the network-level criterion on Bologna but gave no consistent speed advantage. `--psim2.sumo-order` runs the sequential sweep on one thread for reference comparisons. A different schedule can change individual trajectories: on Bologna (seeds 1201–1230, the same random numbers in each pair of runs), the launcher's stages gave 65% of the vehicles another trip duration than the sequential sweep, while the mean changed by −0.18 s [−1.96, 1.60] of 355.7 s. With the static coloring it changed by +0.32 s [−1.14, 1.77].
-
-An older [full-day Berlin comparison](docs/HISTORICAL_BERLIN.md) with three seeds is kept for reference.
-
-Three checks look at individual vehicles:
-
-- 200 generated grids (7,817 trips) matched SUMO on every trip attribute by vehicle ID, in SUMO-ordered, one-thread and four-thread runs. The one-thread and four-thread files were byte-identical.
-- In an earlier benchmark across 12 SUMO 1.28.0 test suites, 2,200 of 2,507 cases matched by normalized trajectory or expected error (2,050 at `eb9f650`). The matches include 57 cases that both simulators reject as expected and 262 cases without vehicle states. Two skipped cases count as mismatches. Results range from 323/323 rail cases to 232/315 traffic light cases and 14/79 opposite-direction cases.
-- A test build replaces the random numbers of psim2 by those of SUMO, in SUMO's order, and leaves everything else unchanged. In 198 runs with random drivers, 37,863,365 vehicle positions were compared second by second and 137 differed, all in two runs of the SmartSK model. The runs cover Bologna, a motorway near Berlin, parts of Berlin, small networks and 15 car-following models. Ten minutes of the whole of Berlin with 27,275 vehicles, compared every ten seconds, also agreed. So the different trajectories of an ordinary run come from the random numbers and, with parallel lane changes, from the order of the lane changes. These runs used Apple silicon. On x86-64 the last digits of the two programs can be rounded differently, and a single vehicle can then decide differently when two choices are exactly equal, such as two lanes with equally fast leaders. This build is a development tool and not part of the repository.
+</details>
 
 **Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. Where SUMO overtakes on the opposite side of the road, psim2 stays behind the slower vehicle. Speeds on road lanes that both directions share can differ. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
 
-## Performance
+Historical results for [Bologna, RESCO and individual trajectories](docs/COMPARISONS.md) include the sampling protocol and known limitations. The [Berlin study](docs/HISTORICAL_BERLIN.md) reports full-day and peak-hour measurements.
 
-To [measure worker scaling](docs/ENVIRONMENT.md#measuring-the-parallel-phases)
-on a native input use `python3 tools/threadbench.py SCENE --end SECONDS`.
-It checks work counts and CSV content for every seed before reporting
-throughput, speedup and parallel efficiency.
+## Scope
 
-The timings in this section come from one shared Apple M4 Mac with 4 performance and 6 efficiency cores (macOS 27.2, Apple Clang 21, `-O2`). They include process startup and gzipped tripinfo and summary output, with a warm conversion cache for psim2. SUMO 1.28.0 ran on one thread. Both engines used one-second steps and stochastic driving.
+| Area | Supported features |
+|---|---|
+| Inputs | Native `.psim2` scenes, `.sumocfg`, networks, routes, trips, flows, additional files and local additional-file includes |
+| Roads | Internal junctions, priority and zipper merges, [type calibration](docs/ROAD_CONTROL.md#type-calibration), [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs), static, actuated and [delay-based signals](docs/ROAD_CONTROL.md), actuated conditions using E1 loops and single-lane E2 areas, timed vehicle collision stops, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
+| Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
+| Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
+| [TraCI API 22](docs/TRACI.md) | Lane and edge speed and permission changes, outgoing and upcoming link queries, vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
+| Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
-**Idle machine.** Median wall time of seeds 42–44, with the engines in rotating order and a one-minute load average below 4 at every start:
+### Limits
 
-| Scenario (simulated seconds) | SUMO, 1 thread | psim2, 1 thread | psim2, 2 threads | psim2, 4 threads |
-|---|---:|---:|---:|---:|
-| RESCO Ingolstadt21 (57,600–58,800) | 1.164 s | 0.574 s | 0.500 s | 0.481 s |
-| Bologna joined (0–4,200) | 8.866 s | 3.650 s | 2.499 s | 2.255 s |
+- **Signals and devices.** E2 and E3 output reports, multi-lane detection areas, flow and speed calibrators, WAUT Stretch and adaptive WAUT targets, vaporizers, taxi dispatch and NEMA signals are unsupported.
+- **Routing and movement.** Limits include A* and CH routing, parking maneuvers, random stop durations, overtaking in the opposing lane, road lanes shared by both directions and rerouting pedestrians.
+- **Runtime.** The engine is headless and microscopic. It does not provide a GUI, mesoscopic simulation, emissions or noise reports, arbitrary topology changes, multiple TraCI clients or context subscriptions.
 
-On one thread psim2 retired about half as many instructions as SUMO (7.42 versus 15.42 billion on Ingolstadt21, 50.06 versus 107.78 billion on Bologna) and needed less memory (peak resident size 22.2 versus 82.2 MiB, and 29.0 versus 78.2 MiB). These runs used `eb9f650`. The current version retires about 1.5% more instructions than `eb9f650` on Bologna.
+The launcher reports unsupported options, devices and additional-file elements. It warns and continues for networks with opposite-direction overtaking, lanes shared between directions and rerouters that would redirect pedestrians. Review these warnings before using results.
 
-**Busy machine.** SUMO wall time divided by psim2 wall time, as the median [minimum, maximum] of same-seed pairs run back to back in alternating order, while other work kept the one-minute load average between 4 and 11:
-
-| Scenario (simulated seconds; seeds) | psim2, 1 thread | psim2, 4 threads |
-|---|---:|---:|
-| RESCO Ingolstadt21 (57,600–58,800; 42–45) | 1.99 [1.77, 2.05] | 2.13 [1.88, 2.20] |
-| Bologna joined (0–4,200; 42–45) | 2.58 [2.43, 3.70] | 2.89 [2.47, 3.86] |
-| [BeST](docs/HISTORICAL_BERLIN.md) Berlin Mitte, 7–9 a.m. (25,200–32,400; 1–3) | 1.90 [1.67, 2.46] | 4.07 [3.86, 4.84] |
-
-Every parallel stage waits for its slowest worker. On the busy machine four threads were only 5–7% faster than one on Ingolstadt21 and Bologna, against 1.2 and 1.6 times on the idle machine. The much larger Berlin scenario still gained 1.4 to 2.3 times. [Full-day Berlin timings](docs/HISTORICAL_BERLIN.md#paired-timings) are on a separate page.
-
-More threads help when enough lanes are active at the same time to offset synchronization. By default, steps with fewer than 256 running vehicles and fewer than 256 running people run serially. To run many seeds, start separate processes with their own output directories and keep the total number of workers within the available cores.
-
-## How it works
-
-Each step plans movements, registers junction approaches, moves and merges vehicles, changes lanes and admits departures. Workers join before the next phase. The default sampler uses a counter-based hash. In reference mode, a single task consumes each shared stream in the original lane order.
+Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release permanent speed and permission changes before removing a temporary road. [Signal event logs](docs/SUMO_OUTPUTS.md) expose program changes even in the absence of vehicles. Native checkpoints preserve pending WAUT switches and lane restorations.
 
 ## Testing
 
-The commands below assume the environment from [Run a SUMO configuration](#run-a-sumo-configuration).
+Use the Python environment above. Build the shared library before test discovery so the embedded checks run.
 
 ```sh
-for tool in sumo netconvert netgenerate; do
-    "$SUMO_HOME/bin/$tool" --version
-done
+make -C psim2 -j4 all inprocess
+make -C psim2 check-network check-inprocess
+python -m unittest discover -s tests -p 'test_*.py'
 python tests/rail_regress.py psim2/psim2
-python -m unittest discover -s tests -p 'test_movement_events.py'
-python -m unittest discover -s tests -p 'test_type_draws.py'
-make -C psim2 -j4 inprocess
-python -m unittest discover -s tests -p 'test_vehicle_frame.py'
-python -m unittest discover -s tests -p 'test_geometry_frame.py'
-python -m unittest discover -s tests -p 'test_traci_vehicle.py'
-make -C psim2 check-network
-make -C psim2 check-inprocess
-python -m unittest discover -s tests -p 'test_net*.py'
-python -m unittest discover -s tests -p 'test_speed_state.py'
-python -m unittest discover -s tests -p 'test_fcd_clock.py'
-python -m unittest discover -s tests -p 'test_runtime_edits.py'
-python -m unittest -v tools.statcheck.test_statcheck
+(cd tools && python -m unittest -v statcheck.test_statcheck)
 ```
 
-- [CI](.github/workflows/ci.yml) runs the full test suite, the client and XML comparisons, warning-free builds with `g++` and `clang++` on Ubuntu and `clang++` on macOS, a one-thread versus four-thread output comparison and ThreadSanitizer.
-- For the [SUMO 1.28.0 test tree](https://github.com/eclipse-sumo/sumo/tree/v1_28_0/tests/sumo), set `PSIM2_SUMO_TESTS` to its `tests/sumo` directory and `PSIM2_SUMO_BIN` to `$SUMO_HOME/bin`. Start with `python tools/sumotest.py --expect-count 18 --derandomize basic`. The harness stores comparisons under `work/`.
-- Run `python tools/randomdiff.py --count 200 --out work/random` to generate routed grids and compare every trip attribute by ID.
-- For repeated runs, follow the [statcheck example](tools/statcheck/README.md). Inspect the intervals and inconclusive coordinates in the report. The exit status only indicates whether the calculation completed.
+The [CI workflow](.github/workflows/ci.yml) covers GCC and Clang builds on Linux, Clang and ThreadSanitizer on macOS, thread-count comparisons, the Python client, XML readers and installed entry points.
+
+For a targeted comparison, set the environment variable `PSIM2_SUMO_TESTS` to the path of the [SUMO 1.28.0 test directory](https://github.com/eclipse-sumo/sumo/tree/v1_28_0/tests/sumo) in a local source checkout. The following case exercises two approaches that share a downstream junction.
+
+```sh
+export PSIM2_SUMO_BIN="$SUMO_HOME/bin"
+python tools/sumotest.py --expect-count 1 --derandomize \
+    --grouped-parallel 6 --reference-random lc_model/bugs/ticket14587
+```
+
+On Linux x86-64, the grouped schedule matched all 275,765 vehicle states over 2,000 steps in this case with 1, 4, 6 and 8 workers. This is a fixed-demand regression. For other workloads, inspect unhandled options and compare individual outputs. [The regression tests](tests/test_ordered_workers.py) also cover moving a registration across a network change and a checkpoint restart.
+
+Run `python tools/randomdiff.py --count 200 --out work/random` for routed grids. For repeated stochastic trials, follow [statcheck](tools/statcheck/README.md) and inspect its intervals and inconclusive measures.
 
 ## Repository layout
 
@@ -364,7 +325,7 @@ docs/                     Options, outputs, measurements, TraCI, pedestrians and
 
 ## Feedback
 
-Bug reports and questions are welcome in [GitHub Issues](https://github.com/Xiaoyu-0906/psim2/issues). If psim2 behaves differently from SUMO, please attach the input files (or the converted `.psim2` scene) and the command line.
+Bug reports and questions are welcome in [GitHub Issues](https://github.com/Xiaoyu-0906/psim2/issues). For a discrepancy, include the versions, seed, worker count, command and a small input you can share publicly.
 
 ## License
 
