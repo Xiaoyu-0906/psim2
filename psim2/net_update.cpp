@@ -12,14 +12,22 @@ namespace ps {
 namespace updates {
 
 std::string json(const std::string& value) {
-    std::ostringstream out;
-    out << '"';
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(value.size() + 2);
+    out += '"';
     for (unsigned char c : value) {
-        if (c == '"' || c == '\\') out << '\\' << c;
-        else if (c < 32) out << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << int(c);
-        else out << c;
+        if (c < 32) {
+            out += "\\u00";
+            out += digits[c >> 4];
+            out += digits[c & 15];
+        } else {
+            if (c == '"' || c == '\\') out += '\\';
+            out += char(c);
+        }
     }
-    return out.str() + '"';
+    out += '"';
+    return out;
 }
 
 static Time seconds(const std::string& text) {

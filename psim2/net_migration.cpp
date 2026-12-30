@@ -3,8 +3,9 @@
 #include "scene.hpp"
 
 #include <array>
+#include <charconv>
 #include <filesystem>
-#include <iomanip>
+#include <limits>
 #include <unordered_set>
 
 namespace ps::updates {
@@ -783,6 +784,17 @@ bool migrated(const Sim& live, const Sim& next, int v) {
     return a.id != b.id || !sameGeometry(a, b) || live.kin[v].pos != next.kin[v].pos;
 }
 
+// Preserve the original 17 significant digits without repeatedly entering
+// the stream locale machinery for every coordinate, speed and distance.
+struct PhysicalValue { double value; };
+std::ostream& operator<<(std::ostream& out, PhysicalValue field) {
+    char buffer[48];
+    auto result = std::to_chars(buffer, buffer + sizeof(buffer), field.value,
+                                std::chars_format::general, std::numeric_limits<double>::max_digits10);
+    if (result.ec != std::errc{}) throw std::runtime_error("cannot format migration result");
+    return out.write(buffer, result.ptr - buffer);
+}
+
 void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit) {
     Sim& s = p.next;
     for (size_t l = 0; l < s.lanes.size(); ++l) {
@@ -826,6 +838,11 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
                      before.posLat == k.posLat && d <= NUMERICAL_EPS),
                     "vehicle too wide: " + s.veh[v].id);
             s.veh[v].routeLength += before.pos - k.pos;
+            // Validate a whole row before emitting its first character.
+            // A rejection can still return all earlier rows as valid JSON.
+            if (!std::isfinite(widthExcess) || !std::isfinite(before.pos) || !std::isfinite(projected) ||
+                    !std::isfinite(k.speed) || !std::isfinite(k.accel))
+                throw std::runtime_error("non-finite vehicle state: " + s.veh[v].id);
             ++p.counts.vehicles;
             p.counts.widthExcesses += widthExcess > NUMERICAL_EPS;
             p.counts.largestDisplacement = std::max(p.counts.largestDisplacement, d);
@@ -833,13 +850,13 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
                 if (p.counts.vehicles > 1) p.vehicles << ',';
                 p.vehicles << "{\"id\":" << json(s.veh[v].id) << ",\"slot\":" << v
                            << ",\"fromLane\":" << json(a.id) << ",\"toLane\":" << json(b.id)
-                           << ",\"positionBefore\":" << before.pos << ",\"positionAfter\":" << k.pos
-                           << ",\"xyzBefore\":[" << from.xy.x << ',' << from.xy.y << ',' << from.z << ']'
-                           << ",\"xyzAfter\":[" << to.xy.x << ',' << to.xy.y << ',' << to.z << ']'
-                           << ",\"queueAdjustment\":" << k.pos - projected << ",\"displacement\":" << d
-                           << ",\"speedBefore\":" << before.speed << ",\"speedAfter\":" << k.speed
-                           << ",\"accelerationBefore\":" << before.accel << ",\"accelerationAfter\":" << k.accel;
-                if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << widthExcess;
+                           << ",\"positionBefore\":" << PhysicalValue{before.pos} << ",\"positionAfter\":" << PhysicalValue{k.pos}
+                           << ",\"xyzBefore\":[" << PhysicalValue{from.xy.x} << ',' << PhysicalValue{from.xy.y} << ',' << PhysicalValue{from.z} << ']'
+                           << ",\"xyzAfter\":[" << PhysicalValue{to.xy.x} << ',' << PhysicalValue{to.xy.y} << ',' << PhysicalValue{to.z} << ']'
+                           << ",\"queueAdjustment\":" << PhysicalValue{k.pos - projected} << ",\"displacement\":" << PhysicalValue{d}
+                           << ",\"speedBefore\":" << PhysicalValue{before.speed} << ",\"speedAfter\":" << PhysicalValue{k.speed}
+                           << ",\"accelerationBefore\":" << PhysicalValue{before.accel} << ",\"accelerationAfter\":" << PhysicalValue{k.accel};
+                if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << PhysicalValue{widthExcess};
                 p.vehicles << ",\"furtherLanes\":[";
                 for (size_t j = 0; j < k.further.size(); ++j)
                     p.vehicles << (j ? "," : "") << json(s.net.lanes[k.further[j]].id);
@@ -862,13 +879,15 @@ void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior
         const auto& f = after[v];
         if (f.leader < 0) continue;
         const double needed = requiredGap(s, int(v), f.leader, prior[v]);
+        if (!std::isfinite(f.gap) || !std::isfinite(needed))
+            throw std::runtime_error("non-finite following distance: " + s.veh[v].id);
         ++p.counts.gaps;
         if (p.detailed) {
             if (p.counts.gaps > 1) p.gaps << ',';
             p.gaps << "{\"follower\":" << json(s.veh[v].id) << ",\"leader\":" << json(s.veh[f.leader].id)
                    << ",\"followerMigrated\":" << (migrated(live, s, int(v)) ? "true" : "false")
                    << ",\"crossLane\":" << (f.crossLane ? "true" : "false")
-                   << ",\"gap\":" << f.gap << ",\"requiredGap\":" << needed << '}';
+                   << ",\"gap\":" << PhysicalValue{f.gap} << ",\"requiredGap\":" << PhysicalValue{needed} << '}';
         }
         require(f.gap + 1e-6 >= needed, "unsafe following distance: " + s.veh[v].id);
     }
@@ -927,10 +946,8 @@ void checkBodies(const Sim& live, const Sim& s) {
 }
 }  // namespace
 
-Prepared::Prepared(const Sim& live, bool includeDetails) : detailed(includeDetails), next(stagingOptions(live)) {
-    vehicles << std::setprecision(17);
-    gaps << std::setprecision(17);
-}
+Prepared::Prepared(const Sim& live, bool includeDetails)
+    : detailed(includeDetails), next(stagingOptions(live)) {}
 
 // A timestamp, size or checkpoint CRC alone cannot establish equality.
 // A miss simply runs the normal validation path, including error reporting.

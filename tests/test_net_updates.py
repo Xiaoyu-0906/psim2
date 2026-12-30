@@ -137,6 +137,18 @@ class NetworkUpdates(unittest.TestCase):
         self.assertEqual([x["revision"] for x in receipts], [1, 2])
         self.assertEqual(files, baseline)
 
+    def test_physical_receipt_escapes_ids_and_preserves_precision(self):
+        self.traffic(car(r'车\A&quot;1', "a b", 10.123456789012345, 3))
+        self.net.write_text(add_side_road(road()))
+        plan = '0.2 0 dryRun "candidate network.xml"\n0.2 0 publish "candidate network.xml"\n'
+        rows, _ = self.launch(plan)
+        self.assertEqual([r["status"] for r in rows], ["preview", "published"])
+        self.assertEqual(rows[0]["physicalMigration"], rows[1]["physicalMigration"])
+        vehicle, = rows[1]["physicalMigration"]["vehicles"]
+        self.assertEqual(vehicle["id"], r'车\A"1')
+        self.assertEqual(vehicle["positionBefore"], 10.123456789012345)
+        self.assertEqual(vehicle["positionBefore"], vehicle["positionAfter"])
+
     def test_unrelated_edit_keeps_a_chosen_continuation(self):
         # At departure, lcContRight chooses b_1. Dropping an earlier edge
         # renumbers the entire route. Drawing again at t=1 picks b_0 instead.
