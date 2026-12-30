@@ -18,6 +18,8 @@ gone. A current request still validates its source, and the engine checks
 the revision again at publication. A consecutive preview and publication
 may [reuse the validated plan](NET_UPDATES.md#consecutive-requests)
 when the input bytes, settings and simulated state still agree.
+[Variable subscriptions](NET_UPDATES.md#keeping-observations-across-a-publication)
+continue to sample surviving objects on the next step.
 
 Build and run the [Python example](../README.md#control-the-simulation-from-python)
 from the checkout. Test the shared library with `python tests/test_inprocess.py`.

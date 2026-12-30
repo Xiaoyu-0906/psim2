@@ -141,10 +141,6 @@ bool sameProgram(const SignalProgram& a, const SignalProgram& b) {
     return true;
 }
 
-bool sameGeometry(const Lane& a, const Lane& b) {
-    return a.shape == b.shape && a.length == b.length && a.width == b.width && a.z == b.z;
-}
-
 int lookup(const std::unordered_map<std::string, int>& table, const std::string& id) {
     auto it = table.find(id);
     return it == table.end() ? -1 : it->second;
@@ -353,7 +349,7 @@ void checkScope(const Sim& s, const Network& net) {
     for (int v : s.transfer)
         require(s.veh.at(v).status == VehStatus::TELEPORTING && !s.veh[v].jumping,
                 "parking or jump in progress: " + s.veh[v].id);
-    require(!s.sensors.hasOutputs() && !s.edFile, "detectors or interval measurements");
+    require(s.sensors.means.empty() && !s.edFile, "edge or lane interval measurements");
     require(!s.rtActive && !s.rtAdapt && !s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty()
             && s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "routing devices, weights, zones or signs");
     // Flow templates are expanded into pending vehicles at load (generateFlows)
@@ -369,6 +365,65 @@ void checkScope(const Sim& s, const Network& net) {
         }
         for (const auto& l : graph->lanes)
             require(l.bidi < 0 && !isRailway(l.permissions), "railway or bidirectional lane " + l.id);
+    }
+}
+
+// An E1 passage belongs to the detector, not a numeric lane slot. Preserve
+// both its counters and the live file handle. Stage just the new indices.
+// SaveTLSProgram uses the same signal slots checked by Correspondence::signals.
+void preserveMeasurements(const Sim& live, Prepared& plan, const Correspondence& m) {
+    if (live.sensors.loops.empty()) return;
+    auto& reverse = plan.next.sensors.loopsByLane;
+    reverse.resize(m.net.lanes.size());
+    plan.sensorLanes.reserve(live.sensors.loops.size());
+    for (size_t i = 0; i < live.sensors.loops.size(); ++i) {
+        const auto& loop = live.sensors.loops[i];
+        const int target = m.lanes.at(loop.lane);
+        const auto& a = m.old.lanes.at(loop.lane);
+        require(target >= 0 && m.stable.at(a.edge) && a.id == m.net.lanes[target].id,
+                "changed induction loop lane at " + loop.id);
+        plan.sensorLanes.push_back(target);
+        reverse[target].push_back(int(i));
+    }
+}
+
+// Variable subscriptions resolve by string ID on each step. Keep them in
+// the live client, including those with a future start. Never silently
+// redirect a subscriber to another lane after a merge.
+void checkSubscriptions(const Sim& live, const Sim& next, const Correspondence& m) {
+    for (const auto& sub : live.client.subscriptions) {
+        if (sub.id.empty() && std::all_of(sub.vars.begin(), sub.vars.end(), [](int var) {
+                return var == tc::TRACI_ID_LIST || var == tc::ID_COUNT;
+            })) continue;
+        switch (sub.domain) {
+            case tc::CMD_GET_LANE_VARIABLE: {
+                const int old = m.old.laneIdx.at(sub.id);
+                const auto& a = m.old.lanes[old];
+                const int j = m.lanes[old];
+                require(j >= 0 && m.net.lanes[j].id == sub.id && a.index == m.net.lanes[j].index &&
+                        m.edges[a.edge] == m.net.lanes[j].edge && (!a.internal || m.stable[a.edge]),
+                        "changed subscribed lane " + sub.id);
+                break;
+            }
+            case tc::CMD_GET_EDGE_VARIABLE: {
+                const int i = m.old.edgeIdx.at(sub.id);
+                require(m.edges[i] >= 0 && (!m.old.edges[i].internal || m.stable[i]),
+                        "changed subscribed edge " + sub.id);
+                break;
+            }
+            case tc::CMD_GET_ROUTE_VARIABLE:
+                require(next.routeIdx.count(sub.id), "retired subscribed route " + sub.id);
+                break;
+            // The simulation and vehicle slots survive. Signal and E1
+            // identities have already been checked, including their bindings.
+            case tc::CMD_GET_SIM_VARIABLE:
+            case tc::CMD_GET_VEHICLE_VARIABLE:
+            case tc::CMD_GET_TL_VARIABLE:
+            case tc::CMD_GET_INDUCTIONLOOP_VARIABLE:
+                break;
+            default:
+                throw std::runtime_error("unsupported subscription during network replacement");
+        }
     }
 }
 
@@ -958,6 +1013,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     checkScope(live, s.net);
     preserveRoadStops(live, s, m);
     preserveSignals(live, s, m);
+    preserveMeasurements(live, *this, m);
     scheduledEdits = live.scheduledEdits;
     for (size_t i = live.nextScheduledEdit; i < scheduledEdits.size(); ++i) {
         auto& edit = scheduledEdits[i].second;
@@ -974,6 +1030,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.kin = live.kin;
     s.running = live.running;
     remapRoutes(live, *this, m);
+    checkSubscriptions(live, s, m);
     const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
     s.lanes.resize(nl);
     s.edgesRT.resize(ne);
@@ -1085,6 +1142,9 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.tlsRT, next.tlsRT);
         swap(s.delaySignals, next.delaySignals);
         swap(s.loops, next.loops);
+        for (size_t i = 0; i < sensorLanes.size(); ++i) s.sensors.loops[i].lane = sensorLanes[i];
+        swap(s.sensors.loopsByLane, next.sensors.loopsByLane);
+        s.sensors.moves.clear();
         swap(s.busStops, next.busStops);
         swap(s.scheduledEdits, next.scheduledEdits);
         swap(s.veh, next.veh);

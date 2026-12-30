@@ -26,7 +26,6 @@ public:
     static constexpr int maxMessage = 64 * 1024 * 1024;
     wire::Writer dispatch(wire::Reader commands);
     void serve(int fd);
-    bool hasSubscriptions() const { return !subscriptions.empty(); }
 private:
     using Sub = Subscription;
     Sim& s;

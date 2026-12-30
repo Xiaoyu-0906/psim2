@@ -19,6 +19,7 @@
 - Track actual header dependencies in the native, shared and ThreadSanitizer builds.
 - Read road blocks in live order and buffer only out-of-order or new entries. Stop obsolete in-process requests before converting candidate XML.
 - Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
+- Retain variable subscriptions to surviving objects, E1 passages on unchanged roads and signal program recordings. Reject the removal of a subscribed target and validate the loop index when restoring a checkpoint.
 - Serialize native and XML vehicle positions in bounded batches, preserving the order of vehicles and their riders.
 
 ### Additional signal and collision state

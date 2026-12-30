@@ -49,6 +49,9 @@ namespace updates {
 inline void fingerprint(uint32_t& crc, const std::string& line) {
     crc = crc32(crc, reinterpret_cast<const Bytef*>(line.c_str()), line.size() + 1);
 }
+inline bool sameGeometry(const Lane& a, const Lane& b) {
+    return a.shape == b.shape && a.length == b.length && a.width == b.width && a.z == b.z;
+}
 std::string json(const std::string& value);
 void validatePaths(const Sim& s);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
@@ -62,6 +65,7 @@ struct Prepared {
     bool unchanged = false;
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
+    std::vector<int> sensorLanes;
     std::ostringstream vehicles, gaps, repairs, retired;
     void prepare(const Sim& live, const NetworkRequest& request);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
@@ -77,7 +81,7 @@ private:
 
 // The owner must clear the slot before dispatching any other command.
 using Preview = std::unique_ptr<Prepared>;
-std::string publish(Sim& live, const NetworkRequest& request, bool subscribed, Preview& slot);
+std::string publish(Sim& live, const NetworkRequest& request, Preview& slot);
 
 enum class Repair { Valid, Repaired, Waiting };
 Repair repairRoute(Sim& s, int v);

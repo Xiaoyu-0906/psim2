@@ -186,12 +186,25 @@ void validate(Sim& x, const Sim& s, Time time) {
     bind(m.means, s.sensors.means);
     for (size_t i = 0; i < m.signals.size(); ++i)
         require(m.signals[i].signal == s.sensors.signals[i].signal, "signal definition differs");
+    // A structural edit can renumber an untouched detector lane. Validate
+    // its physical identity against the current episode, not its table slot.
+    require(m.loopIdx == s.sensors.loopIdx, "loop IDs differ");
+    std::vector<std::vector<int>> byLane(m.loops.empty() ? 0 : x.net.lanes.size());
     for (size_t i = 0; i < m.loops.size(); ++i) {
         const auto& a = m.loops[i];
         const auto& b = s.sensors.loops[i];
-        require(a.id == b.id && a.lane == b.lane && a.pos == b.pos && a.end == b.end
-                && a.period == b.period && a.types == b.types, "loop definition differs");
+        require(size_t(a.lane) < byLane.size(), "invalid loop lane");
+        const auto& saved = x.net.lanes[a.lane];
+        const auto& current = s.net.lanes.at(b.lane);
+        require(a.id == b.id && saved.id == current.id && saved.index == current.index &&
+                x.net.edges.at(saved.edge).id == s.net.edges.at(current.edge).id &&
+                updates::sameGeometry(saved, current) && a.pos == b.pos && a.end == b.end &&
+                a.period == b.period && a.types == b.types, "loop definition differs");
+        byLane[a.lane].push_back(int(i));
+        for (const auto& hit : a.present) require(size_t(hit.first) < n, "invalid loop occupant");
+        for (const auto& hit : a.recent) require(size_t(hit.veh) < n, "invalid loop passage");
     }
+    require(m.loopsByLane == byLane, "inconsistent loop index");
     for (size_t i = 0; i < m.means.size(); ++i) {
         const auto& a = m.means[i];
         const auto& b = s.sensors.means[i];

@@ -103,7 +103,7 @@ extern "C" const char* psim2_publish_network(const char* path, const char* mappi
         request.mapping = mapping;
         request.migrateOccupied = migrate != 0;
         request.maxDisplacement = limit;
-        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions(), e.preview);
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
         *result = e.receipt.c_str();
     });
 }
@@ -131,7 +131,7 @@ extern "C" const char* psim2_lane_limits(long long base, int preview, size_t cou
             if (!ids[i]) throw std::runtime_error("null lane ID");
             request.limits.emplace_back(ids[i], speeds[i]);
         }
-        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions(), e.preview);
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
         *result = e.receipt.c_str();
     });
 }

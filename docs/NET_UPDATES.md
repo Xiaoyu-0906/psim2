@@ -265,9 +265,27 @@ The structural path rejects networks or live states that require unsupported
 migration, including persons, rail, parking, complex stops, active collision stops, triggered
 departures, explicit jumps, continuous lane changes, long action steps,
 active vehicle control, inactive actuated programs, routing devices, shared
-stop templates, measurements and traffic on bidirectional lanes. Unsubscribe
-before a graph publication. Sparse limits work with subscriptions. The
-checks are conservative and may reject an edit far from the affected feature.
+stop templates, per-edge or per-lane interval measurements and traffic
+on bidirectional lanes. The checks are conservative and may reject an
+edit far from the affected feature.
+
+## Keeping observations across a publication
+
+The in-process client can keep its supported variable subscriptions.
+The next simulation step resolves the subscriptions by ID in the new
+network. Until that step the client still holds the previous sample.
+A missing subscribed edge, lane or route rejects the edit, even for a
+subscription whose start time is in the future. A lane subscription
+cannot be redirected by a merge. Internal movements must also keep
+their junction and road properties. Unsubscribe from an object before
+removing it. Loading a state still clears the client subscriptions.
+
+E1 loop passages and `SaveTLSProgram` logs can cross an update without
+a new reporting interval. Signals keep their controlled links and program.
+The loop must remain on an unchanged lane, road and junction pair.
+Vehicles already crossing it retain their entry times. The simulator
+rebinds the loop by lane ID even if other roads changed its numeric index.
+Keep the same detector definitions when loading a checkpoint.
 
 ## Attribute edits across graph changes
 
@@ -304,5 +322,6 @@ Build both targets and run from the checkout with the pinned client installed.
 make -C psim2 -j4 all inprocess
 python3 -m unittest discover -s tests -p 'test_net*.py' -v
 python3 -m unittest discover -s tests -p 'test_speed_state.py' -v
+python3 -m unittest discover -s tests -p 'test_preview_reuse.py' -v
 python3 -m unittest discover -s tests -p 'test_runtime_edits.py' -v
 ```

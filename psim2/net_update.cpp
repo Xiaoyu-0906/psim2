@@ -338,9 +338,8 @@ void Sim::openUpdateLogs() {
     }
 }
 
-std::string updates::publish(Sim& live, const NetworkRequest& request, bool subscribed, Preview& slot) {
-    if (subscribed || request.isLimits()) slot.reset();
-    if (subscribed && !request.isLimits()) return report(live, request, "rejected", "unsubscribe before publishing a network");
+std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot) {
+    if (request.isLimits()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
     auto result = attempt(live, *state, request, slot);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
