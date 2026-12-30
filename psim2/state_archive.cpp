@@ -19,8 +19,10 @@ constexpr uint32_t networkRevision = 4;
 constexpr uint32_t collisionRevision = 5;
 constexpr uint32_t delayRevision = 6;
 constexpr uint32_t combinedRevision = 7;
+constexpr uint32_t signalObservationRevision = 8;
 
 uint32_t revision(const Sim& s) {
+    if (!s.signalAreas.empty() || !s.arrivalLoops.empty()) return signalObservationRevision;
     if (!s.delaySignals.empty()) return s.opt.collisionStopTime > 0 ? combinedRevision : delayRevision;
     if (s.opt.collisionStopTime > 0) return collisionRevision;
     return s.netUpdates ? networkRevision : sceneRevision;
@@ -83,9 +85,9 @@ void record(Codec& a, Sim& s) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > combinedRevision) {
+    if (version < sceneRevision || version > signalObservationRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(combinedRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(signalObservationRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
@@ -104,14 +106,19 @@ void record(Codec& a, Sim& s) {
     }
     // Legacy v3 and v4 end here or with network history. State extensions
     // follow the same order when both controllers are enabled.
-    const bool collisionClock = version == collisionRevision || version == combinedRevision;
-    const bool delayClock = version == delayRevision || version == combinedRevision;
+    bool collisionClock = version == collisionRevision || version == combinedRevision;
+    bool delayClock = version == delayRevision || version == combinedRevision;
+    if (version == signalObservationRevision) {
+        collisionClock = s.opt.collisionStopTime > 0;
+        delayClock = !s.delaySignals.empty();
+        a(collisionClock, delayClock);
+    }
     bool hasNetwork = version == networkRevision;
     if (collisionClock) {
         a(s.opt.collisionStopTime);
         require(s.opt.collisionStopTime > 0, "invalid collision duration");
     } else if (a.loading()) s.opt.collisionStopTime = 0;
-    if (delayClock || collisionClock) {
+    if (delayClock || collisionClock || version == signalObservationRevision) {
         hasNetwork = bool(s.netUpdates);
         a(hasNetwork);
     }
@@ -125,6 +132,10 @@ void record(Codec& a, Sim& s) {
         a(s.opt.tlsDelayRange, s.delaySignals);
         require(!s.delaySignals.empty() && std::isfinite(s.opt.tlsDelayRange) && s.opt.tlsDelayRange > 0,
                 "invalid delay-based controller settings");
+    }
+    if (version == signalObservationRevision) {
+        a(s.signalAreas, s.arrivalLoops);
+        require(!s.signalAreas.empty() || !s.arrivalLoops.empty(), "missing signal observations");
     }
     if (hasNetwork) history(a, s);
     a.finish();
@@ -157,6 +168,27 @@ void validate(Sim& x, const Sim& s, Time time) {
         require(size_t(k.type) < x.types.size() && size_t(v.route) < x.routes.size(), "invalid type or route");
         if (v.status == VehStatus::RUNNING)
             require(size_t(k.lane) < x.lanes.size() && size_t(v.routeIdx) < x.routes[v.route].size(), "invalid running vehicle");
+    }
+    require(x.signalAreas.size() == s.signalAreas.size() && x.arrivalLoops.size() == s.arrivalLoops.size(),
+            "signal observations differ");
+    for (const auto& [id, detector] : x.signalAreas) {
+        const auto& view = detector.view;
+        require(s.signalAreas.count(id) && size_t(view.lane) < x.lanes.size() &&
+                view.segments.size() == 1 && view.segments.front().first == view.lane, "invalid signal area");
+        const auto& other = s.signalAreas.at(id);
+        require(x.net.lanes[view.lane].id == s.net.lanes.at(other.view.lane).id &&
+                view.length == other.view.length && view.segments.front().second == other.view.segments.at(0).second &&
+                detector.haltTime == other.haltTime && detector.haltSpeed == other.haltSpeed &&
+                detector.jamGap == other.jamGap && detector.types == other.types, "signal area definition differs");
+        for (const auto& [v, reading] : view.occupants)
+            require(size_t(v) < n && std::isfinite(reading.first) && std::isfinite(reading.second) &&
+                    reading.second >= 0, "invalid signal area reading");
+        for (const auto& [v, ticks] : detector.halted)
+            require(view.occupants.count(v) && ticks > 0 && ticks <= TIME_MAX - DELTA_T, "invalid signal area timer");
+    }
+    for (const auto& [loop, passers] : x.arrivalLoops) {
+        require(size_t(loop) < x.loops.size() && s.arrivalLoops.count(loop), "invalid arrival detector");
+        for (int v : passers) require(size_t(v) < n, "invalid arrival observation");
     }
     size_t controllers = 0;
     for (size_t t = 0; t < x.net.tls.size(); ++t) {
@@ -311,6 +343,8 @@ void commit(Sim& s, Sim& x) noexcept {
         s.netUpdates.swap(x.netUpdates);
     }
     s.delaySignals.swap(x.delaySignals);
+    s.signalAreas.swap(x.signalAreas);
+    s.arrivalLoops.swap(x.arrivalLoops);
     exchangeValue(s.opt.tlsDelayRange, x.opt.tlsDelayRange);
     s.rtTurnTT.swap(x.rtTurnTT);
     s.rtTurnCount.swap(x.rtTurnCount);

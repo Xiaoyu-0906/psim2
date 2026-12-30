@@ -27,7 +27,7 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
     static const std::unordered_set<std::string> tags = {
         "NETVERSION", "LEFTHAND", "NOINTERNAL", "EDGE", "ETYPE", "LANE", "LIMIT", "LANEZ",
         "LBIDI", "JUNC", "REQ", "CONN", "TLS", "TLPROGRAM", "PHASE", "ALTPHASE", "ROUNDABOUT",
-        "TLPARAM", "ALTPARAM", "TLCOND", "TLFUNC", "TLASSIGN", "TLLOOP", "ACCELLANE", "STOPOFFSET"};
+        "TLPARAM", "ALTPARAM", "TLCOND", "TLFUNC", "TLASSIGN", "TLLOOP", "TLAREA", "ACCELLANE", "STOPOFFSET"};
     std::ifstream in(path, std::ios::binary);
     require(bool(in), "cannot open candidate network " + path);
     Network& n = s.net;
@@ -458,6 +458,26 @@ void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m) {
     }
 }
 
+// TLAREA is stored on the simulation, outside Network. A change to only
+// an area must be checked even when the graph qualifies for a fast path.
+void preserveSignalAreas(const Sim& live, Sim& next, const Correspondence& m) {
+    require(live.signalAreas.size() == next.signalAreas.size(), "custom signal area count changed");
+    for (const auto& [id, detector] : live.signalAreas) {
+        auto it = next.signalAreas.find(id);
+        require(it != next.signalAreas.end(), "lost signal area " + id);
+        const auto& a = detector.view;
+        auto& b = it->second;
+        require(m.lane(a.lane) == b.view.lane && (m.identical || m.stable.at(live.net.lanes[a.lane].edge)) &&
+                a.length == b.view.length && a.segments.at(0).second == b.view.segments.at(0).second &&
+                detector.haltTime == b.haltTime && detector.haltSpeed == b.haltSpeed &&
+                detector.jamGap == b.jamGap && detector.types == b.types, "changed signal area " + id);
+        if (!m.identical) {
+            b.view.occupants = a.occupants;
+            b.halted = detector.halted;
+        }
+    }
+}
+
 // Recreate detector placement on the candidate before transferring history.
 // A changed approach can move a loop upstream even with identical TLS XML.
 void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
@@ -488,6 +508,11 @@ void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
         }
         b = a;
         for (auto& info : b.loops) info.lane = m.lane(info.lane);
+    }
+    require(live.arrivalLoops.size() == next.arrivalLoops.size(), "arrival detector count changed");
+    for (const auto& [index, ids] : live.arrivalLoops) {
+        require(next.arrivalLoops.count(index), "arrival detector binding changed");
+        next.arrivalLoops[index] = ids;
     }
     require(live.delaySignals.size() == next.delaySignals.size(), "delay-based controller count changed");
     for (const auto& [t, signal] : live.delaySignals) {
@@ -1024,6 +1049,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
         }
     }
     Correspondence m(live, s.net, request.mapping);
+    preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
     if (unchanged) return;
     require(request.migrateOccupied || live.running.empty(), "occupied graph requires migrateOccupied");
@@ -1166,6 +1192,8 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.net, next.net);
         swap(s.tlsRT, next.tlsRT);
         swap(s.delaySignals, next.delaySignals);
+        swap(s.signalAreas, next.signalAreas);
+        swap(s.arrivalLoops, next.arrivalLoops);
         swap(s.loops, next.loops);
         for (size_t i = 0; i < sensorLanes.size(); ++i) s.sensors.loops[i].lane = sensorLanes[i];
         swap(s.sensors.loopsByLane, next.sensors.loopsByLane);

@@ -276,7 +276,11 @@ reproduce detector positions, served phases and bindings. The live phase,
 clock, current lights, detection history and controller variables survive.
 A delay-based controller retains its accumulated loss by vehicle only when
 the entire detection area and binding are unchanged. Moving a loop or
-changing a program rejects the replacement.
+changing a program rejects the replacement. A custom single-lane E2
+must retain its physical interval, thresholds, vehicle types and lane.
+A change to only the detector still goes through this check. Occupancy,
+queue timers and recent E1 arrival-delay entries survive a compatible
+replacement.
 
 The engine can bridge a broken connection while retaining the route prefix,
 destination, mandatory stops and via edges. An unreachable journey retries

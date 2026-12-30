@@ -115,6 +115,7 @@ void Sim::initTLS() {
         }
     }
     delaySignals.clear();
+    arrivalLoops.clear();
     tlsRT.assign(net.tls.size(), TLSRT());
     laneLoops.assign(net.lanes.size(), {});
     for (int t = 0; t < (int)net.tls.size(); ++t) {
@@ -299,6 +300,10 @@ void Sim::applyDetEvents(std::vector<DetEvent>& ev) {
             }
         } else if (e.kind == 1 || e.kind == 2) {
             if (it != d.onDet.end()) {
+                if (e.kind == 1 && !arrivalLoops.empty() && it->second >= STEPS2TIME(now)) {
+                    const auto passers = arrivalLoops.find(e.det);
+                    if (passers != arrivalLoops.end()) passers->second.push_back(e.veh);
+                }
                 d.onDet.erase(it);
                 d.lastLeaveTime = e.time;
             }

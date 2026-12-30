@@ -574,6 +574,17 @@ struct DelayArea {
     std::map<int, std::pair<double, double>> occupants; // vehicle -> (remaining metres, seconds lost)
 };
 
+// A custom E2 area used in a signal condition. The detector coordinates
+// are in metres along the lane. A halt clock belongs to a vehicle slot.
+struct SignalArea {
+    DelayArea view;
+    std::vector<std::string> types;
+    Time haltTime = 0;
+    double haltSpeed = 0, jamGap = 0;
+    std::map<int, Time> halted;
+    double jamDuration(const Sim& s) const;
+};
+
 struct DelaySignal {
     double minLoss = 1;
     bool extend = false;
@@ -1136,6 +1147,12 @@ public:
     int approachParts = 0, approachNLinks = 0;
     std::vector<TLSRT> tlsRT;
     std::map<int, DelaySignal> delaySignals;
+    std::map<std::string, SignalArea> signalAreas;
+    // Only E1 loops used in a d: expression need last-step passers.
+    std::map<int, std::vector<int>> arrivalLoops;
+    void loadSignalArea(const std::vector<std::string>& tokens);
+    double loopArrivalDelay(int loop) const;
+    double areaArrivalDelay(const SignalArea& area) const;
     void initDelay(int t);
     void sampleDelays();
     std::vector<InductLoop> loops;

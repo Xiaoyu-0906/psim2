@@ -73,6 +73,10 @@ implementation follows the API 22 protocol and libsumo domain semantics.
 Lane and edge measurements, signal control and vehicle state queries in
 traci.cpp and traci_domains.cpp use the corresponding libsumo domains,
 including Lane, Edge, InductionLoop, TrafficLight and Simulation.
+Detector observations in delay.cpp, actuated.cpp, tls.cpp and psim2net.py
+follow MSActuatedTrafficLightLogic, MSDelayBasedTrafficLightLogic,
+MSInductLoop, MSE2Collector and NLHandler in Eclipse SUMO 1.28.0
+(DLR and contributors, EPL-2.0).
 Timed collision handling in collision_stop.cpp, stops.cpp, transfer.cpp
 and sim.cpp follows MSLane::handleCollision, MSLane::executeMovements,
 MSVehicle::handleCollisionStop, MSVehicle::keepStopping and

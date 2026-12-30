@@ -69,6 +69,72 @@ void sampleArea(const Sim& s, DelayArea& area, const std::vector<std::string>& t
 }
 }  // namespace
 
+void Sim::loadSignalArea(const std::vector<std::string>& tok) {
+    SignalArea data;
+    const auto id = net.escapedTLS ? sceneToken(tok[1]) : tok[1];
+    auto& view = data.view;
+    view.lane = sceneId(net.laneIdx, tok[2], "signal area lane");
+    const double start = sceneNumber(tok[3], "area start"), end = sceneNumber(tok[4], "area end");
+    data.haltTime = optionTime(tok[5], "area halting time");
+    data.haltSpeed = sceneNumber(tok[6], "area halting speed");
+    data.jamGap = sceneNumber(tok[7], "area jam threshold");
+    if (start < 0 || end <= start || end > net.lanes[view.lane].length ||
+            data.haltTime < 0 || data.haltSpeed < 0 || data.jamGap < 0)
+        throw std::runtime_error("invalid signal area " + id);
+    for (size_t i = 8; i < tok.size(); ++i)
+        data.types.push_back(net.escapedTLS ? sceneToken(tok[i]) : tok[i]);
+    view.length = end - start;
+    view.segments.emplace_back(view.lane, end);
+    if (id.empty() || !signalAreas.emplace(id, std::move(data)).second)
+        throw std::runtime_error("invalid or duplicate signal area " + id);
+}
+
+// MSE2Collector::buildJam and getCurrentJamDuration use the waiting time
+// of the first standing vehicle of each jam, not the longest halt timer.
+double SignalArea::jamDuration(const Sim& s) const {
+    std::vector<std::pair<double, int>> order;
+    for (const auto& [v, reading] : view.occupants) order.emplace_back(reading.first, v);
+    std::sort(order.begin(), order.end());
+    double longest = 0, lastDistance = 0;
+    bool inJam = false;
+    for (const auto& [distance, v] : order) {
+        const auto it = halted.find(v);
+        const bool queued = it != halted.end() && it->second > haltTime;
+        // SUMO 1.28 sorts by increasing distance and uses this signed
+        // difference in buildJam. A moving vehicle ends the current jam.
+        if (queued && (!inJam || lastDistance - distance > jamGap))
+            longest = std::max(longest, STEPS2TIME(s.veh[v].waitingTime));
+        inJam = queued;
+        lastDistance = distance;
+    }
+    return longest;
+}
+
+namespace {
+void considerDelay(const Sim& s, int v, double& maximum) {
+    if (s.veh[v].status != VehStatus::RUNNING) return;
+    const double delay = s.stopArrivalDelay(v);
+    if (delay != INVALID_DOUBLE) maximum = std::max(maximum, delay);
+}
+}  // namespace
+
+double Sim::areaArrivalDelay(const SignalArea& area) const {
+    double maximum = -INVALID_DOUBLE;
+    for (const auto& entry : area.view.occupants) considerDelay(*this, entry.first, maximum);
+    return maximum;
+}
+
+// MSInductLoop::getArrivalDelay uses entries during the last step, including
+// completed passages but excluding a detector left early by changing lanes.
+double Sim::loopArrivalDelay(int index) const {
+    double maximum = -INVALID_DOUBLE;
+    for (const auto& [v, entry] : loops.at(index).onDet)
+        if (entry >= STEPS2TIME(now - DELTA_T)) considerDelay(*this, v, maximum);
+    const auto recent = arrivalLoops.find(index);
+    if (recent != arrivalLoops.end()) for (int v : recent->second) considerDelay(*this, v, maximum);
+    return maximum;
+}
+
 void Sim::initDelay(int t) {
     const auto& d = net.tls[t];
     DelaySignal& delay = delaySignals[t];
@@ -92,10 +158,20 @@ void Sim::initDelay(int t) {
         for (int l : d.lanes[i]) {
             const Lane& lane = net.lanes[l];
             if (!(lane.permissions & ~VC_PEDESTRIAN)) continue;
-            if (!d.param(lane.id, "").empty())
-                throw std::runtime_error("custom lane-area detector at " + d.id + " is not supported");
             const auto [entry, added] = detectors.emplace(l, delay.areas.size());
-            if (added) delay.areas.push_back(makeArea(net, l, range));
+            if (added) {
+                const std::string custom = d.param(lane.id, "");
+                if (custom.empty()) {
+                    delay.areas.push_back(makeArea(net, l, range));
+                } else {
+                    const auto area = signalAreas.find(custom);
+                    if (area == signalAreas.end())
+                        throw std::runtime_error("unknown lane-area detector " + custom + " at " + d.id);
+                    if (area->second.view.lane != l)
+                        throw std::runtime_error("detector " + custom + " must be on lane " + lane.id + " at " + d.id);
+                    delay.areas.push_back(area->second.view);
+                }
+            }
             auto& indices = delay.areas[entry->second].indices;
             if (indices.empty() || indices.back() != i) indices.push_back(i);
         }
@@ -105,8 +181,31 @@ void Sim::initDelay(int t) {
 // A single ordered reduction after movements and insertions. No calls or
 // per-vehicle storage on networks without delay-based controllers.
 void Sim::sampleDelays() {
-    for (auto& [t, delay] : delaySignals)
-        for (auto& area : delay.areas) sampleArea(*this, area, delay.types);
+    for (auto& item : signalAreas) {
+        auto& sensor = item.second;
+        sampleArea(*this, sensor.view, sensor.types);
+        std::map<int, Time> next;
+        for (const auto& entry : sensor.view.occupants) {
+            const int v = entry.first;
+            if (kin[v].speed >= sensor.haltSpeed || TIME2STEPS(veh[v].departTime) == now ||
+                    veh[v].transferTime == now) continue;
+            const auto old = sensor.halted.find(v);
+            next.emplace(v, DELTA_T + (old == sensor.halted.end() ? 0 : old->second));
+        }
+        sensor.halted.swap(next);
+    }
+    for (auto& [t, delay] : delaySignals) {
+        for (auto& area : delay.areas) {
+            if (!signalAreas.empty()) {
+                const auto name = net.tls[t].param(net.lanes[area.lane].id, "");
+                if (!name.empty()) {
+                    area.occupants = signalAreas.at(name).view.occupants;
+                    continue;
+                }
+            }
+            sampleArea(*this, area, delay.types);
+        }
+    }
 }
 
 Time Actuated::tryDelaySwitch(const DelaySignal& delay) {

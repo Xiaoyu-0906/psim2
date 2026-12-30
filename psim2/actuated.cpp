@@ -222,10 +222,12 @@ void Actuated::init() {
     for (const auto& f : d.functions) for (const auto& a : f.second.assignments) text += a.check + " " + a.value + " ";
     for (const Phase& p : d.phases) text += p.earlyTarget + " " + p.finalTarget + " ";
     std::replace_if(text.begin(), text.end(), [](char c) { return c == '(' || c == ')' || c == ',' || c == '!'; }, ' ');
+    std::vector<std::string> arrivalDetectors;
     for (std::string w : words(text)) {
         if (startsWith(w, "-")) w.erase(0, 1);
         if (w.size() < 3 || w[1] != ':' || std::string("zawd").find(w[0]) == std::string::npos) continue;
         const std::string id = w.substr(2);
+        if (w[0] == 'd') arrivalDetectors.push_back(id);
         if (r.detectors.count(id) == 0 && net.signalLoops.count(id) != 0) r.detectors.emplace(id, customLoop(id));
     }
     const bool allDetectors = isTrue(d.param("build-all-detectors", "false"));
@@ -340,6 +342,12 @@ void Actuated::init() {
         r.loopsForPhase.push_back(chosen);
     }
 
+    for (const auto& id : arrivalDetectors) {
+        auto it = r.detectors.find(d.id + "_" + d.programID + "_" + id);
+        if (it == r.detectors.end()) it = r.detectors.find(id);
+        if (it != r.detectors.end()) s.arrivalLoops.try_emplace(it->second);
+        else if (!s.signalAreas.count(id)) throw std::runtime_error("unknown arrival detector " + id);
+    }
     // limits per link
     for (const auto& [key, value] : d.params) {
         const bool most = startsWith(key, "linkMaxDur:");
@@ -631,11 +639,20 @@ double Actuated::term(const std::string& text) {
     if (f == "z" || f == "a" || f == "w" || f == "d") {
         auto it = r.detectors.find(d.id + "_" + d.programID + "_" + arg);
         if (it == r.detectors.end()) it = r.detectors.find(arg);
-        if (it == r.detectors.end()) throw std::runtime_error("Unknown detector '" + arg + "' in expression '" + text + "'");
+        if (it == r.detectors.end()) {
+            const auto e2 = s.signalAreas.find(arg);
+            if (e2 != s.signalAreas.end()) {
+                const auto& area = e2->second;
+                if (f == "a") return double(area.view.occupants.size());
+                if (f == "w") return area.jamDuration(s);
+                if (f == "d") return s.areaArrivalDelay(area);
+            }
+            throw std::runtime_error("Unknown detector '" + arg + "' in expression '" + text + "'");
+        }
         if (f == "z") return s.timeSinceLastDetection(it->second);
         if (f == "a") return s.timeSinceLastDetection(it->second) == 0;
         if (f == "w") return occupancyTime(it->second);
-        throw std::runtime_error("the arrival delay in expression '" + text + "' is not supported");
+        return s.loopArrivalDelay(it->second);
     }
     if (f == "c") return STEPS2TIME(timeInCycle());
     if (f == "g" || f == "r" || f == "p") {

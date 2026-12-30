@@ -23,15 +23,52 @@ coordination parameters still participate in switching.
   `--tls.delay_based.detector-range` or the program's `detectorRange`.
   A short approach may include an unbranched upstream section back to
   another traffic light. The program can filter observations by `vTypes`.
-- Only the controller's own built-in detection areas are supported.
-  Arbitrary lane-area detector definitions, E2 reports and switching
-  into or out of a delay-based program through TraCI are outside this
-  implementation. The detector output parameters `file` and `freq` do
-  not produce an E2 report. Use `SaveTLSProgram` to inspect the phases.
+- A lane can use its own single-lane E2 detector as described below.
+  Switching into or out of a delay-based program through TraCI and
+  writing E2 reports remain outside this implementation. Use
+  `SaveTLSProgram` to inspect the phases. The parameters `file` and
+  `freq` on a controller cannot request an E2 report.
 - A pending graph change must preserve signal programs and detector paths.
   Moving a detector's lane can invalidate accumulated observations.
   A [native checkpoint](STATE.md) retains them. A plain SUMO snapshot
   does not provide equivalent detector history.
+
+## Observations used by signal programs
+
+A controller can read a single-lane `laneAreaDetector` or `e2Detector` from an
+additional file. Give two of `pos`, `endPos` and `length`. Negative positions are
+measured from the lane end. A vehicle is present while its front has
+entered and its rear has not passed the end. `vTypes` can restrict detection.
+
+```xml
+<additional>
+    <laneAreaDetector id="watch" lane="A1B1_0" endPos="-0.1" length="46" file="NUL"/>
+</additional>
+```
+
+To use this interval in a delay-based signal, add
+`<param key="A1B1_0" value="watch"/>` to its `tlLogic`. The detector must
+be on the named incoming lane. The controller estimates remaining time
+from the detector end, which may be upstream of the stop line. Other
+approaches still use generated detectors.
+
+An actuated controller can instead use the detector ID in its conditions.
+
+| Expression | E1 loop | E2 area |
+|---|---|---|
+| `a:watch` | Whether the detection gap is zero | Number of vehicles present |
+| `w:watch` | Continuous occupancy in seconds | Maximum waiting time of a queue leader in seconds |
+| `d:watch` | Maximum next-stop arrival delay of last-step entrants | Maximum next-stop arrival delay among current vehicles |
+| `z:watch` | Seconds since detection | Unsupported |
+
+For `d:` the vehicle's next stop must have a scheduled `arrival`. The delay
+can be negative. If no observed vehicle has a qualifying stop, the
+expression returns SUMO's negative sentinel.
+For `w:` the E2 detector considers the halting speed and duration thresholds
+before identifying queue leaders. These observations serve the signal
+controller only. Use `file="NUL"` for E2. The launcher still rejects a
+request for an E2 output file. Multi-lane intervals, next-edge filters
+and pedestrian observations are outside this subset.
 
 ## Simultaneous departures
 

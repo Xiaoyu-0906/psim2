@@ -16,7 +16,10 @@ For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
 edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
 adapter. `setLaneSpeeds` applies a group of limits in one call. Experimental
 `publishNetwork` stages a replacement road graph between steps and returns
-a revisioned receipt. [Native FCD](docs/ENVIRONMENT.md) supports a recording
+a revisioned receipt. Compatible subscriptions and detector histories can
+continue across a publication. A controller can request totals with
+`includePhysicalDetails=False` while keeping every validation check.
+[Native FCD](docs/ENVIRONMENT.md) supports a recording
 window and a separate log of discontinuities.
 
 ## Build
@@ -120,13 +123,13 @@ PY
 | Area | Supported features |
 |---|---|
 | Inputs | Native `.psim2` scenes, `.sumocfg`, networks, routes, trips, flows, additional files and local additional-file includes |
-| Roads | Internal junctions, priority and zipper merges, static, actuated and [delay-based signals](docs/ROAD_CONTROL.md), phase conditions for actuated programs, timed vehicle collision stops, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
+| Roads | Internal junctions, priority and zipper merges, static, actuated and [delay-based signals](docs/ROAD_CONTROL.md), actuated conditions using E1 loops and single-lane E2 areas, timed vehicle collision stops, 17 implemented car-following models including Krauss, IDM, EIDM and ACC (CC is unavailable), LC2013 and [partial SL2015](docs/SUBLANE.md) |
 | Other traffic | [Pedestrian striping, public transport and transfers](docs/PEDESTRIANS.md), parking, Dijkstra rerouting, rail signals, crossings, reversals and train splits and joins |
 | Outputs | Native CSV, [SUMO XML and gzip](docs/SUMO_OUTPUTS.md) for trips, FCD, routes, stops, lane changes, summaries and statistics, [E1 vehicle loops and edge/lane traffic data](docs/MEASUREMENTS.md) |
 | [TraCI API 22](docs/TRACI.md) | Lane and edge speed and permission changes, outgoing and upcoming link queries, vehicle control, named routes and selected variable subscriptions for simulation, trafficlight, vehicle, lane, edge and inductionloop |
 | Tools | Static checks and scenario census, `duaIterate.py`, client and XML comparisons, scenario generation and seed-based statistics |
 
-**Not supported:** general E2 and E3 detectors, calibrators, WAUT switching, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, unrestricted topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
+**Not supported:** E2 and E3 reports, multi-lane detection areas, calibrators, WAUT switching, vaporizers, taxi dispatch and other vehicle devices, A* and CH routing, parking maneuvers, random stop durations, opposite-direction overtaking, road lanes that both directions share (such as two-way left-turn lanes), NEMA signals, rerouting of walking persons, mesoscopic simulation, emissions and noise output, unrestricted topology changes, GUI rendering, multiple TraCI clients and context subscriptions. The launcher reports unsupported options, devices and additional-file elements instead of ignoring them. It prints a warning and continues when the network allows opposite-direction overtaking, when both directions share a road lane and when a rerouter would also redirect walking persons.
 
 ## Agreement with SUMO
 
@@ -154,14 +157,14 @@ An older [full-day Berlin comparison](docs/HISTORICAL_BERLIN.md) with three seed
 Three checks look at individual vehicles:
 
 - 200 generated grids (7,817 trips) matched SUMO on every trip attribute by vehicle ID, in SUMO-ordered, one-thread and four-thread runs. The one-thread and four-thread files were byte-identical.
-- In 12 SUMO 1.28.0 test suites, 2,200 of 2,507 cases matched by normalized trajectory or expected error (2,050 at `eb9f650`). The matches include 57 cases that both simulators reject as expected and 262 cases without vehicle states. Two skipped cases count as mismatches. Results range from 323/323 rail cases to 232/315 traffic light cases and 14/79 opposite-direction cases.
+- In an earlier benchmark across 12 SUMO 1.28.0 test suites, 2,200 of 2,507 cases matched by normalized trajectory or expected error (2,050 at `eb9f650`). The matches include 57 cases that both simulators reject as expected and 262 cases without vehicle states. Two skipped cases count as mismatches. Results range from 323/323 rail cases to 232/315 traffic light cases and 14/79 opposite-direction cases.
 - A test build replaces the random numbers of psim2 by those of SUMO, in SUMO's order, and leaves everything else unchanged. In 198 runs with random drivers, 37,863,365 vehicle positions were compared second by second and 137 differed, all in two runs of the SmartSK model. The runs cover Bologna, a motorway near Berlin, parts of Berlin, small networks and 15 car-following models. Ten minutes of the whole of Berlin with 27,275 vehicles, compared every ten seconds, also agreed. So the different trajectories of an ordinary run come from the random numbers and, with parallel lane changes, from the order of the lane changes. These runs used Apple silicon. On x86-64 the last digits of the two programs can be rounded differently, and a single vehicle can then decide differently when two choices are exactly equal, such as two lanes with equally fast leaders. This build is a development tool and not part of the repository.
 
 **Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. Where SUMO overtakes on the opposite side of the road, psim2 stays behind the slower vehicle. Speeds on road lanes that both directions share can differ. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
 
 ## Performance
 
-All timings come from one shared Apple M4 Mac with 4 performance and 6 efficiency cores (macOS 27.2, Apple Clang 21, `-O2`). They include process startup and gzipped tripinfo and summary output, with a warm conversion cache for psim2. SUMO 1.28.0 ran on one thread. Both engines used one-second steps and stochastic driving.
+The timings in this section come from one shared Apple M4 Mac with 4 performance and 6 efficiency cores (macOS 27.2, Apple Clang 21, `-O2`). They include process startup and gzipped tripinfo and summary output, with a warm conversion cache for psim2. SUMO 1.28.0 ran on one thread. Both engines used one-second steps and stochastic driving.
 
 **Idle machine.** Median wall time of seeds 42–44, with the engines in rotating order and a one-minute load average below 4 at every start:
 

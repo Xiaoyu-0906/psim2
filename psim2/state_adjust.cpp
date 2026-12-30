@@ -20,6 +20,11 @@ void remove(Sim& s, int i) {
         for (auto& loop : s.sensors.loops) loop.present.erase(i);
         for (auto& entry : s.delaySignals)
             for (auto& area : entry.second.areas) area.occupants.erase(i);
+        for (auto& entry : s.signalAreas) {
+            entry.second.view.occupants.erase(i);
+            entry.second.halted.erase(i);
+        }
+        for (auto& entry : s.arrivalLoops) erase(entry.second);
         erase(s.running);
         --s.nInserted;
     } else {
@@ -37,7 +42,8 @@ void remove(Sim& s, int i) {
 void shift(Sim& s, Time by) {
     if (s.sublane || s.railActive || !s.persons.empty() || !s.transfer.empty() || s.rtActive || s.hasRerouters()
         || std::any_of(s.net.tls.begin(), s.net.tls.end(), [](const auto& t) { return t.type != "static"; })
-        || s.sensors.hasOutputs() || !s.loops.empty() || !s.client.subscriptions.empty())
+        || s.sensors.hasOutputs() || !s.loops.empty() || !s.signalAreas.empty() || !s.arrivalLoops.empty()
+        || !s.client.subscriptions.empty())
         throw std::runtime_error("load-state.offset supports ordinary roads and fixed-time signals only");
     auto shiftTime = [by](Time& t) {
         if (t != TIME_MAX && t != NO_EVENT && t != -TIME_MAX) t -= by;

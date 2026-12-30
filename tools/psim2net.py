@@ -23,6 +23,7 @@ Line types (tokens separated by single spaces, shapes as x,y;x,y;...):
   TLCOND tls id value                    (condition of an actuated program)
   TLFUNC tls id nArgs
   TLASSIGN tls function|- id check value
+  TLAREA id lane start end timeThreshold speedThreshold jamThreshold vType...
   TLLOOP id lane pos length vType...     (induction loop of the additional files an actuated program refers to)
   ROUNDABOUT edge
   NETVERSION major minor
@@ -183,23 +184,59 @@ def rule_detectors(attrs, phases):
     return [m for text in texts for m in RULE_DETECTOR.findall(text or "")]
 
 
+AREA_TAGS = ("e2Detector", "laneAreaDetector")
+
+
 def signal_loops(programs, detectors):
-    """The induction loops of the additional files that actuated programs use: instead of their own detectors
-    (a parameter with the lane id) or in conditions."""
+    """Resolve external E1 and single-lane E2 observations used by signals."""
     detectors = detectors or {}
     names = []
     for attrs, phases, params in programs:
-        if attrs.get("type") != "actuated":
-            continue
-        for function, name in rule_detectors(attrs, phases):
-            if function == "d":
-                raise ValueError(f"the arrival delay 'd:{name}' in a condition of tlLogic '{attrs['id']}' is not supported")
-            if name in detectors and "file" in detectors[name] and detectors[name]["_tag"] in ("e2Detector", "laneAreaDetector"):
-                raise ValueError(f"the lane area detector '{name}' in a condition of tlLogic '{attrs['id']}' is not supported")
-            names.append(name)
-        names += [value for _, value in params]
-    return {name: detectors[name] for name in dict.fromkeys(names)
-            if name in detectors and detectors[name]["_tag"] in ("e1Detector", "inductionLoop")}
+        kind = attrs.get("type")
+        if kind == "actuated":
+            for function, name in rule_detectors(attrs, phases):
+                if function == "z" and detectors.get(name, {}).get("_tag") in AREA_TAGS:
+                    raise ValueError(f"z:{name} requires an induction loop at signal '{attrs['id']}'")
+                names.append(name)
+            names.extend(v for _, v in params if detectors.get(v, {}).get("_tag") in ("inductionLoop", "e1Detector"))
+        elif kind == "delay_based":
+            names.extend(v for _, v in params if detectors.get(v, {}).get("_tag") in AREA_TAGS)
+    result = {name: detectors[name] for name in dict.fromkeys(names) if name in detectors}
+    for name, attrs in result.items():
+        if attrs["_tag"] in AREA_TAGS and (not attrs.get("lane") or attrs.get("lanes")):
+            raise ValueError(f"signal detector '{name}' requires a single lane")
+    return result
+
+
+def area_line(name, attrs, lane, type_groups):
+    """A fixed E2 interval on one lane, for the signal controller only."""
+    for key in ("nextEdges", "detectPersons"):
+        if attrs.get(key):
+            raise ValueError(f"signal detector '{name}' does not support {key}")
+    size = float(lane["length"])
+
+    def position(key):
+        x = float(attrs[key])
+        return x + size if x < 0 else x
+
+    if sum(k in attrs for k in ("pos", "endPos", "length")) != 2:
+        raise ValueError(f"signal detector '{name}' needs two of pos, endPos and length")
+    if "pos" in attrs:
+        start = position("pos")
+        end = position("endPos") if "endPos" in attrs else start + float(attrs["length"])
+    else:
+        end = position("endPos")
+        start = end - float(attrs["length"])
+    if not math.isfinite(start) or not math.isfinite(end):
+        raise ValueError(f"non-finite extent of signal detector '{name}'")
+    if attrs.get("friendlyPos") in ("true", "1"):
+        start, end = max(start, 0.), min(end, size)
+    if not 0 <= start < end <= size:
+        raise ValueError(f"invalid extent of signal detector '{name}' on {attrs['lane']}")
+    types = expand_types(attrs.get("vTypes", ""), type_groups)
+    return " ".join(["TLAREA", scene_token(name), attrs["lane"], repr(start), repr(end),
+                     attrs.get("timeThreshold", "1"), attrs.get("speedThreshold", repr(5 / 3.6)),
+                     attrs.get("jamThreshold", "10"), *(scene_token(t) for t in types)]) + "\n"
 
 
 def loop_line(name, a, lane, type_groups):
@@ -463,8 +500,10 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
     for name, a in loops.items():
         lane = next((ln for ln in lanes_of.get(a["lane"].rsplit("_", 1)[0], ()) if ln["id"] == a["lane"]), None)
         if lane is None:
-            raise ValueError(f"The lane with the id '{a['lane']}' is not known (while building e1Detector '{name}').")
-        out.write(loop_line(name, a, lane, type_groups))
+            kind = "e2Detector" if a["_tag"] in AREA_TAGS else "e1Detector"
+            raise ValueError(f"The lane with the id '{a['lane']}' is not known (while building {kind} '{name}').")
+        encode = area_line if a["_tag"] in AREA_TAGS else loop_line
+        out.write(encode(name, a, lane, type_groups))
     extra_params = {}
     for tid, (attrs, phases, params) in overrides:
         if not phases and attrs.get("programID") == "off":

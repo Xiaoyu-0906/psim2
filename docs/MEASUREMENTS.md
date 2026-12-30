@@ -77,4 +77,6 @@ additional file's directory. Overlapping vehicles remain present across
 intervals. Only completed passes contribute to flow, speed and mean length.
 The live ID count can therefore be positive when last-step speed is −1.
 The [TraCI table](TRACI.md) lists supported queries. Person detection,
-next-edge filters, E2, E3 and instant loop output are outside this implementation.
+next-edge filters, E2 and E3 reports and instant loop output are outside
+this implementation. [Signal conditions](ROAD_CONTROL.md#observations-used-by-signal-programs)
+can use a single-lane E2 area without requesting a report.

@@ -269,6 +269,9 @@ inline void fields(Codec& a, DelayArea& x) {
 inline void fields(Codec& a, DelaySignal& x) {
     a(x.minLoss, x.extend, x.types, x.areas);
 }
+inline void fields(Codec& a, SignalArea& x) {
+    a(x.view, x.types, x.haltTime, x.haltSpeed, x.jamGap, x.halted);
+}
 inline void fields(Codec& a, TLSRT& x) {
     a(x.step, x.lastSwitch, x.lastEnd, x.nextSwitch, x.actuated, x.maxGap, x.passingTime, x.detectorGap);
     a(x.jamThreshold, x.inactiveThreshold, x.loops, x.loopsForPhase, x.lastTrySwitchTime, x.railCrossing);

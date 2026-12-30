@@ -191,7 +191,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LIMIT",4}, {"LANE",11}, {"LANEZ",3},
         {"LBIDI",3}, {"ACCELLANE",2}, {"STOPOFFSET",4}, {"ROUTEDIST",4}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
         {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4},
-        {"TLCOND",4}, {"TLFUNC",4}, {"TLASSIGN",6}, {"TLLOOP",5}
+        {"TLCOND",4}, {"TLFUNC",4}, {"TLASSIGN",6}, {"TLLOOP",5}, {"TLAREA",8}
     };
     const auto schema = required.find(tok[0]);
     if (schema == required.end()) throw std::runtime_error("unknown record");
@@ -206,7 +206,9 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
     }
     const std::string& k = tok[0];
-    if (k == "STEP") {
+    if (k == "TLAREA") {
+        loadSignalArea(tok);
+    } else if (k == "STEP") {
         TS = sceneNumber(tok[1], "step length");
         if (TS < 0.001 || TS >= STEPS2TIME(TIME_MAX)) throw std::runtime_error("step length outside representable milliseconds");
         DELTA_T = TIME2STEPS(TS);
@@ -1477,6 +1479,7 @@ void Sim::stepOnce() {
     applyEdits();
     if (netUpdates) processNetworkUpdates();
     tlsStep();
+    for (auto& item : arrivalLoops) item.second.clear();
     if (!accessEvents.empty()) {
         processAccessEnds(now);  // MSPersonStage_Access::ProceedCmd: overdue begin-of-step events come first
     }
@@ -1573,7 +1576,7 @@ void Sim::stepOnce() {
         paEndStep();  // MSParkingArea::updateOccupancy (end-of-step events)
     }
     rebuildPartials();
-    if (!delaySignals.empty()) sampleDelays();
+    if (!delaySignals.empty() || !signalAreas.empty()) sampleDelays();
     adaptEdgeWeights();  // MSRoutingEngine::adaptEdgeEfforts, an end-of-step event
     double t7 = nowSec();
     // MSFCDExport samples on the absolute device clock, including empty frames.

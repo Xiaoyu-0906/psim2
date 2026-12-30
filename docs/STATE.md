@@ -19,7 +19,7 @@ It cannot undo output already written to a file.
 ## Network updates
 
 Ordinary runs use native format 3. Recording [network updates](NET_UPDATES.md)
-without timed collisions or delay-based signals uses format 4. This includes an embedded session that has changed a permanent
+without extended signal or collision state uses format 4. This includes an embedded session that has changed a permanent
 lane attribute. Keep the original scene, the schedule and converted candidate
 files for a restart. The older experimental network prototype used a different
 layout under the number 3. Its network images cannot be loaded here.
@@ -32,6 +32,7 @@ Each extended record carries its own network-history flag.
 | 5 | Collision duration, stop markers and immunity clocks |
 | 6 | Delay detectors, their range, current occupants and accumulated loss |
 | 7 | Both sets of data |
+| 8 | Custom E2 signal observations or E1 arrival-delay history, with flags for optional collision and delay clocks |
 
 Reopening a checkpoint uses the saved collision duration and detector range.
 If either setting was active, an explicitly conflicting value fails.
