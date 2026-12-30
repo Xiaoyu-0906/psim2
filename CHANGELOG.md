@@ -24,6 +24,7 @@
 - Preserve an occupied roadside bus stop on an unchanged road. Keep both the detector lane and the lane of a failed re-entry attempt during a transfer.
 - Add `vehicle.getNextLinks`, `lane.getLinkNumber` and `lane.getLinks`. Honor explicit runner paths in a relocated SUMO test suite. Use `--expect-count` to detect missing tests.
 - Guard thread pool chunk sizes and avoid signed overflow on a final claim near the integer limit. Keep the existing scheduling and worker-completion strategy.
+- Keep original input paths available to client and periodic saves. Reject separate native writers that resolve to a single file.
 - Protect original XML inputs and checkpoints from aliased outputs. Check native close errors and mark interrupted XML reports as partial.
 - Track actual header dependencies in the native, shared and ThreadSanitizer builds.
 - Size replacement tables from the current graph and build validation messages only when a check fails.

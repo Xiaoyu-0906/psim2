@@ -757,6 +757,8 @@ struct ClientState {
 struct StateOptions {
     std::string load, prefix = "state", suffix = ".xml.gz";
     std::vector<std::string> files, remove;
+    // Original launcher sources, local to this run, outside checkpoint data.
+    std::vector<std::string> inputs;
     std::vector<Time> times;
     Time period = -1, offset = 0;
     int keep = 0, precision = 2;

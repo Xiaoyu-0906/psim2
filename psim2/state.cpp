@@ -89,6 +89,11 @@ void Sim::scheduledState() {
 
 void Sim::saveState(const std::string& path) {
     if (netUpdates) updates::checkStatePath(*netUpdates, path);
+    for (const auto& source : opt.state.inputs) {
+        std::error_code ec;
+        if (fs::equivalent(path, source, ec))
+            throw std::runtime_error("state path conflicts with launcher input " + source);
+    }
     for (const auto& output : {stateScene, opt.editsFile, opt.netUpdatesFile, opt.netReceiptsFile, opt.xmlFcdPath, opt.xmlTripPath, opt.xmlSummaryPath, opt.xmlRoutePath,
                                opt.xmlStatisticsPath, opt.xmlStopPath, opt.xmlChangePath, opt.xmlPersonSummaryPath}) {
         std::error_code ec;

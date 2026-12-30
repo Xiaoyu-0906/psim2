@@ -16,6 +16,14 @@ subscriptions and last-step notifications. Subscribe again after resetting.
 A failed decode leaves the current episode in place. A reset keeps open streams.
 It cannot undo output already written to a file.
 
+The launcher passes the original scenario input paths to the native
+checkpoint writer for interactive and scheduled saves. This also protects
+included additional files and the XML and lane maps referenced by a batch
+plan. The check runs when a destination becomes known, including for
+periodic filenames. Different paths to the same existing file can
+conflict. Do not reuse a live application's unscheduled draft files as
+save destinations. The engine only sees their compiled replacements.
+
 ## Opening a batch checkpoint in a client
 
 A native checkpoint can be read from an embedded or TCP session using

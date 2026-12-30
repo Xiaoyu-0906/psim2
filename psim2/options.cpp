@@ -42,6 +42,7 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
             return std::string(argv[++i]);
         };
         if (a == "--sumo-mode") o.sumoMode = true;
+        else if (a == "--protect-state-input") o.state.inputs.push_back(next());
         else if (a == "--save-state.rng") o.state.rng = true;
         else if (a == "--save-state.transportables") o.state.transportables = true;
         else if (a == "--save-state.constraints") o.state.constraints = true;

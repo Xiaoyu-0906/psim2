@@ -323,16 +323,40 @@ struct OutputPaths {
 void updates::validatePaths(const Sim& s) {
     const auto& o = s.opt;
     OutputPaths outputs;
+    auto writer = [&](const std::string& path) {
+        if (!outputs.add(path)) throw std::runtime_error("output conflict: multiple writers for " + path);
+    };
     for (const auto& f : {o.xmlTripPath, o.xmlFcdPath, o.xmlSummaryPath, o.xmlRoutePath, o.xmlStatisticsPath,
                           o.xmlStopPath, o.xmlChangePath, o.xmlPersonSummaryPath})
-        outputs.add(f);
-    for (const auto& f : o.state.files) outputs.add(f);
-    for (const auto& definition : o.measurements) outputs.add(Measurements::destination(definition));
+        writer(f);
+    for (const auto& f : o.state.files) writer(f);
+    // Measurements sharing an exact path use a single XmlOutput.
+    std::set<std::string> files;
+    for (const auto& definition : o.measurements) {
+        const auto f = Measurements::destination(definition);
+        if (f != "NUL" && files.insert(f).second) writer(f);
+    }
     if (!o.sumoMode) {
+        const std::string suffix = o.gzip ? ".gz" : "";
+        writer(o.outPrefix + "tripinfo.csv");
+        writer(o.outPrefix + "collisions.csv");
+        writer(o.outPrefix + "summary.txt");
+        if (o.summaryPeriod > 0) writer(o.outPrefix + "summary.csv");
+        if (o.edgedataPeriod > 0) writer(o.outPrefix + "edgedata.csv");
+        if (o.lcOutput) writer(o.outPrefix + "lanechange.csv" + suffix);
+        if (o.fcd) writer(o.outPrefix + "fcd.csv" + suffix);
+        if (!s.persons.empty()) {
+            writer(o.outPrefix + "personinfo.csv");
+            if (o.fcd || o.fcdStdout) writer(o.outPrefix + "personfcd.csv" + suffix);
+        }
+        if (o.stopOutput) writer(o.outPrefix + "stopinfo.csv");
+        if (o.deadlockOutput) writer(o.outPrefix + "deadlocks.xml");
+        if (o.railsignalBlockOutput) writer(o.outPrefix + "railsignal_blocks.xml");
+        if (o.railsignalVehicleOutput) writer(o.outPrefix + "railsignal_vehicles.xml");
+        // Keep the reserved names for input and receipt checks, including
+        // a report that a restored checkpoint may enable.
         for (const auto* name : Options::nativeOutputs)
             if (std::string_view(name) != "fcd-events.jsonl") outputs.add(o.outPrefix + name);
-        if (o.railsignalBlockOutput) outputs.add(o.outPrefix + "railsignal_blocks.xml");
-        if (o.railsignalVehicleOutput) outputs.add(o.outPrefix + "railsignal_vehicles.xml");
     }
     auto log = [&](const std::string& f) {
         if (!f.empty() && (fs::is_symlink(f) || !outputs.add(f)))

@@ -538,7 +538,7 @@ def _path_keys(paths):
 def validate_output_paths(v, measurements, original_inputs=(), receipt=None):
     """Resolve aliases before conversion or opening any requested writer."""
     protected = list(original_inputs)
-    for name in ("net-file", "route-files", "additional-files", "weight-files", "load-state", "configuration-file"):
+    for name in ("net-file", "route-files", "additional-files", "weight-files", "configuration-file"):
         protected.extend(v.get(name, "").split(",") if name in FILE_LISTS else [v.get(name)])
     outputs = [v[name] for name in XML_OUTPUTS if v.get(name) and not special_file(name, v[name])]
     for definition in measurements:
@@ -552,12 +552,13 @@ def validate_output_paths(v, measurements, original_inputs=(), receipt=None):
         outputs.append(receipt)
     # Several measurements may intentionally use one destination. Two
     # different names for one inode would open it for writing twice.
-    seen = set(_path_keys(protected))
+    seen = set(_path_keys([*protected, v.get("load-state")]))
     for output in dict.fromkeys(outputs):
         keys = set(_path_keys([output]))
         if keys.intersection(seen):
             raise ValueError(f"Output conflict with input or another output: {output}")
         seen.update(keys)
+    return tuple(dict.fromkeys(os.path.abspath(f) for f in protected if f))
 
 
 def network_schedule(v, measurements, original_inputs=()):
@@ -607,8 +608,8 @@ def network_schedule(v, measurements, original_inputs=()):
         except ValueError as exc:
             raise ValueError(f"{schedule}:{i}: {exc}") from exc
         rows.append(fields)
-    validate_output_paths(v, measurements, protected, receipt)
-    return schedule, receipt, rows
+    inputs = validate_output_paths(v, measurements, protected, receipt)
+    return schedule, receipt, rows, inputs
 
 
 def candidate_schedule(schedule, rows, options):
@@ -737,10 +738,16 @@ def prepare_scene(v, prefix, engine, flags, resources, conversion, originals, *,
                                          v.get("no-warnings") == "true", prefix)
     occupied = add_default_measurements(v, definitions)
     if "psim2.net-updates" in v:
-        plan = network_schedule(v, definitions, originals)
+        schedule, receipt, rows, inputs = network_schedule(v, definitions, originals)
+        plan = (schedule, receipt, rows)
     else:
-        validate_output_paths(v, definitions, originals)
+        inputs = validate_output_paths(v, definitions, originals)
         plan = None
+    # A periodic or client-requested filename is unknown during preflight.
+    # The engine otherwise sees only the renamed conversion cache files.
+    if embedded or int(v.get("remote-port", 0)) or "save-state.times" in v or "save-state.period" in v:
+        for path in inputs:
+            engine.extend(["--protect-state-input", path])
     engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:
