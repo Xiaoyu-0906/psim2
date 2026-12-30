@@ -15,6 +15,7 @@
 - Resolve edits after restoring the graph. Preserve repeated values in a same-time batch and keep variable speed sign ownership after the input is expanded.
 - Reject malformed native edit records with a line number, including nonfinite speeds, trailing junk and missing permissions. A zero speed remains valid.
 - Provide the local C declarations and a C++ example that checks owner access, edits and frame continuity through the shared library.
+- Allow a local vehicle frame to select a rectangle before sorting and serializing its rows.
 - Add a one-call embedded vehicle frame. Preserve local continuity across ordinary steps and signal breaks across transfers, parking, displaced vehicles and rewinds.
 - Support `--device.fcd.begin` and `--device.fcd.period` for trajectory sampling. Batch native FCD writes and reuse the vehicle ID order on dense frames. The opt-in native `--fcd-events` sidecar reports transfers without changing the CSV layout.
 - Reject invalid controller periods while staging, before switching or using the cycle clock. Protect plans, network files and lane maps from conflicting output paths. Reuse candidate conversion within a schedule.

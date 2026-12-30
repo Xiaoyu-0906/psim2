@@ -25,6 +25,7 @@ Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-r
 to convert a proposed XML file while the original episode keeps running.
 [getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
 visible vehicles, positions, headings and continuity markers in one local call.
+Use optional `bounds` to return only the vehicles in a local view.
 [Native FCD](docs/ENVIRONMENT.md#recording-trajectories) supports a
 recording window and a separate log of discontinuities. The optional
 [streaming output](docs/ENVIRONMENT.md#a-streaming-vehicle-reader)

@@ -49,6 +49,8 @@ _lib.psim2_publish_network_ex.argtypes = _lib.psim2_publish_network.argtypes[:-1
 _lib.psim2_publish_network_ex.restype = ct.c_char_p
 _lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_vehicle_frame.restype = ct.c_char_p
+_lib.psim2_vehicle_frame_ex.argtypes = (ct.POINTER(ct.c_double), *_lib.psim2_vehicle_frame.argtypes)
+_lib.psim2_vehicle_frame_ex.restype = ct.c_char_p
 _lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
 _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
@@ -206,13 +208,24 @@ def _decode_frame(raw):
     return VehicleFrame(time_ms, revision, epoch, tuple(rows))
 
 
-def getVehicleFrame():
-    """Snapshot the visible vehicles. Join samples only within one epoch, slot and segment."""
+def getVehicleFrame(*, bounds=None):
+    """Snapshot visible vehicles, optionally within inclusive (xmin, ymin, xmax, ymax) metre bounds."""
     if not isLoaded():
         raise FatalTraCIError("No active psim2 session")
     _client._socket.check_owner()
+    window = None
+    if bounds is not None:
+        if not isinstance(bounds, (list, tuple)) or len(bounds) != 4 or any(
+                type(x) not in (int, float) for x in bounds):
+            raise ValueError("Expected bounds (xmin, ymin, xmax, ymax)")
+        try:
+            window = (ct.c_double * 4)(*bounds)
+        except OverflowError as exc:
+            raise ValueError("Bounds outside the coordinate range") from exc
+        if not all(math.isfinite(x) for x in window) or window[0] > window[2] or window[1] > window[3]:
+            raise ValueError("Expected ordered finite bounds")
     data, size = ct.c_void_p(), ct.c_size_t()
-    _check(_lib.psim2_vehicle_frame(ct.byref(data), ct.byref(size)))
+    _check(_lib.psim2_vehicle_frame_ex(window, ct.byref(data), ct.byref(size)))
     try:
         return _decode_frame(ct.string_at(data, size.value))
     except (struct.error, UnicodeError) as err:

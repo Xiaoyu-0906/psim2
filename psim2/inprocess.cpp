@@ -4,6 +4,7 @@
 #include "options.hpp"
 #include "net_update.hpp"
 #include "traci.hpp"
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -120,15 +121,26 @@ extern "C" const char* psim2_publish_network(const char* path, const char* mappi
 
 // Private memory transport. Header and fixed-width row fields use
 // network byte order. Copy the borrowed reply before the next command.
-extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) noexcept {
+extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_t** result, size_t* length) noexcept {
     return guarded([&] {
         auto& e = episode();
         if (!result || !length || e.failed) throw std::runtime_error("invalid vehicle frame request");
+        ps::geom::Boundary window;
+        if (bounds) {
+            window.xmin = bounds[0];
+            window.ymin = bounds[1];
+            window.xmax = bounds[2];
+            window.ymax = bounds[3];
+            if (!std::isfinite(window.xmin) || !std::isfinite(window.ymin) ||
+                    !std::isfinite(window.xmax) || !std::isfinite(window.ymax) ||
+                    window.xmin > window.xmax || window.ymin > window.ymax)
+                throw std::runtime_error("invalid vehicle frame bounds");
+        }
         e.preview.reset();
         auto& s = e.sim;
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
         s.frameSegments.resize(s.veh.size());
-        const auto vehicles = s.fcdVehicles();
+        const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);
         auto& out = e.reply;
         out.data.clear();
         out.unsigned64(s.now);
@@ -139,7 +151,7 @@ extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* lengt
             const auto& x = s.veh[v];
             const auto& k = s.kin[v];
             const bool parked = x.status == ps::VehStatus::PARKING;
-            const auto p = parked ? s.vehPositionParked(v) : s.vehPosition(v);
+            const auto p = s.visiblePosition(v);
             out.integer(v);
             out.unsigned64(s.frameSegments[v]);
             out.real(p.x);
@@ -156,6 +168,10 @@ extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* lengt
         *result = out.data.data();
         *length = out.data.size();
     });
+}
+
+extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) noexcept {
+    return psim2_vehicle_frame_ex(nullptr, result, length);
 }
 
 extern "C" const char* psim2_network_revision(long long* result) noexcept {

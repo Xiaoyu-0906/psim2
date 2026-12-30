@@ -1774,11 +1774,20 @@ void Sim::vehicleDeparted(int v) {
     }
 }
 
-std::vector<int> Sim::fcdVehicles() {
+std::vector<int> Sim::fcdVehicles(const geom::Boundary* window) {
     // Like SUMO, include vehicles parked at a stop, but never a teleport in transit.
     std::vector<int> vs(running.begin(), running.end());
     for (int v : transfer) {
         if (veh[v].status == VehStatus::PARKING) vs.push_back(v);
+    }
+    if (window) {
+        // Match the scalar position, including parked vehicles. Avoid
+        // sorting, computing headings or encoding names outside the view.
+        vs.erase(std::remove_if(vs.begin(), vs.end(), [&](int v) {
+            const auto p = visiblePosition(v);
+            return !(window->xmin <= p.x && p.x <= window->xmax &&
+                     window->ymin <= p.y && p.y <= window->ymax);
+        }), vs.end());
     }
     const auto byId = [&](int a, int b) { return veh[a].id < veh[b].id; };
     // For sparse traffic avoid scanning the entire day's demand. Interactive

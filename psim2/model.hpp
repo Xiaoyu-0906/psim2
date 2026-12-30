@@ -2276,7 +2276,10 @@ public:
     void writeXmlPersonTrip(int pi, Time outputTime);
     void writeXmlFcd();
     void writeXmlSummary();
-    std::vector<int> fcdVehicles();
+    std::vector<int> fcdVehicles(const geom::Boundary* window = nullptr);
+    Pos visiblePosition(int v) const {
+        return veh[v].status == VehStatus::PARKING ? vehPositionParked(v) : vehPosition(v);
+    }
     // Output-only scratch. Vehicle slots keep their ID through a network
     // publication. Reset this index when replacing demand at a checkpoint.
     std::vector<int> fcdRank, fcdSlots;

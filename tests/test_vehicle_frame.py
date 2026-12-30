@@ -34,6 +34,11 @@ def owner():
             i = row.id
             case.assertEqual(row[:8], (i, v.getLaneID(i), v.getTypeID(i), *v.getPosition(i),
                                        v.getAngle(i), v.getSpeed(i), v.getLanePosition(i)))
+        if frame.vehicles:
+            row = frame.vehicles[0]
+            bounds = (row.x, row.y, row.x, row.y)
+            chosen = tuple(q for q in frame.vehicles if q.x == row.x and q.y == row.y)
+            case.assertEqual(sim.getVehicleFrame(bounds=bounds), frame._replace(vehicles=chosen))
         return frame
 
     def change(xml, expected, status, **kwargs):
@@ -49,6 +54,12 @@ def owner():
         sim.simulationStep(1)
         first = current()
         case.assertEqual(len(first.vehicles), 2)
+        case.assertEqual(sim.getVehicleFrame(bounds=[-4, -9, -1, -1]), first._replace(vehicles=()))
+        for invalid in ([1, 2, 3], [True, 0, 1, 1], [1, 0, 0, 2], [0, 0, 1, -1],
+                        [float("nan"), 0, 1, 2], [0, 0, float("inf"), 1], [0, 0, 1, 10**500]):
+            with case.assertRaises(ValueError):
+                sim.getVehicleFrame(bounds=invalid)
+        case.assertEqual(sim.getVehicleFrame(), first)
         case.assertIn(name, [x.id for x in first.vehicles])
         sim.simulation.saveState("start.xml")
         old_repr = repr(first)

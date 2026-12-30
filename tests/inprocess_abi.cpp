@@ -51,10 +51,11 @@ struct Frame {
     uint64_t epoch;
     wire::Bytes rows;
 };
-Frame frame(uint64_t time, uint64_t revision) {
+Frame frame(uint64_t time, uint64_t revision, const double* bounds = nullptr) {
     const uint8_t* bytes = nullptr;
     size_t size = 0;
-    check(psim2_vehicle_frame(&bytes, &size));
+    if (bounds) check(psim2_vehicle_frame_ex(bounds, &bytes, &size));
+    else check(psim2_vehicle_frame(&bytes, &size));
     wire::Reader in(bytes, size);
     require(read64(in) == time && read64(in) == revision, "wrong snapshot clock");
     Frame f{read64(in), {}};
@@ -118,6 +119,12 @@ int main(int argc, char** argv) try {
         advance(28);
         require(blocked.get(), "non-owner read the session");
         const auto before = frame(28000, 0);
+        const double grid[] = {-5., -5., 410., 410.};
+        require(frame(28000, 0, grid).rows == before.rows, "clipped grid differs");
+        const double invalid[] = {10., 0., 0., 5.};
+        const uint8_t* data = nullptr;
+        size_t length = 0;
+        require(psim2_vehicle_frame_ex(invalid, &data, &length) != nullptr, "inverted bounds accepted");
         checkpoint(tc::CMD_SAVE_SIMSTATE, cut);
         const char* r = nullptr;
         check(psim2_publish_network_ex(network.c_str(), "", 0, 1, 1, 10, 0, &r));

@@ -88,6 +88,14 @@ step's start time. The frame uses the clock after that step.
 | `speed`, `lanePosition` | Speed in metres per second and longitudinal position in metres. |
 | `slot`, `segment` | Identity within this epoch and the current uninterrupted part of its motion. |
 
+For a local view, pass `bounds=(xmin, ymin, xmax, ymax)` in simulation
+metres. For example, `sim.getVehicleFrame(bounds=(0, 0, 150, 100))`
+selects vehicles whose reported point is inside that closed rectangle.
+Extend the bounds if a long vehicle with its front outside the view should
+still be drawn. The operation scans current positions and filters before
+sorting and serializing. It does not change subscriptions or mark a
+boundary crossing as a transfer. Omit `bounds` for the full scene.
+
 Vehicles off the road in a transfer are omitted. Teleports and explicit
 jumps break the previous segment even if a vehicle reappears before the
 next read. Entering or leaving parking and a structural edit that moves

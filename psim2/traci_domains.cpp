@@ -272,12 +272,12 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         const int v = lookup(index, id, "Vehicle");
         const Veh& x = s.veh[v];
         const Kin& k = s.kin[v];
-        const bool on = x.status == VehStatus::RUNNING, park = x.status == VehStatus::PARKING;
+        const bool on = x.status == VehStatus::RUNNING;
         const double invalid = tc::INVALID_DOUBLE_VALUE;
         switch (var) {
             case tc::VAR_SPEED: w.typedDouble(visible(x) ? k.speed : invalid); break;
             case tc::VAR_POSITION: {
-                Pos p = park ? s.vehPositionParked(v) : on ? s.vehPosition(v) : Pos{invalid,invalid};
+                Pos p = visible(x) ? s.visiblePosition(v) : Pos{invalid,invalid};
                 w.byte(tc::POSITION_2D); w.real(p.x); w.real(p.y); break;
             }
             case tc::VAR_ANGLE: w.typedDouble(visible(x) ? traciVehicleAngle(s, v) : invalid); break;

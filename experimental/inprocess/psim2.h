@@ -37,6 +37,11 @@ const char* psim2_exchange(const uint8_t* data, size_t length,
  * vehicle, lane and type ID byte lengths (3 x u32), then the three strings
  * without terminators. See docs/INPROCESS.md for continuity rules. */
 const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) PSIM2_NOEXCEPT;
+/* Optional borrowed array of four doubles in metres: xmin, ymin, xmax,
+ * ymax. Closed bounds use the position reported by TraCI. NULL selects
+ * the whole scene. The response has the same format as above. */
+const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_t** result,
+                                 size_t* length) PSIM2_NOEXCEPT;
 
 const char* psim2_network_revision(long long* result) PSIM2_NOEXCEPT;
 /* All updates return JSON receipts. Use a compiled .network file and
