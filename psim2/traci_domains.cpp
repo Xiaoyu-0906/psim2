@@ -234,15 +234,20 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
                         domain == tc::CMD_GET_EDGE_VARIABLE ? s.net.edgeIdx : s.net.laneIdx;
     // @traci vehicle,lane,edge,trafficlight,inductionloop getIDList getIDCount
     if (var == tc::TRACI_ID_LIST || var == tc::ID_COUNT) {
-        if (!vehicle && var == tc::ID_COUNT) w.typedInt(static_cast<int>(index.size()));
-        else {
-            auto names = keys(index);
-            if (vehicle) names.erase(std::remove_if(names.begin(), names.end(), [&](const std::string& n) {
-                return !visible(s.veh[index.at(n)]);
-            }), names.end());
-            if (var == tc::ID_COUNT) w.typedInt(static_cast<int>(names.size()));
-            else w.strings(names);
-        }
+        if (var == tc::ID_COUNT) {
+            if (!vehicle) w.typedInt(static_cast<int>(index.size()));
+            else w.typedInt(static_cast<int>(std::count_if(index.begin(), index.end(), [&](const auto& item) {
+                return visible(s.veh[item.second]);
+            })));
+        } else if (vehicle) {
+            std::vector<std::string> names;
+            names.reserve(s.running.size());
+            for (const auto& [name, v] : index) {
+                if (visible(s.veh[v])) names.push_back(name);
+            }
+            std::sort(names.begin(), names.end());
+            w.strings(names);
+        } else w.strings(keys(index));
         return w;
     }
     // @traci inductionloop getPosition getLaneID getLastStepVehicleNumber getLastStepMeanSpeed getLastStepOccupancy getLastStepVehicleIDs getLastStepMeanLength getTimeSinceDetection
