@@ -1862,6 +1862,7 @@ public:
     bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false, int rerouter = -1,
                            std::vector<Stop>* editedStops = nullptr);
     void deviceReroute(int v, bool onInit, RouteWS& ws);
+    void rerouteBatch(const std::vector<int>& due, bool onInit);
     void preInsertionReroutes();
     void periodicReroutes();
     void routingDeparted(int v, RouteWS& ws);

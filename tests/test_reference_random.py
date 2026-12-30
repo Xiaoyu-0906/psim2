@@ -3,12 +3,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
 from test_measurements import SUMO, LAUNCHER, ROOT, rows
-from test_net_updates import add_side_road
+from test_net_updates import LIB, add_side_road, car, split_road
 
 ORDER = "--psim2.ordered-parallel"
 SERIAL = "--psim2.sumo-order"
@@ -69,6 +70,56 @@ class ReferenceDraws(unittest.TestCase):
                 observations.append(expected)
         self.assertEqual(len(observations), 3)
         self.assertNotEqual(observations[0], observations[-1])
+
+    @unittest.skipUnless(LIB.is_file(), "build the in-process library")
+    def test_stochastic_lane_choice_is_transactional(self):
+        base = split_road()
+        self.d.joinpath("base.xml").write_text(base)
+        self.d.joinpath("changed.xml").write_text(base.replace("0,0 100,0", "0,1 100,1"))
+        self.d.joinpath("input.xml").write_text(
+            '<routes><vType id="car" speedDev="0" sigma="0.3" lcContRight="0.5" lcKeepRight="0"/>' +
+            ''.join(car(f"car{i}", "a b", 10, 3, i * 4) for i in range(14)) + '</routes>')
+        env = dict(self.env, PYTHONPATH=str(ROOT / "experimental/inprocess"), LIBSUMO_AS_TRACI="quiet")
+        subprocess.run([sys.executable, "-c", """
+from pathlib import Path
+import libsumo as sim
+sim.start(["sumo", "-n", "base.xml", "-r", "input.xml", "--step-length", "0.2", "--threads", 6,
+           "--psim2.ordered-parallel", "--psim2.reference-random", "--seed", 42])
+try:
+    sim.simulationStep(1)
+    def history():
+        frames = []
+        for step in range(380):
+            sim.simulationStep()
+            frames.append(sim.getVehicleFrame().vehicles)
+        return frames
+    def trial():
+        for _ in range(5):
+            row = sim.setLanePermissions({"b_0":["all"], "b_1":["all"]}, expectedRevision=0, dryRun=True)
+            assert row["status"] == "preview", row
+            options = dict(expectedRevision=0, construction=True)
+            assert sim.publishNetwork("changed.xml", dryRun=True, **options)["status"] == "preview"
+            assert sim.publishNetwork("changed.xml", maxDisplacement=.5, **options)["status"] == "rejected"
+    sim.simulation.saveState("first.xml")
+    trial()
+    sim.simulation.saveState("again.xml")
+    assert Path("first.xml").read_bytes() == Path("again.xml").read_bytes()
+    actual = history()
+    sim.simulation.loadState("first.xml")
+    assert actual == history()
+    assert len({v.laneID for group in actual for v in group if v.laneID.startswith("b_")}) == 2
+    commits = []
+    for preview in (False, True):
+        sim.simulation.loadState("first.xml")
+        if preview:
+            trial()
+        result = sim.publishNetwork("changed.xml", expectedRevision=0, construction=True)
+        assert result["status"] == "published", result
+        commits.append(history())
+    assert commits[0] == commits[1]
+finally:
+    sim.close()
+"""], cwd=self.d, env=env, timeout=50, check=True)
 
     def test_previews_reindex_and_restore(self):
         control, trips = self.run_app(LAUNCHER, SERIAL, RANDOM)

@@ -171,6 +171,27 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'rejected')
         self.assertIn('b_0', rows[0]['reason'])
         self.assertEqual(tuple(outputs), self.run_plan('', '--time-to-teleport', '1')[1:])
+        # The construction policy may translate an uninstrumented lane
+        # while retaining the virtual lane and separate insertion lane.
+        args = ['--time-to-teleport', '1']
+        plan = '7 0 dryBuild shift.network\n7 0 build shift.network\n'
+        actual, timeline, fcd, trips = self.run_plan(plan, *args, '--save-state.times', 8,
+                                                     '--save-state.files', 'moved.xml.gz')
+        self.assertEqual([x["status"] for x in actual], ["preview", "published"], actual)
+        self.assertEqual(actual[0]["physicalMigration"], actual[1]["physicalMigration"])
+        self.assertEqual(actual[1]["physicalMigration"]["translatedTransferCount"], 1)
+        self.assertEqual((fcd, trips), tuple(outputs[1:]))
+        self.assertEqual(timeline, [dict(e, revision=int(e['timeMs'] >= 7000)) for e in outputs[0]])
+        _, resumed, tail, saved = self.run_plan(plan, *args, '--load-state', 'moved.xml.gz', '--threads', 6)
+        self.assertEqual(resumed, [e for e in timeline if e["timeMs"] >= 8000])
+        self.assertTrue(fcd.endswith(tail.split(b"\n", 1)[1]))
+        self.assertEqual(trips, saved)
+        for shape, cap in (("100,-4 140,-4", 0.5), ("100,-5 140,-4", 10)):
+            (self.d / "wrong.xml").write_text(network.replace("100,-3 140,-3", shape))
+            self.command(sys.executable, ROOT / "tools/psim2net.py", "wrong.xml", "wrong.network")
+            rejected, *remaining = self.run_plan(f"7 0 build wrong.network - {cap}\n", *args)
+            self.assertEqual(rejected[0]["status"], "rejected")
+            self.assertEqual(remaining, outputs)
 
     def check_transfer(self, network, lane, index):
         blocked = car('block', 'b', 6).replace('</vehicle>',

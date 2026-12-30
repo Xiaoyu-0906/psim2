@@ -826,6 +826,7 @@ std::vector<Sim::PreparedDeparture> Sim::prepareDepartures(const std::vector<cha
         const Veh& x = veh[v];
         if (x.routeChecked || !x.bestLanes.empty() || x.status != VehStatus::PENDING
                 || (x.departLane != DL_BEST && x.departLane != DL_BEST_PROB)
+                || (replay && vt(v).lcContRight < 1)
                 || (!candidate.empty() && !candidate[i]) || (netUpdates && updateHolds(v))
                 || x.forceReroute || x.departSplit || kin[v].lane >= 0) continue;
         const int e = curEdge(v);

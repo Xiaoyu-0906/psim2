@@ -77,6 +77,7 @@ struct PhysicalSummary {
     size_t overlaps = 0, deficits = 0, newWidthExcesses = 0, overhangs = 0;
     size_t changedHeads = 0, changedTailsOnly = 0;
     size_t replannedApproaches = 0;
+    size_t translatedTransfers = 0, translatedAliases = 0;
     double largestDisplacement = 0;
 };
 
@@ -111,7 +112,6 @@ struct Prepared {
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
     std::vector<int> sensorLanes;
-    OrderedRandom::LaneStreams streams;
     std::ostringstream vehicles, gaps, repairs, retired, replacements;
     // Staging only. A sole route owner can lose unvisited, optional
     // intermediate edges if a connected detour is validated now.

@@ -793,7 +793,26 @@ bool rebindLaneChoices(const Sim& live, const Correspondence& m, int v, Veh& x) 
     return true;
 }
 
-void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int v) {
+// A uniform horizontal translation preserves every longitudinal offset.
+// In particular, it keeps the clock and virtual lane of a teleport, even
+// if its last failed re-entry was on a different lane of the same road.
+bool translatedLane(const Sim& live, const Correspondence& m, int old, int target, double limit) {
+    const auto& a = m.old.lanes.at(old);
+    const auto& b = m.net.lanes.at(target);
+    if (!a.isNormal() || !b.isNormal() || a.index != b.index || a.length != b.length ||
+            a.speed != b.speed || a.width != b.width || a.z != b.z ||
+            a.shape.empty() || a.shape.size() != b.shape.size() || !live.laneLoops.at(old).empty()) return false;
+    const auto& edge = m.old.edges[a.edge];
+    if (m.changed.count(edge.from) || m.changed.count(edge.to)) return false;
+    constexpr double tolerance = 1e-6;  // metres
+    if (!(a.shape.front().distanceTo2D(b.shape.front()) <= limit + tolerance)) return false;
+    const auto shift = b.shape.front() - a.shape.front();
+    for (size_t i = 1; i < a.shape.size(); ++i)
+        if (!((a.shape[i] + shift).distanceTo2D(b.shape[i]) <= tolerance)) return false;
+    return true;
+}
+
+void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int v, double limit) {
     Sim& s = plan.next;
     Veh& x = s.veh[v];
     Kin& k = s.kin[v];
@@ -849,13 +868,19 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     x.actionHaveStoppedFor = m.previousLink(x.actionHaveStoppedFor);
     // A teleport can re-enter on a sibling lane and keep the detector
     // reminders of the virtual lane until it exits. Never erase that alias.
+    bool translated = false;
     auto reminder = [&](int old) {
         if (old < 0) return old;
         const int lane = m.lane(old);
         const auto& a = m.old.lanes[old];
         const auto& b = m.net.lanes[lane];
-        require(a.id == b.id && sameGeometry(a, b) && a.permissions == b.permissions,
+        require(a.id == b.id && a.permissions == b.permissions,
                 "changed transfer or detector lane ", a.id);
+        if (!sameGeometry(a, b)) {
+            require(plan.construction && translatedLane(live, m, old, lane, limit),
+                    "changed transfer or detector lane ", a.id);
+            translated = true;
+        }
         return lane;
     };
     x.teleportLoopLane = reminder(x.teleportLoopLane);
@@ -872,6 +897,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         // A failed freeInsertion can leave k.lane on a different lane of
         // that same edge. Preserve both identities and the original clock.
         k.lane = reminder(k.lane);
+        if (translated) ++plan.counts.translatedTransfers;
         require(k.lane >= 0 && x.teleportLoopLane >= 0 && k.further.empty() &&
                 m.net.lanes[k.lane].edge == s.curEdge(v) &&
                 m.net.lanes[x.teleportLoopLane].edge == s.curEdge(v), "unresolved vehicle transfer ", x.id);
@@ -883,6 +909,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         k.lane = -1;
         k.further.clear();
     }
+    if (active && translated) ++plan.counts.translatedAliases;
     if (!active && !pending && !transferring) return;
     auto ordinal = [&](int old, int i) {
         int l = m.lane(m.old.edges[old].lanes.at(i));
@@ -1293,11 +1320,11 @@ void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool pr
     s.buildRoutingGraph();
 }
 
-void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m) {
+void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, double limit) {
     auto& s = plan.next;
     auto& repairs = plan.repairs;
     for (int v = 0; v < int(s.veh.size()); ++v) {
-        remapVehicle(live, plan, m, v);
+        remapVehicle(live, plan, m, v, limit);
         const auto& x = s.veh[v];
         if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
         const auto removed = plan.removedAhead.find(v);
@@ -1368,10 +1395,15 @@ void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m, Thre
         s.bruttoSnap[i] = s.lanes[i].brutto;
         s.markBruttoSnap(int(i));
     }
+    auto stochastic = [&](int v) { return s.replay && s.vt(v).lcContRight < 1; };
     workers.parallel_for(int(s.running.size()), [&](int i) {
         const int v = s.running[i];
-        if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
+        if (s.veh[v].bestLanes.empty() && !stochastic(v)) s.updateBestLanes(v, true);
     }, 32);
+    if (s.replay) {
+        for (int v : s.running)
+            if (s.veh[v].bestLanes.empty() && stochastic(v)) s.updateBestLanes(v, true);
+    }
 }
 
 }  // namespace
@@ -1497,7 +1529,11 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         // Retain stream ownership by stable lane ID and stage the entire
         // replacement index without consuming any random numbers.
         const auto& oldStreams = live.replay->streams;
-        streams.next = oldStreams.next;
+        // A lane choice may consume a draw before the draft is accepted.
+        // A rejection must leave the active stream positions untouched.
+        s.replay = std::make_unique<OrderedRandom>(*live.replay);
+        auto& streams = s.replay->streams;
+        streams.byLane.clear();
         streams.byLane.reserve(s.net.lanes.size());
         for (const auto& lane : s.net.lanes) {
             auto it = live.net.laneIdx.find(lane.id);
@@ -1514,7 +1550,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
     prepareRoadTables(live, s, m, preloaded);
-    migrateJourneys(live, *this, m);
+    migrateJourneys(live, *this, m, request.maxDisplacement);
     workers.setTag(ThreadPool::T_OTHER);
     const auto prior = leaders(live, request.maxDisplacement, workers);
     placeQueues(live, *this, prior, request.maxDisplacement);
@@ -1536,7 +1572,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         for (const auto& [lane, limit] : speedChanges) s.setLaneSpeed(lane, limit, false);
     } else if (!unchanged) {
         swap(s.net, next.net);
-        if (s.replay) swap(s.replay->streams, streams);
+        swap(s.replay, next.replay);
         swap(s.tlsRT, next.tlsRT);
         swap(s.delaySignals, next.delaySignals);
         swap(s.signalAreas, next.signalAreas);

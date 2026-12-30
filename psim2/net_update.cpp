@@ -191,6 +191,8 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
             << ",\"changedHeadCount\":" << counts.changedHeads
             << ",\"changedTailOnlyCount\":" << counts.changedTailsOnly
             << ",\"replannedApproachCount\":" << counts.replannedApproaches
+            << ",\"translatedTransferCount\":" << counts.translatedTransfers
+            << ",\"translatedAliasCount\":" << counts.translatedAliases
             << ",\"followingDeficitCount\":" << counts.deficits
             << ",\"newWidthExcessCount\":" << counts.newWidthExcesses
             << ",\"upstreamOverhangCount\":" << counts.overhangs

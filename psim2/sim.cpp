@@ -1012,6 +1012,8 @@ static bool orderedBarrier(const Sim& s, int lane) {
     if (s.net.lanes[lane].bidi >= 0) return true;
     for (int v : s.lanes[lane].vehs) {
         const auto& x = s.veh[v];
+        // A plan rebuilt after a move may use the destination stream.
+        if (s.replay && s.vt(v).lcContRight < 1) return true;
         const Time limit = teleportLimit(s, v);
         // Waiting can advance by one step or reset, and a teleport
         // withdraws registrations that later lanes must no longer see.

@@ -283,12 +283,13 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
     updateOccupancyAndCurrentBestLane(v, startLane, occupancy);
 }
 
-// Only route, vehicle parameters and the current network are needed. Live
-// lane occupancy and selection stay with the caller at the point of use.
+// Live occupancy and selection stay with the caller. In reference
+// mode stochastic continuation ties consume the current lane's stream.
 void Sim::buildLaneChoices(int v, int startLane, LaneChoices& result) const {
     const Veh& x = veh[v];
     int draws = 0;
     auto continuationRandom = [&]() {
+        if (replay) return replay->lane(randomSourceLane(v));
         return rand01(opt.seed, (uint64_t)v, (uint64_t)step * 256 + draws++, RP_LC_CONTRIGHT);
     };
     result.clear();

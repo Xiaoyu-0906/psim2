@@ -299,6 +299,18 @@ Version checks, signal commitments, subscriptions, supported road
 types and the displacement bound still apply. A stale or invalid request
 does not replace the live graph.
 
+An ongoing teleport can have a virtual detector lane and a distinct
+last attempted insertion lane. A vehicle back on the road may also
+retain a reminder for that virtual lane until it leaves the edge.
+Construction accepts a rigid translation of such a lane without
+changing the transfer clock. Its ID, index, width, length, elevations,
+speed, permissions and junctions must survive. The lane must have no
+attached loop. All vertices must agree on the XY shift within
+`1e-6` metres and the displacement limit still applies. The counts
+`translatedTransferCount` and `translatedAliasCount` distinguish
+vehicles still in transit from those already driving again. Strict
+publication requires the original geometry in both cases.
+
 ### Replacing or removing roads
 
 In construction mode a complete lane map can bind a removed road to

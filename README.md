@@ -185,8 +185,10 @@ all-way-stop ties and selected junction conflict draws. The routing
 device assignment stream is separate. Eligible fixed departures use
 vehicle creation order, including route-file lookahead and due flow
 members. Rerouter triggers and selected parking decisions use the
-corresponding lane or global generator. Planning and
-movement group lanes sharing one of 64 random streams. Surviving lane IDs keep their
+corresponding lane or global generator. With `lcContRight < 1`, a
+continuation tie uses the current lane's stream. Previews use a private
+copy, so an abandoned edit consumes no draws. Planning and movement
+group lanes sharing one of 64 random streams. Surviving lane IDs keep their
 stream after a graph replacement. Other draws, including those of
 other car-following models, can still follow psim2's own sequences.
 Reconvert the original XML for this mode. The converter can emit

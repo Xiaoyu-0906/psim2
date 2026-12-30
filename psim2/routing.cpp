@@ -1422,11 +1422,7 @@ void Sim::preInsertionReroutes() {
         return;
     }
     routingInitWeights();
-    pool.setTag(ThreadPool::T_OTHER);
-    pool.parallel_for((int)due.size(), [&](int i) {
-        thread_local RouteWS ws;
-        deviceReroute(due[i], true, ws);
-    }, 4);
+    rerouteBatch(due, true);
     for (int v : due) {
         if (veh[v].routeError) {
             if (!opt.ignoreRouteErrors) {
@@ -1505,11 +1501,19 @@ void Sim::periodicReroutes() {
         veh[due[i]].preRankStep = now;
     }
     routingInitWeights();
+    rerouteBatch(due, false);
+}
+
+void Sim::rerouteBatch(const std::vector<int>& due, bool onInit) {
+    // A reroute can change which lane supplies the next continuation
+    // tie. Preserve event order for batches with such draws.
+    const bool ordered = replay && std::any_of(due.begin(), due.end(),
+        [&](int v) { return vt(v).lcContRight < 1; });
     pool.setTag(ThreadPool::T_OTHER);
     pool.parallel_for((int)due.size(), [&](int i) {
         thread_local RouteWS ws;
-        deviceReroute(due[i], false, ws);
-    }, 4);
+        deviceReroute(due[i], onInit, ws);
+    }, ordered ? std::max(1, int(due.size())) : 4);
 }
 
 // MSDevice_Routing::notifyStopEnded (called from the parallel move planning: own vehicle only)

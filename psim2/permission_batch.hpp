@@ -91,6 +91,12 @@ private:
         // for exactly their write set. The owner has joined all workers,
         // and there is no I/O, client dispatch or callback in this scope.
         // Restore the old view even if a builder fails to allocate.
+        // A trial can recompute a stochastic continuation. Swap in a
+        // private stream set before doing so, as for the lane caches.
+        if (s.replay && std::any_of(choices.begin(), choices.end(),
+                [&](const auto& choice) { return s.vt(choice.vehicle).lcContRight < 1; })) {
+            replay = std::make_unique<OrderedRandom>(*s.replay);
+        }
         exchange(s);
         struct Restore {
             PermissionBatch& batch;
@@ -114,10 +120,12 @@ private:
     std::vector<EdgeChange> edges;
     std::vector<std::pair<int, SVCPermissions>> links;
     std::vector<Choice> choices;
+    std::unique_ptr<OrderedRandom> replay;
     bool changed = true;
 
     void exchange(Sim& s) noexcept {
         using std::swap;
+        if (replay) swap(s.replay, replay);
         swap(s.net.edgeVersionPermissions, changed);
         for (auto& row : lanes) {
             auto& lane = s.net.lanes[row.lane];
