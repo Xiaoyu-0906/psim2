@@ -72,10 +72,13 @@ struct Writer {
     void integer(int v) {
         for (int n = 24; n >= 0; n -= 8) byte(static_cast<uint32_t>(v) >> n);
     }
+    void unsigned64(uint64_t bits) {
+        for (int n = 56; n >= 0; n -= 8) byte((bits >> n) & 255);
+    }
     void real(double v) {
         uint64_t bits;
         std::memcpy(&bits, &v, 8);
-        for (int n = 56; n >= 0; n -= 8) byte((bits >> n) & 255);
+        unsigned64(bits);
     }
     void string(const std::string& s) {
         integer(static_cast<int>(s.size()));

@@ -22,6 +22,8 @@ A controller can request totals with
 `includePhysicalDetails=False` while keeping every validation check.
 Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
 to convert a proposed XML file while the original episode keeps running.
+[getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
+visible vehicles, positions, headings and continuity markers in one local call.
 [Native FCD](docs/ENVIRONMENT.md#recording-trajectories) supports a
 recording window and a separate log of discontinuities. The optional
 [streaming output](docs/ENVIRONMENT.md#a-streaming-vehicle-reader)
@@ -207,6 +209,7 @@ done
 python tests/rail_regress.py psim2/psim2
 python -m unittest discover -s tests -p 'test_movement_events.py'
 make -C psim2 -j4 inprocess
+python -m unittest discover -s tests -p 'test_vehicle_frame.py'
 python -m unittest discover -s tests -p 'test_traci_vehicle.py'
 make -C psim2 check-network
 python -m unittest discover -s tests -p 'test_net*.py'

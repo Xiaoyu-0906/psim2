@@ -904,6 +904,7 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             if (!std::isfinite(widthExcess) || !std::isfinite(before.pos) || !std::isfinite(projected) ||
                     !std::isfinite(k.speed) || !std::isfinite(k.accel))
                 throw std::runtime_error("non-finite vehicle state: " + s.veh[v].id);
+            if (!s.frameSegments.empty() && migrated(live, s, v)) s.breakVehicleFrame(v);
             ++p.counts.vehicles;
             p.counts.widthExcesses += widthExcess > NUMERICAL_EPS;
             p.counts.largestDisplacement = std::max(p.counts.largestDisplacement, d);
@@ -1115,6 +1116,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.types = live.types;
     s.veh = live.veh;
     s.kin = live.kin;
+    s.frameSegments = live.frameSegments;
     s.running = live.running;
     remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
@@ -1247,6 +1249,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.scheduledEdits, next.scheduledEdits);
         swap(s.veh, next.veh);
         swap(s.kin, next.kin);
+        swap(s.frameSegments, next.frameSegments);
         swap(s.routes, next.routes);
         swap(s.routeIdx, next.routeIdx);
         swap(s.lanes, next.lanes);

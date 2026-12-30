@@ -124,5 +124,8 @@ void Sim::loadState(const std::string& path) {
     }
     if (gzclose(input.release()) != Z_OK || n < 0) throw std::runtime_error("cannot read state " + path);
     state::readXml(*this, data, path);
+    // A successful rewind can restore the very same time and revision.
+    frameEpoch = 0;
+    frameSegments.clear();
 }
 }  // namespace ps

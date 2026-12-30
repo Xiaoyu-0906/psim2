@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <string_view>
 #include <unistd.h>
 
 namespace {
@@ -24,6 +25,7 @@ struct Episode {
 
 std::mutex accessMutex;
 std::unique_ptr<Episode> current;
+uint64_t lastFrameEpoch = 0;  // protected by accessMutex
 thread_local char diagnostic[2048];
 
 // The C boundary must never unwind through Python. Return a thread-local
@@ -113,6 +115,46 @@ extern "C" const char* psim2_publish_network_ex(const char* path, const char* ma
 extern "C" const char* psim2_publish_network(const char* path, const char* mapping, long long base,
                                              int preview, int migrate, double limit, const char** result) noexcept {
     return psim2_publish_network_ex(path, mapping, base, preview, migrate, limit, 1, result);
+}
+
+// Private memory transport. Header and fixed-width row fields use
+// network byte order. Copy the borrowed reply before the next command.
+extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !length || e.failed) throw std::runtime_error("invalid vehicle frame request");
+        e.preview.reset();
+        auto& s = e.sim;
+        if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+        s.frameSegments.resize(s.veh.size());
+        const auto vehicles = s.fcdVehicles();
+        auto& out = e.reply;
+        out.data.clear();
+        out.unsigned64(s.now);
+        out.unsigned64(s.net.version);
+        out.unsigned64(s.frameEpoch);
+        out.integer(int(vehicles.size()));
+        for (int v : vehicles) {
+            const auto& x = s.veh[v];
+            const auto& k = s.kin[v];
+            const bool parked = x.status == ps::VehStatus::PARKING;
+            const auto p = parked ? s.vehPositionParked(v) : s.vehPosition(v);
+            out.integer(v);
+            out.unsigned64(s.frameSegments[v]);
+            out.real(p.x);
+            out.real(p.y);
+            out.real(ps::traciVehicleAngle(s, v));
+            out.real(k.speed);
+            out.real(k.pos);
+            const std::string_view lane = parked ? std::string_view{} : std::string_view(s.net.lanes[k.lane].id);
+            const std::string_view names[] = {x.id, lane, s.vt(v).id};
+            for (const auto name : names) out.integer(int(name.size()));
+            for (const auto name : names)
+                if (!name.empty()) out.data.insert(out.data.end(), name.begin(), name.end());
+        }
+        *result = out.data.data();
+        *length = out.data.size();
+    });
 }
 
 extern "C" const char* psim2_network_revision(long long* result) noexcept {

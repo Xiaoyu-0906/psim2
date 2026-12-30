@@ -12,8 +12,10 @@ import math
 import tempfile
 import os
 from pathlib import Path
+import struct
 import sys
 import threading
+from typing import NamedTuple
 
 import traci
 from traci import constants, main as _main
@@ -45,6 +47,8 @@ _lib.psim2_publish_network.argtypes = (ct.c_char_p, ct.c_char_p, ct.c_longlong, 
 _lib.psim2_publish_network.restype = ct.c_char_p
 _lib.psim2_publish_network_ex.argtypes = _lib.psim2_publish_network.argtypes[:-1] + (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_publish_network_ex.restype = ct.c_char_p
+_lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
+_lib.psim2_vehicle_frame.restype = ct.c_char_p
 _lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
 _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
@@ -153,6 +157,63 @@ def start(cmd, port=None, numRetries=0, label="default", **kwargs):
     finally:
         _lifecycle.release()
     return getVersion()
+
+
+class VehicleSample(NamedTuple):
+    id: str
+    laneID: str
+    typeID: str
+    x: float
+    y: float
+    angle: float
+    speed: float
+    lanePosition: float
+    slot: int
+    segment: int
+
+
+class VehicleFrame(NamedTuple):
+    timeMs: int
+    revision: int
+    epoch: int
+    vehicles: tuple[VehicleSample, ...]
+
+
+_FRAME = struct.Struct("!QQQI")
+_SAMPLE = struct.Struct("!IQ5dIII")
+
+
+def _decode_frame(raw):
+    time_ms, revision, epoch, count = _FRAME.unpack_from(raw)
+    pos = _FRAME.size
+    rows = []
+    for _ in range(count):
+        slot, segment, x, y, angle, speed, distance, ni, nl, nt = _SAMPLE.unpack_from(raw, pos)
+        pos += _SAMPLE.size
+        lane = pos + ni
+        kind = lane + nl
+        end = kind + nt
+        if end > len(raw):
+            raise FatalTraCIError("Incomplete psim2 vehicle labels")
+        rows.append(VehicleSample(raw[pos:lane].decode(), raw[lane:kind].decode(), raw[kind:end].decode(),
+                                  x, y, angle, speed, distance, slot, segment))
+        pos = end
+    if pos != len(raw):
+        raise FatalTraCIError("Unexpected trailing psim2 frame bytes")
+    return VehicleFrame(time_ms, revision, epoch, tuple(rows))
+
+
+def getVehicleFrame():
+    """Snapshot the visible vehicles. Join samples only within one epoch, slot and segment."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    data, size = ct.c_void_p(), ct.c_size_t()
+    _check(_lib.psim2_vehicle_frame(ct.byref(data), ct.byref(size)))
+    try:
+        return _decode_frame(ct.string_at(data, size.value))
+    except (struct.error, UnicodeError) as err:
+        raise FatalTraCIError("Invalid psim2 vehicle frame") from err
 
 
 def getNetworkRevision():

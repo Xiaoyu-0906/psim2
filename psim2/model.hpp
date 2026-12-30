@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -2276,6 +2277,13 @@ public:
     // Output-only scratch. Vehicle slots keep their ID through a network
     // publication. Reset this index when replacing demand at a checkpoint.
     std::vector<int> fcdRank, fcdSlots;
+    // Local to a live observer, intentionally outside checkpoints. A
+    // newly visible slot has no earlier frame to disconnect from.
+    uint64_t frameEpoch = 0;
+    std::vector<uint64_t> frameSegments;
+    void breakVehicleFrame(int v) noexcept {
+        if (size_t(v) < frameSegments.size()) ++frameSegments[v];
+    }
     void writeUnfinishedTrips();
     void removeFromNet(int v, int dwReason = DWR_ARRIVED);
     void releaseVehicle(int v);

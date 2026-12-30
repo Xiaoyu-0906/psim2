@@ -1,0 +1,137 @@
+"""One local frame, its scalar TraCI equivalents and safe interpolation boundaries."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_net_updates import ROOT, LIB, add_side_road, car, road
+
+
+def owner():
+    import libsumo as sim
+    from traci.exceptions import FatalTraCIError, TraCIException
+
+    case = unittest.TestCase()
+    with case.assertRaises(FatalTraCIError):
+        sim.getVehicleFrame()
+
+    def start(net, demand, *more):
+        Path("net.xml").write_text(net)
+        Path("routes.xml").write_text('<routes><vType id="car" sigma="0" speedDev="0"/>' + demand + '</routes>')
+        sim.start(["sumo", "-n", "net.xml", "-r", "routes.xml", "--step-length", "0.2", "--threads", "4",
+                   "--no-warnings", *more])
+
+    def current():
+        frame = sim.getVehicleFrame()
+        v = sim.vehicle
+        case.assertEqual(frame.timeMs, round(1000 * sim.simulation.getTime()))
+        case.assertEqual(frame.revision, sim.getNetworkRevision())
+        case.assertEqual(tuple(q.id for q in frame.vehicles), tuple(v.getIDList()))
+        for row in frame.vehicles:
+            i = row.id
+            case.assertEqual(row[:8], (i, v.getLaneID(i), v.getTypeID(i), *v.getPosition(i),
+                                       v.getAngle(i), v.getSpeed(i), v.getLanePosition(i)))
+        return frame
+
+    def change(xml, expected, status, **kwargs):
+        r = sim.publishNetwork(xml, expectedRevision=expected, migrateOccupied=True, **kwargs)
+        case.assertEqual(r["status"], status, r)
+
+    name = "市车" + "a" * 240
+    start(road(), car(name, "a b", 8, 3) + car("next", "b", 10))
+    try:
+        case.assertEqual(current().vehicles, ())
+        with ThreadPoolExecutor(1) as pool, case.assertRaises(FatalTraCIError):
+            pool.submit(sim.getVehicleFrame).result(timeout=10)
+        sim.simulationStep(1)
+        first = current()
+        case.assertEqual(len(first.vehicles), 2)
+        case.assertIn(name, [x.id for x in first.vehicles])
+        sim.simulation.saveState("start.xml")
+        old_repr = repr(first)
+        edit = road().replace("0,0 100,0", "0,1 100,1")
+        change(edit, 0, "rejected", maxDisplacement=0.5)
+        change(edit, 0, "preview", dryRun=True)
+        case.assertEqual(current(), first)
+        change(add_side_road(road()), 0, "published")
+        case.assertEqual(current().vehicles, first.vehicles)
+        change(edit, 1, "published", includePhysicalDetails=False)
+        moved = current()
+        case.assertEqual(moved.epoch, first.epoch)
+        for a, b in zip(first.vehicles, moved.vehicles):
+            case.assertEqual(a.slot, b.slot)
+            case.assertEqual(b.segment - a.segment, int(a.id == name))
+            case.assertEqual(b.y - a.y, int(a.id == name))
+        sim.setLaneSpeeds({"a_0": 5}, expectedRevision=2)
+        case.assertEqual(current().vehicles, moved.vehicles)
+        with case.assertRaises(TraCIException):
+            sim.simulation.loadState("does-not-exist.xml")
+        case.assertEqual(current().epoch, first.epoch)
+        sim.simulation.loadState("start.xml")
+        rewind = current()
+        case.assertNotEqual(rewind.epoch, first.epoch)
+        case.assertEqual(rewind.vehicles, first.vehicles)
+        case.assertEqual(repr(first), old_repr)
+        sim.vehicle.remove(name)
+        case.assertEqual([r.id for r in current().vehicles], ["next"])
+    finally:
+        sim.close()
+
+    # The same vehicle may leave and return between two frame requests.
+    waiting = car("block", "b", 6).replace("</vehicle>", '<stop lane="b_0" endPos="6" duration="9" parking="false"/></vehicle>')
+    start(road(length=10), waiting + car("rear", "a b", 93), "--time-to-teleport", "1")
+    try:
+        sim.simulationStep(1)
+        before = current()
+        case.assertNotEqual(before.epoch, rewind.epoch)
+        first = next(v for v in before.vehicles if v.id == "rear")
+        sim.simulationStep(7)
+        case.assertNotIn("rear", [v.id for v in current().vehicles])
+        found = False
+        for _ in range(50):
+            sim.simulationStep()
+            for row in current().vehicles:
+                if row.id == "rear":
+                    case.assertEqual(row.slot, first.slot)
+                    case.assertGreater(row.segment, first.segment)
+                    found = True
+            if found:
+                break
+        case.assertTrue(found)
+    finally:
+        sim.close()
+
+    stopped = car("p", "a b", 10, 3).replace("</vehicle>",
+        '<stop lane="a_0" endPos="38" duration="4" parking="true"/></vehicle>')
+    start(road(), stopped)
+    try:
+        rows = []
+        for _ in range(78):
+            sim.simulationStep()
+            rows.extend(current().vehicles)
+        parked = [q for q in rows if not q.laneID]
+        case.assertTrue(parked)
+        case.assertLess(rows[0].segment, parked[0].segment)
+        case.assertLess(parked[-1].segment, rows[-1].segment)
+    finally:
+        sim.close()
+
+
+@unittest.skipUnless(LIB.is_file(), "build the in-process library")
+class ReadFrame(unittest.TestCase):
+    def test_positions_and_discontinuities(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, LIBSUMO_AS_TRACI="quiet", PYTHONPATH=str(ROOT / "experimental/inprocess"),
+                       PSIM2_CACHE_DIR=str(Path(d) / "cache"))
+            subprocess.run([sys.executable, Path(__file__).resolve(), "owner"], cwd=d,
+                           env=env, check=True, timeout=45)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["owner"]:
+        owner()
+    else:
+        unittest.main()

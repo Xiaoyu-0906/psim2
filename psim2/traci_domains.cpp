@@ -275,10 +275,7 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
                 Pos p = park ? s.vehPositionParked(v) : on ? s.vehPosition(v) : Pos{invalid,invalid};
                 w.byte(tc::POSITION_2D); w.real(p.x); w.real(p.y); break;
             }
-            case tc::VAR_ANGLE: {
-                const double a = park ? s.vehAngleParked(v) : on ? s.vehAngle(v) : 0;
-                w.typedDouble(visible(x) ? std::fmod(450. - geom::deg(a),360.) : invalid); break;
-            }
+            case tc::VAR_ANGLE: w.typedDouble(visible(x) ? traciVehicleAngle(s, v) : invalid); break;
             case tc::VAR_ROAD_ID: w.typedString(visible(x) ? s.net.edges[s.net.lanes[k.lane].edge].id : ""); break;
             case tc::VAR_LANE_ID: w.typedString(on ? s.net.lanes[k.lane].id : ""); break;
             case tc::VAR_LANE_INDEX: w.typedInt(on ? s.net.lanes[k.lane].index : tc::INVALID_INT_VALUE); break;

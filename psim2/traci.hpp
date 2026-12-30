@@ -6,6 +6,12 @@
 #include "traci_codec.hpp"
 
 namespace ps {
+// Both the scalar queries and the local frame reader use SUMO's
+// clockwise heading in degrees, zero pointing north.
+inline double traciVehicleAngle(const Sim& s, int v) {
+    const double a = s.veh[v].status == VehStatus::PARKING ? s.vehAngleParked(v) : s.vehAngle(v);
+    return std::fmod(450. - geom::deg(a), 360.);
+}
 inline int traciSignalType(const SignalProgram& p) {
     if (p.type == "delay_based") return tc::TRAFFICLIGHT_TYPE_DELAYBASED;
     return p.type == "actuated" ? tc::TRAFFICLIGHT_TYPE_ACTUATED : tc::TRAFFICLIGHT_TYPE_STATIC;

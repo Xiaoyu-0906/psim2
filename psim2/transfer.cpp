@@ -66,6 +66,7 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
         x.parkingSignal = parkingSignalAtStop(v);
     }
     const int oldLane = k.lane;
+    breakVehicleFrame(v);
     removeFromNet(v, parking ? DWR_PARKING : DWR_TELEPORT);
     x.lf.clear();
     endLaneChangeManeuver(v);
@@ -473,6 +474,7 @@ void Sim::checkTransfers() {
             const bool inserted = isInsertionSuccess(v, lane, 0, departPos, false, true);
             insertionPosLat = 0;
             if (inserted) {
+                breakVehicleFrame(v);  // leaving an off-road parking space
                 running.push_back(v);
                 if (edFile != nullptr) {
                     // MSMeanData_Net: entering from a parking stop counts as entered

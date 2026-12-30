@@ -46,6 +46,62 @@ benchmark to catch a different package earlier on the Python search path.
 Keep the ordinary Python client for tests of the TCP path. Do not set
 `LIBTRACI_AS_TRACI` at the same time.
 
+## Reading a vehicle frame
+
+For a local visualization or controller, `sim.getVehicleFrame()` returns
+one immutable snapshot in a single native call. The caller copies the
+bytes before decoding them. A later step, rewind or close leaves an older
+frame valid. Take the snapshot on the same thread as `simulationStep`.
+Reading a frame discards a staged road preview, like other client reads.
+
+```python
+import libsumo as sim
+
+sim.start(["sumo", "-c", "examples/signal/scene.sumocfg"])
+try:
+    previous = sim.getVehicleFrame()
+    for _ in range(20):
+        sim.simulationStep()
+        current = sim.getVehicleFrame()
+        old = {v.slot: v for v in previous.vehicles}
+        for v in current.vehicles:
+            prior = old.get(v.slot)
+            connected = (previous.epoch == current.epoch
+                         and previous.timeMs < current.timeMs
+                         and prior is not None and prior.segment == v.segment)
+            print(current.timeMs, v.id, v.x, v.y, v.angle, connected)
+        previous = current
+finally:
+    sim.close()
+```
+
+The frame carries `timeMs`, `revision`, `epoch` and a tuple of `vehicles`
+ordered by vehicle ID. Time is the current client clock in milliseconds.
+In a regular forward step, sampled FCD labels the same movement with the
+step's start time. The frame uses the clock after that step.
+
+| Vehicle field | Meaning |
+|---|---|
+| `id`, `laneID`, `typeID` | Vehicle, visible lane and type IDs. Parked vehicles have an empty lane ID. |
+| `x`, `y` | Position in the simulation's Cartesian coordinate system in metres, as in `vehicle.getPosition`. |
+| `angle` | Clockwise degrees from north, as in `vehicle.getAngle`. |
+| `speed`, `lanePosition` | Speed in metres per second and longitudinal position in metres. |
+| `slot`, `segment` | Identity within this epoch and the current uninterrupted part of its motion. |
+
+Vehicles off the road in a transfer are omitted. Teleports and explicit
+jumps break the previous segment even if a vehicle reappears before the
+next read. Entering or leaving parking and a structural edit that moves
+the vehicle or changes its occupied lane geometry also break it. An
+ordinary driving turn, speed edit or an unrelated new road can preserve
+continuity. A new episode or a successful state load starts a new epoch,
+even at the same clock and graph revision.
+
+Use the three values `epoch`, `slot` and `segment` together in one process.
+They identify possible continuity, without supplying an intermediate path
+around corners. The segment counter is observation state. It is not a trip
+statistic or a count of all earlier teleports. An application can drop old
+frames to limit memory use. No extra TraCI socket command is required.
+
 ## Scope
 
 - One active headless session per process. Use a single owner thread, close
