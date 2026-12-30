@@ -4,6 +4,8 @@
 
 ### Runtime road edits and trajectory output
 
+- Parse clock-form start and end times in native runs. A value such as `15:0:0:0` previously stopped a run after 15 seconds.
+
 - Add [network update plans](docs/NET_UPDATES.md) and the in-process calls `getNetworkRevision`, `setLaneSpeeds` and `publishNetwork`. Stage replacements before committing. Preserve compatible actuated signals, ongoing transfers and timed stops. Checkpoint pending updates, including holds at multiple entry roads, separately from ordinary format-3 saves.
 - Add versioned batches for permanent road lane allow-lists, with preview, error rollback and scheduled restart. Use `setLanePermissions` or a plan containing `dryAccess` and `access`.
 - Keep all 33 vehicle-class bits when planning continuations and checking lane changes. The previous 32-bit local variables caused `custom1` and `custom2` to miss a required lane change.

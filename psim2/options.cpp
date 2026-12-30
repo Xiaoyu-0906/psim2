@@ -88,19 +88,19 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--fcd-output") o.xmlFcdPath = next();
         else if (a == "--fcd-output.acceleration") o.xmlFcdAcceleration = true;
         else if (a == "--summary-output") o.xmlSummaryPath = next();
-        else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = ps::TIME2STEPS(std::stod(next()));
+        else if (a == "--sumo-summary-period") o.xmlSummaryPeriod = optionTime(next(), a.c_str());
         else if (a == "--listen-fd") o.listenFd = std::stoi(next());
         else if (a == "--remote-port") {
             o.remotePort = std::stoi(next());
             if (o.remotePort < 0 || o.remotePort > 65535) throw std::runtime_error("invalid --remote-port");
         } else if (a == "--waiting-time-memory") {
-            o.waitingMemory = ps::TIME2STEPS(std::stod(next()));
+            o.waitingMemory = optionTime(next(), a.c_str());
             if (o.waitingMemory < 0) throw std::runtime_error("negative --waiting-time-memory");
         }
         else if (a == "--seed") o.seed = std::stoull(next());
         else if (a == "--threads") o.threads = std::stoi(next());
-        else if (a == "--begin") { o.begin = std::stod(next()); o.state.beginSet = true; }
-        else if (a == "--end") o.end = std::stod(next());
+        else if (a == "--begin") { o.begin = STEPS2TIME(optionTime(next(), a.c_str())); o.state.beginSet = true; }
+        else if (a == "--end") o.end = STEPS2TIME(optionTime(next(), a.c_str()));
         else if (a == "--out") o.outPrefix = next();
         else if (a == "--time-to-teleport") o.timeToTeleport = std::stod(next());
         else if (a == "--ignore-junction-blocker") o.ignoreJunctionBlocker = std::stod(next());
@@ -186,9 +186,9 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--tls.actuated.detector-length") o.tlsDetectorLength = std::stod(next());
         else if (a == "--use-stop-started") o.useStopStarted = true;
         else if (a == "--time-to-teleport.remove") o.removeGridlocked = true;
-        else if (a == "--lanechange.duration") o.laneChangeDuration = ps::TIME2STEPS(std::stod(next()));
+        else if (a == "--lanechange.duration") o.laneChangeDuration = optionTime(next(), a.c_str());
         else if (a == "--lateral-resolution") o.lateralResolution = std::stod(next());
-        else if (a == "--max-depart-delay") o.maxDepartDelay = ps::TIME2STEPS(std::stod(next()));
+        else if (a == "--max-depart-delay") o.maxDepartDelay = optionTime(next(), a.c_str());
         else if (a == "--max-num-vehicles") o.maxNumVehicles = std::stoi(next());
         else if (a == "--collision.stoptime") {
             o.collisionStopTime = optionTime(next(), "collision stop time");
@@ -197,7 +197,7 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--collision.mingap-factor") o.collisionMinGapFactor = std::stod(next());
         else if (a == "--collision.check-junctions") o.checkJunctions = true;
         else if (a == "--collision.check-junctions.mingap") o.checkJunctionsMinGap = std::stod(next());
-        else if (a == "--startup-wait-threshold") o.startupWaitThreshold = ps::TIME2STEPS(std::stod(next()));
+        else if (a == "--startup-wait-threshold") o.startupWaitThreshold = optionTime(next(), a.c_str());
         else if (a == "--persontrip.transfer.car-walk" || a == "--persontrip.transfer.taxi-walk"
                  || a == "--persontrip.transfer.walk-taxi") {
             std::vector<std::string>& list = a == "--persontrip.transfer.car-walk" ? o.carWalk

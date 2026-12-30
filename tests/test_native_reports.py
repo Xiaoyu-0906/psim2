@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from test_net_updates import ROOT, car, road
 
@@ -35,6 +36,18 @@ class NativeReports(unittest.TestCase):
         self.assertTrue(path.read_bytes().endswith(b"\n"), name)
         with path.open(newline="") as f:
             return list(csv.DictReader(f))
+
+    def test_day_clock_and_malformed_time(self):
+        dest = self.work / "summary.xml"
+        self.simulate("--sumo-mode", "--begin", "1:0:0:1", "--end", "1:0:0:7",
+                      "--summary-output", dest, "--sumo-summary-period", "0:02")
+        self.assertEqual([float(r.get("time")) for r in ET.parse(dest).findall("step")],
+                         [86401, 86403, 86405])
+        original = dest.read_bytes()
+        for option in ("--begin", "--end", "--sumo-summary-period"):
+            for text in ("3:invalid", "2.5seconds", "inf", "1e30"):
+                self.simulate("--sumo-mode", "--summary-output", dest, option, text, fail=True)
+                self.assertEqual(dest.read_bytes(), original)
 
     def test_invalid_period_is_rejected_before_open(self):
         for option in ("--summary-period", "--edgedata-period"):
