@@ -234,7 +234,7 @@ struct Correspondence {
             }
         }
     }
-    void explicitLanes(const std::string& mapping, std::string* snapshot, Prepared& plan) {
+    void explicitLanes(const std::string& mapping, std::string* snapshot, Prepared& plan, const NetworkHistory* history) {
         if (mapping.empty()) return;
         std::ifstream in(mapping, std::ios::binary);
         require(bool(in), "cannot open lane mapping");
@@ -251,6 +251,14 @@ struct Correspondence {
             require((row >> b) && !(row >> extra), "expected two lane IDs");
             int i = sceneId(old.laneIdx, a, "old lane"), j = sceneId(net.laneIdx, b, "new lane");
             const auto& src = old.lanes[i];
+            // An unrelated lane override is safe by its verified ID.
+            // Never move it to another lane or add mapped traffic to it.
+            if (history && a != b) {
+                for (const auto* id : {&a, &b}) {
+                    require(!history->originalSpeed.count(*id) && !history->originalPermissions.count(*id),
+                            "lane mapping touches an edited lane: ", *id);
+                }
+            }
             // An editor can give a rebuilt road a new ID. Only a complete
             // mapping from a removed road to a new road with the same
             // directed endpoints may establish that identity.
@@ -388,7 +396,7 @@ struct Correspondence {
             }
         }
         signals(live);
-        explicitLanes(mapping, snapshot, plan);
+        explicitLanes(mapping, snapshot, plan, live.netUpdates.get());
         identical = identical && changed.empty();
         for (size_t i = 0; i < old.edges.size(); ++i) {
             const auto& e = old.edges[i];
@@ -1184,7 +1192,7 @@ void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) 
     if (!live.netUpdates) return;
     const auto& history = *live.netUpdates;
     auto overrideLane = [&](const std::string& id) -> Lane& {
-        require(request.mapping.empty(), "lane mapping cannot carry edited attributes");
+        require(request.mapping.empty() || request.construction(), "lane mapping cannot carry edited attributes");
         const auto target = s.net.laneIdx.find(id);
         require(target != s.net.laneIdx.end(), "missing edited lane ", id);
         const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));

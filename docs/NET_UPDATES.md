@@ -626,8 +626,11 @@ different accumulator and continues to block structural replacements.
 
 A permanent limit or permission edit is reapplied by lane ID. Keep the
 owner edge, index and geometry fixed and supply either the original or
-the effective attribute. A third value is a conflict. A lane map cannot
-be combined with these overrides. Future file edits are rebound by ID
+the effective attribute. A third value is a conflict. Strict publication
+rejects a lane map in the presence of tracked overrides. Construction
+can carry them across an unrelated merge. It still rejects a mapping
+that redirects an edited lane or merges traffic onto it. Restore the
+affected overrides first. Future file edits are rebound by ID
 when the lane remains available. Pending work that cannot be mapped stops
 publication. Sign controls and transient permissions have separate owners.
 

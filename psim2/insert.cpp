@@ -979,7 +979,7 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
             patchSpeed = false;
             break;
         case DS_RANDOM:
-            speed = replay ? std::round(replay->departure() * vMax * 10000.) / 10000. :
+            speed = replay ? std::round(replay->globalDraw() * vMax * 10000.) / 10000. :
                     std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEPARTSPEED) * vMax * 100.) / 100.;
             patchSpeed = true;
             break;
@@ -1021,13 +1021,13 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
             pos = x.departPos < 0 ? x.departPos + laneLength : x.departPos;
             break;
         case DP_RANDOM:
-            pos = replay ? std::round(replay->departure() * laneLength * 10000.) / 10000. :
+            pos = replay ? std::round(replay->globalDraw() * laneLength * 10000.) / 10000. :
                   std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16, RP_DEPARTPOS) * laneLength * 100.) / 100.;
             break;
         case DP_RANDOM_FREE:
             // a few random positions, then the free position
             for (int i = 0; i < 10 && !ok; ++i) {
-                const double rpos = (replay ? replay->departure() :
+                const double rpos = (replay ? replay->globalDraw() :
                     rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16 + i, RP_DEPARTPOS)) * laneLength;
                 insertionPosLat = departPosLatOf(v, lane, i + 1);  // (could be random as well)
                 ok = isInsertionSuccess(v, lane, speed, rpos, patchSpeed, false);

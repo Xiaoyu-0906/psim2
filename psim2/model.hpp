@@ -1437,6 +1437,7 @@ public:
         return (i < 0 || i >= (int)r.size()) ? -1 : r[i];
     }
     int curEdge(int v) const { return routes[veh[v].route][veh[v].routeIdx]; }
+    int randomSourceLane(int v) const { return kin[v].lane >= 0 ? kin[v].lane : net.edges[curEdge(v)].lanes.front(); }
     bool onLastEdge(int v) const { return veh[v].routeIdx == (int)routes[veh[v].route].size() - 1; }
     int backLane(int v) const {
         const Kin& k = kin[v];

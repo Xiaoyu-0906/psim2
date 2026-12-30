@@ -5,9 +5,9 @@
 //
 // A rerouter is a move reminder of the lanes of its edges: it is consulted when a vehicle enters such a
 // lane and in every step while the vehicle holds the reminder. This happens inside the parallel move
-// phase; a reroute only changes the vehicle's own route slot (all vehicles own one when rerouters
-// exist) and draws psim2's counter-based random numbers. Parking searches and the reroutes of vehicles
-// heading for a parking area read parking areas of other lanes; they wait until the phase is over.
+// phase. Each vehicle owns a route slot. Parallel runs use counter-based
+// draws and defer parking work that reads other lanes. Reference replay
+// processes these scenes in order, including lane and global draws.
 #include <algorithm>
 #include <sstream>
 
@@ -310,7 +310,11 @@ bool Sim::rerouterTrigger(int v, int ri, bool laneChange, bool parkingReroute) {
         return true;  // an active interval could appear later
     }
     const uint64_t draw = (uint64_t)step * 4096 + (uint64_t)ri * 2;
-    if (r.prob < 1 && rand01(opt.seed, (uint64_t)v, draw, parkingReroute ? RP_PARKING : RP_REROUTER) > r.prob) {
+    const auto triggerDraw = [&]() {
+        if (replay) return replay->lane(randomSourceLane(v));
+        return rand01(opt.seed, (uint64_t)v, draw, parkingReroute ? RP_PARKING : RP_REROUTER);
+    };
+    if (r.prob < 1 && triggerDraw() > r.prob) {
         return false;
     }
     if (r.timeThreshold > 0 && std::max(x.waitingTime, accumulatedWaitingTime(x)) < r.timeThreshold) {
@@ -353,6 +357,10 @@ void Sim::rerouterApply(int v, int ri, int interval) {
     }
     Veh& x = veh[v];
     const uint64_t draw = (uint64_t)step * 4096 + (uint64_t)ri * 2;
+    // Route and destination distributions use the global generator.
+    const auto choose = [&](uint64_t offset) {
+        return replay ? replay->globalDraw() : rand01(opt.seed, uint64_t(v), draw + offset, RP_REROUTER);
+    };
     thread_local RouteWS ws;
     ws.staticEffort = !x.routingDevice;  // MSNet::getRouterTT for vehicles without a routing device
     if (x.routingDevice) {
@@ -362,7 +370,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
     const int lastEdge = route.back();
     if (def->routeProbSum > 0) {
         // routeProbReroute: replaceRoute with the given route (it must contain the current edge)
-        const int rid = drawFrom(def->routeProbs, def->routeProbSum, rand01(opt.seed, (uint64_t)v, draw + 1, RP_REROUTER));
+        const int rid = drawFrom(def->routeProbs, def->routeProbSum, choose(1));
         std::vector<int> edges = routes[rid];
         auto it = std::find(edges.begin(), edges.end(), route[x.routeIdx]);
         if (it != edges.end()) {
@@ -392,7 +400,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
     bool keepDestination = false;
     // with a closingReroute only vehicles that cannot reach their destination get a new one
     if (closedEdges.empty() || destUnreachable || (def->isVia && upcomingClosed())) {
-        newEdge = def->edgeProbSum > 0 ? drawFrom(def->edgeProbs, def->edgeProbSum, rand01(opt.seed, (uint64_t)v, draw + 1, RP_REROUTER))
+        newEdge = def->edgeProbSum > 0 ? drawFrom(def->edgeProbs, def->edgeProbSum, choose(1))
                   : lastEdge;
         if (newEdge == RR_TERMINATE_ROUTE) {
             keepDestination = true;
@@ -428,7 +436,7 @@ void Sim::rerouterApply(int v, int ri, int interval) {
             };
             removeTarget(newEdge);
             while (!ok && !alt.empty()) {
-                newEdge = drawFrom(alt, sum, rand01(opt.seed, (uint64_t)v, draw + k++, RP_REROUTER));
+                newEdge = drawFrom(alt, sum, choose(k++));
                 removeTarget(newEdge);
                 if (newEdge == RR_TERMINATE_ROUTE) {
                     newEdge = routes[x.route][x.routeIdx];

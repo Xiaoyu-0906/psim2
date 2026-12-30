@@ -184,6 +184,29 @@ class LaneRestoration(unittest.TestCase):
             self.assertEqual(tail, [f for f in frames if f[0] >= t])
             self.assertEqual(resumed, trips)
 
+    def test_construction_map_preserves_unrelated_rules(self):
+        # The map changes only b. An override on a must survive a
+        # replacement and a cut, then return to its original value.
+        from test_net_updates import road
+        (self.d / "single.xml").write_text(road())
+        (self.d / "merge").write_text("b_0 b_0\nb_1 b_0\n")
+        plan = ("0.2 0 rules a_0 4 passenger\n0.4 1 publish single.xml merge\n"
+                "0.4 1 dryBuild single.xml merge\n0.4 1 build single.xml merge\n"
+                "3 2 restore a_0\n")
+        rows, frames, trips = self.run_plan(plan, "--save-state.times", "2", "--save-state.files", "live.xml")
+        self.assertEqual([row["status"] for row in rows],
+                         ["published", "rejected", "preview", "published", "published"])
+        self.assertEqual([row["revision"] for row in rows], [1, 1, 1, 2, 3])
+        self.assertEqual(rows[2]["physicalMigration"], rows[3]["physicalMigration"])
+        log, tail, resumed = self.run_plan(plan, "--load-state", "live.xml", "--threads", "4")
+        self.assertEqual((log, tail, resumed), (rows[-1:], [r for r in frames if r[0] >= 2], trips))
+        # Redirecting an edited lane, or merging onto it, still fails.
+        for lane in ("b_0", "b_1"):
+            blocked = f"0.2 0 rules {lane} 4 passenger\n0.4 1 build single.xml merge\n"
+            attempts, *out = self.run_plan(blocked)
+            self.assertEqual((attempts[-1]["status"], attempts[-1]["revision"]), ("rejected", 1))
+            self.assertEqual(tuple(out), self.run_plan(blocked.splitlines()[0]+"\n")[1:])
+
     def test_invalid_rules_are_atomic(self):
         plan = ("1 0 rules b_0 1 none b_1 3 unknown\n1 0 rules b_0 1 none b_0 2 all\n"
                 "2 0 rules b_0 -1 bus\n2 0 rules b_0 2 bus b_missing 1 all\n2 0 restore b_0\n")

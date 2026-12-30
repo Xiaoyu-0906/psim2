@@ -10,6 +10,7 @@
 // writes data of its own vehicle (also when a stop ends inside the parallel move planning).
 #include <algorithm>
 #include <queue>
+#include <random>
 #include <sstream>
 #include <cmath>
 #include <stdexcept>
@@ -133,21 +134,31 @@ void Sim::buildRoutingGraph() {
 // the first reroute events
 void Sim::initRouting() {
     rtActive = false;
+    // SUMO 1.28 uses an equipment stream distinct from parsing and lane
+    // draws. Assignment is completed at initialization and saved per vehicle.
+    std::mt19937 equipment(opt.sumoSeed);
+    auto assigned = [&](size_t v) {
+        const Veh& x = veh[v];
+        // Explicit assignments and zero probability consume no draws.
+        if (std::find(opt.rerouteExplicit.begin(), opt.rerouteExplicit.end(), x.id) != opt.rerouteExplicit.end())
+            return true;
+        if (x.deviceParam >= 0) return x.deviceParam == 1;
+        const double probability = x.deviceProb >= 0 ? x.deviceProb : opt.rerouteProb;
+        if (probability <= 0) return false;
+        const double draw = replay ? OrderedRandom::draw(equipment)
+            : rand01(opt.seed, uint64_t(v), 0, RP_REROUTE_EQUIP);
+        return draw < probability;
+    };
+    // Draw in construction order but allocate private route slots in
+    // the original departure order, including across checkpoints.
+    std::vector<char> assignments;
+    if (replay && replay->buildOrder.size() == veh.size()) {
+        assignments.resize(veh.size());
+        for (int v : replay->buildOrder) assignments[v] = assigned(v);
+    }
     for (size_t v = 0; v < veh.size(); ++v) {
         Veh& x = veh[v];
-        // MSDevice::equippedByDefaultAssignmentOptions: by name, by parameter, by probability (psim2's random
-        // numbers)
-        bool equip = false;
-        const double draw = rand01(opt.seed, (uint64_t)v, 0, RP_REROUTE_EQUIP);
-        if (std::find(opt.rerouteExplicit.begin(), opt.rerouteExplicit.end(), x.id) != opt.rerouteExplicit.end()) {
-            equip = true;
-        } else if (x.deviceParam >= 0) {
-            equip = x.deviceParam == 1;
-        } else if (x.deviceProb >= 0) {
-            equip = draw < x.deviceProb;
-        } else if (opt.rerouteProb >= 0) {
-            equip = draw < opt.rerouteProb;
-        }
+        const bool equip = assignments.empty() ? assigned(v) : assignments[v];
         if (!x.forceReroute && !equip) {
             if (hasRerouters()) {
                 // rerouters may replace the route of any vehicle: own route slot

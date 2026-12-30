@@ -181,7 +181,11 @@ tools/psim2-sumo -c examples/signal/scene.sumocfg --seed 42 \
 `--psim2.reference-random` requires one of the ordered schedules. It
 tracks type and speed-factor sampling for eligible fixed demand, random
 departure lanes, positions and speeds, Krauss and KraussPS dawdling,
-all-way-stop ties and selected junction conflict draws. Planning and
+all-way-stop ties and selected junction conflict draws. The routing
+device assignment stream is separate. Eligible fixed departures use
+vehicle creation order, including route-file lookahead and due flow
+members. Rerouter triggers and selected parking decisions use the
+corresponding lane or global generator. Planning and
 movement group lanes sharing one of 64 random streams. Surviving lane IDs keep their
 stream after a graph replacement. Other draws, including those of
 other car-following models, can still follow psim2's own sequences.

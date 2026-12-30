@@ -1,13 +1,15 @@
 """Moving, held and future journeys through a lost turn, including a mandatory stop."""
 import csv
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from test_measurements import ROOT, SUMO
+from test_measurements import LAUNCHER, ROOT, SUMO
 
 
 @unittest.skipUnless(SUMO, "requires netconvert")
@@ -126,6 +128,65 @@ class Detours(unittest.TestCase):
             self.assertNotIn("middle_0", used)
         restarted = self.simulate(plan, False, 4, "--load-state", "cut.xml")
         self.assertEqual(restarted, ([], [r for r in fcd if float(r["time"]) >= 3], trips))
+
+    def test_reference_equipment_and_via_draws(self):
+        self.d.joinpath("paths.xml").write_text(
+            '<routes><vType id="car" speedDev="0" sigma="0"/>'
+            '<route id="long" edges="entry south north exit"/>' +
+            ''.join(f'<vehicle id="v{i}" type="car" depart="{i * 6}" route="long"/>' for i in range(18)) +
+            '</routes>')
+        self.d.joinpath("choice.xml").write_text(
+            '<additional><rerouter id="choice" edges="entry" probability="0.7"><interval begin="0" end="300">'
+            '<viaProbReroute id="middle" probability="0.65"/><viaProbReroute id="south" probability="0.35"/>'
+            '</interval></rerouter></additional>')
+        env = dict(os.environ, PSIM2_CACHE_DIR=str(self.d / "cache"))
+
+        def run(app, seed, *flags):
+            p = subprocess.run([app, "-n", "open.net.xml", "-r", "paths.xml", "--seed", str(seed),
+                                "--no-step-log", "--fcd-output", "frames.xml", "--end", "180", *flags],
+                               cwd=self.d, capture_output=True, text=True, timeout=45, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr[-760:])
+            return [(float(frame.get("time")), v.get("id"), v.get("lane"), v.get("pos"), v.get("speed"))
+                    for frame in ET.parse(self.d / "frames.xml").iter("timestep") for v in frame]
+
+        # With both rerouting periods zero, an explicit route is kept
+        # even by equipped vehicles. Leave the normal pre-period on for
+        # the assignment comparison.
+        disabled = ("--device.rerouting.probability", "0.5", "--device.rerouting.pre-period", "0")
+        unchanged = run(SUMO, 42, *disabled)
+        self.assertFalse(any(lane == "middle_0" for _, _, lane, *_ in unchanged))
+        self.assertEqual(unchanged, run(LAUNCHER, 42, *disabled, "--psim2.sumo-order", "--psim2.reference-random"))
+        for flags in [("--device.rerouting.probability", "0.5"),
+                      ("-a", "choice.xml")]:
+            for seed in (1, 42, 73):
+                with self.subTest(flags=flags, seed=seed):
+                    expected = run(SUMO, seed, *flags)
+                    left = {v for _, v, lane, *_ in expected if lane == "middle_0"}
+                    right = {v for _, v, lane, *_ in expected if lane == "south_0"}
+                    self.assertTrue(left and right and len(left | right) == 18)
+                    settings = [*flags, "--psim2.reference-random"]
+                    for schedule in (["--psim2.sumo-order"], ["--psim2.ordered-parallel", "--threads", "6"]):
+                        got = run(LAUNCHER, seed, *settings, *schedule,
+                                  "--save-state.times", "37", "--save-state.files", "cut.xml.gz")
+                        self.assertEqual(got, expected)
+                    tail = run(LAUNCHER, seed, *settings, "--psim2.sumo-order", "--load-state", "cut.xml.gz")
+                    self.assertEqual(tail, [row for row in expected if row[0] >= 37])
+
+        # A route loader reads explicit vehicles ahead of their departure.
+        # Repetitions of a flow receive devices only when they become due.
+        self.d.joinpath("paths.xml").write_text(
+            '<routes><vType id="car" speedDev="0" sigma="0"/>'
+            '<route id="long" edges="entry south north exit"/>'
+            '<flow id="stream" type="car" begin="0" period="12" number="9" route="long"/>' +
+            ''.join(f'<vehicle id="v{i}" type="car" depart="{6 + 12*i}" route="long"/>' for i in range(9)) +
+            '</routes>')
+        for routes in (10, 200):
+            flags = ("--device.rerouting.probability", "0.5", "--route-steps", str(routes))
+            with self.subTest(route_steps=routes):
+                expected = run(SUMO, 42, *flags)
+                got = run(LAUNCHER, 42, *flags, "--psim2.ordered-parallel", "--threads", "6",
+                          "--psim2.reference-random")
+                self.assertEqual(got, expected)
 
     def test_no_shortcut_past_a_required_stop(self):
         plan = "0.2 0 publish closed.network\n30 1 publish open.network\n"

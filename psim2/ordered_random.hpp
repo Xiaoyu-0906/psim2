@@ -31,18 +31,19 @@ struct OrderedRandom {
         double speed = -1;
     };
     std::vector<Sample> samples;  // released once all vehicle records are read
+    std::vector<int> buildOrder;  // explicit loads and due flow members, released after device setup
 
     explicit OrderedRandom(unsigned seed) : parser(seed), global(seed) {
         for (unsigned i = 0; i < driving.size(); ++i) driving[i].seed(seed + i);
     }
     static double draw(std::mt19937& rng) { return double(rng()) / 4294967296.0; }
-    double departure() { return draw(global); }
+    double globalDraw() { return draw(global); }
     double lane(int index) { return draw(driving[streams.byLane.at(index)]); }
     int tie(int index) { return int(driving[streams.byLane.at(index)]() & 1); }
 
     size_t pick(size_t count) {
         if (!count || count > std::numeric_limits<unsigned>::max())
-            throw std::runtime_error("invalid random departure lane count");
+            throw std::runtime_error("invalid random choice count");
         unsigned mask = 0;
         while (mask < count - 1) mask = 2 * mask + 1;
         size_t value;

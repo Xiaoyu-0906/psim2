@@ -556,6 +556,11 @@ void Sim::load(const std::string& file) {
         const Time sa = departStep(veh[a].depart), sb = departStep(veh[b].depart);
         return sa != sb ? sa < sb : veh[a].flowOrder < veh[b].flowOrder;
     });
+    if (replay && !replay->buildOrder.empty()) {
+        std::vector<int> newSlot(order.size());
+        for (size_t i = 0; i < order.size(); ++i) newSlot[order[i]] = int(i);
+        for (int& index : replay->buildOrder) index = newSlot.at(index);
+    }
     // the permutation is applied in place, cycle by cycle (no second copy of all vehicles: peak memory)
     for (size_t i = 0; i < order.size(); ++i) {
         if (order[i] < 0 || order[i] == (int)i) {
@@ -665,6 +670,7 @@ void Sim::load(const std::string& file) {
     initSpeedSigns();
     initRerouters();
     initRouting();
+    if (replay) std::vector<int>().swap(replay->buildOrder);
     updateMaxBrakeDist();
     lanes.assign(net.lanes.size(), LaneRT());
     edgesRT.assign(net.edges.size(), EdgeRT());
@@ -1074,7 +1080,10 @@ void Sim::executeMovements() {
         railResolvedDeadlocks.resize(n);
     }
     pool.setTag(ThreadPool::T_EXEC);
-    deferReroutes = true;
+    // Reference draws on a parking search share the vehicle's current
+    // lane stream. These scenes run serially in executeOrdered, so keep
+    // their original position relative to the same vehicle's speed draw.
+    deferReroutes = !(replay && (hasParkingAreas() || hasRerouters()));
     if (hasParkingAreas()) {
         if (laneExecOrder.size() != net.lanes.size()) {
             laneExecOrder.assign(net.lanes.size(), -1);

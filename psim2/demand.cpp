@@ -217,6 +217,7 @@ void Sim::prepareDemandDraw(const std::vector<std::string>& row, size_t count) {
     if (slot >= count || replay->samples[slot].type >= 0)
         throw std::runtime_error("invalid or duplicate demand draw slot");
     replay->samples[slot] = {type, speed};
+    replay->buildOrder.push_back(int(slot));
 }
 
 void Sim::parseVehicleLine(const std::vector<std::string>& tok, double typeDraw) {

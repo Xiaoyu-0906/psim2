@@ -658,6 +658,8 @@ int Sim::rerouteStoppingPlace(int v, int ri, const RerouteInterval& def, int des
     S.veh = v;
     S.drawBase = ((uint64_t)step * 4096 + (uint64_t)ri) << 16;
     auto rand01v = [&]() { return rand01(opt.seed, (uint64_t)v, S.drawBase + S.nDraws++, RP_PARKING); };
+    auto laneDraw = [&]() { return replay ? replay->lane(randomSourceLane(v)) : rand01v(); };
+    auto occupancyDraw = [&]() { return replay ? replay->globalDraw() : rand01v(); };
     // the candidates the vehicle may use (the probabilities keep their original indices, like SUMO)
     std::vector<std::pair<int, bool>> cands;
     for (const std::pair<int, bool>& c : def.parkAreas) {
@@ -746,10 +748,10 @@ int Sim::rerouteStoppingPlace(int v, int ri, const RerouteInterval& def, int des
         const int c = cands[i].first;
         const bool visible = cands[i].second || (c == dest && destVisible);
         double occupancy = paOccupancyIncludingRemoteReservations(paRead(c), v);
-        if (!visible && (knowledge == 0 || knowledge < rand01v())) {
+        if (!visible && (knowledge == 0 || knowledge < laneDraw())) {
             const double cap = capacity(c);
             const double minOccupancy = std::min(cap - NUMERICAL_EPS, x.parkingReroutes * cap / frustration);
-            occupancy = minOccupancy + (cap - minOccupancy) * rand01v();
+            occupancy = minOccupancy + (cap - minOccupancy) * occupancyDraw();
             const Time blockedTime = sawBlockedParkingArea(v, c, false);
             if (blockedTime >= 0 && now - blockedTime < memory) {
                 occupancy = cap;
@@ -772,7 +774,7 @@ int Sim::rerouteStoppingPlace(int v, int ri, const RerouteInterval& def, int des
         for (const auto& item : blockedTimes) {
             const int i = std::get<2>(item);
             const int c = cands[i].first;
-            const double occupancy = capacity(c) * rand01v();
+            const double occupancy = capacity(c) * occupancyDraw();
             if (parkingEvaluate(v, S, brakeGap, newDestination, c, occupancy, probs[i], ws)) {
                 numAlternatives = 1;
                 break;
@@ -786,7 +788,7 @@ int Sim::rerouteStoppingPlace(int v, int ri, const RerouteInterval& def, int des
                 }
                 Time t = sawBlockedParkingArea(v, c.first, true);
                 if (t < 0) {
-                    t = -(Time)(rand01v() * 1000000);
+                    t = replay ? -Time(replay->pick(1000000)) : -Time(rand01v() * 1000000);
                 }
                 candidates.emplace_back(t, paRead(c.first).id, c.first);
             }
@@ -828,7 +830,7 @@ int Sim::rerouteStoppingPlace(int v, int ri, const RerouteInterval& def, int des
                 }
             }
             if (!dominated) {
-                const double prob = values[P_PROB] * rand01v();
+                const double prob = values[P_PROB] * laneDraw();
                 values[P_PROB] = 1.0 - prob / S.maxValues[P_PROB];
             } else {
                 values[P_PROB] = 1.0;
