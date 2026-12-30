@@ -1,5 +1,6 @@
 """Use independent workers while preserving the order-sensitive vehicle sweep."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -41,6 +42,45 @@ def short_approaches(count, urgent):
     return "\n".join(roads + nodes + turns + cars) + "\n"
 
 
+def two_approaches(priority_first, exit_lane):
+    """Both cars need the same exit. The first car can still change its merge request."""
+    lines = ["STEP 0.5", "TYPE car passenger length=4 sigma=0 maxSpeed=14", "NETVERSION 1 20"]
+    masks = "8589934591 8589934591 8589934591"
+
+    def edge(name, start, end, x, y, length, count=2):
+        kind = "internal" if name.startswith(":") else "normal"
+        lines.append(f"EDGE {name} {kind} {start} {end} -1 -")
+        for i in range(count):
+            row = y + 3.2 * i
+            lines.append(f"LANE {name}_{i} {name} {i} 14 {length} 3.2 {masks} {x},{row};{x+length},{row}")
+
+    # Newly active lanes enter the front in reverse index order.
+    feeders = [("yield", "b", "m", 0, 20, 160), ("feed", "p", "n", 0, 0, 160)]
+    for feeder in feeders if priority_first else reversed(feeders):
+        edge(*feeder)
+    edge("approach", "n", "m", 160, 0, 3)
+    edge(":m_0", "m", "m", 163, 20, 5)
+    edge(":m_2", "m", "m", 163, 0, 5)
+    edge("both", "m", "z", 168, 0, 12)
+    edge("exit", "z", "q", 180, 0, 200, 1)
+    lines.extend(["JUNC p dead_end - -", "JUNC b dead_end - -",
+                  "JUNC n priority feed_0,feed_1 -", "REQ n 0 00 00 0", "REQ n 1 00 00 0",
+                  "JUNC m priority yield_0,yield_1,approach_0,approach_1 :m_0_0,:m_0_1,:m_2_0,:m_2_1",
+                  "REQ m 0 0100 0100 0", "REQ m 1 1000 1000 0", "REQ m 2 0000 0001 0", "REQ m 3 0000 0010 0",
+                  "JUNC z priority both_0,both_1 -", "REQ z 0 0 0 0", "JUNC q dead_end exit_0 -"])
+    for i in range(2):
+        lines.extend([f"CONN feed_{i} approach_{i} - s M - -1 - 1 0",
+                      f"CONN yield_{i} both_{i} :m_0_{i} s m - -1 - 1 0",
+                      f"CONN approach_{i} both_{i} :m_2_{i} s M - -1 - 1 0",
+                      f"CONN :m_0_{i} both_{i} - s M - -1 - 1 0",
+                      f"CONN :m_2_{i} both_{i} - s M - -1 - 1 0"])
+    lines.extend([f"CONN both_{exit_lane} exit_0 - s M - -1 - 1 0",
+                  "ROUTE main feed approach both exit", "ROUTE minor yield both exit",
+                  f"VEH through car main 0 {1-exit_lane} 10 150 max - current current",
+                  f"VEH merge car minor 0 {1-exit_lane} 10 142 max - current current"])
+    return "\n".join(lines) + "\n"
+
+
 class OrderedWorkers(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -80,6 +120,52 @@ class OrderedWorkers(unittest.TestCase):
                 if urgent:
                     # Enabling the report must never determine the decision.
                     self.assertEqual(run("--grouped-parallel", 4, False)[0], reference[0])
+
+    def test_grouped_merges_see_prior_registration_moves(self):
+        def run(mode, workers, *extra):
+            self.run_process(self.binary, "merge", "--sumo-mode", mode, "--threads", workers,
+                             "--parallel-min-vehicles", 0, "--end", 4, "--no-warnings",
+                             "--fcd-output", "positions.xml", "--lanechange-output", "changes.xml", *extra)
+            return (self.d / "positions.xml").read_bytes(), (self.d / "changes.xml").read_bytes()
+
+        for priority_first in (True, False):
+            for lane in (0, 1):
+                with self.subTest(priority_first=priority_first, lane=lane):
+                    (self.d / "merge").write_text(two_approaches(priority_first, lane))
+                    ref = run("--sumo-order", 1)
+                    times = {c.get("id"): c.get("time") for c in ET.fromstring(ref[1]).iter("change")}
+                    self.assertEqual(times, {"through": "0.50", "merge": "2.50" if priority_first else "0.50"})
+                    for workers in (1, 6):
+                        self.assertEqual(run("--grouped-parallel", workers), ref)
+                    self.assertEqual(run("--grouped-parallel", 4, "--reference-random"),
+                                     run("--ordered-parallel", 4, "--reference-random"))
+
+    def test_grouped_merge_after_network_edit_and_rewind(self):
+        scene = two_approaches(True, 0)
+        (self.d / "merge").write_text(scene)
+        base = scene[scene.index("NETVERSION"):scene.index("ROUTE main")]
+        # Insert an unused road and two junctions ahead of the merge.
+        # The IDs of the participants stay fixed while their indices change.
+        extra = base.replace("EDGE ", "EDGE side normal x y -1 -\n"
+                            "LANE side_0 side 0 14 100 3.2 8589934591 8589934591 8589934591 0,80;100,80\nEDGE ", 1)
+        extra = extra.replace("JUNC ", "JUNC x dead_end - -\nJUNC y dead_end side_0 -\nJUNC ", 1)
+        (self.d / "extra.net").write_text(extra)
+        (self.d / "batch").write_text("0.5 0 build extra.net\n")
+
+        def run(mode, n, *options):
+            self.run_process(self.binary, "merge", "--sumo-mode", "--reference-random", mode, "--threads", n,
+                             "--parallel-min-vehicles", 0, "--end", 4, "--fcd-output", "positions.xml",
+                             "--no-warnings", *options)
+            return {t.get("time"): ET.tostring(t) for t in ET.parse(self.d / "positions.xml").iter("timestep")}
+
+        reference = run("--sumo-order", 1)
+        plan = ("--psim2.net-updates", "batch")
+        self.assertEqual(run("--grouped-parallel", 6, *plan, "--save-state.times", "0.5",
+                             "--save-state.files", "cut.xml"), reference)
+        self.assertEqual(json.loads((self.d / "batch.jsonl").read_text())["status"], "published")
+        self.assertEqual(run("--grouped-parallel", 4, *plan, "--load-state", "cut.xml"),
+                         {k: v for k, v in reference.items() if float(k) >= .5})
+        self.assertEqual(json.loads((self.d / "batch.jsonl").read_text())["status"], "published")
 
     def test_same_bytes_and_real_workers(self):
         def run(option, threads, expected):

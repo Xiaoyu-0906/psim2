@@ -192,7 +192,9 @@ can still use the pool.
 
 For a large discrete road network, the grouped mode also looks at
 occupied continuation lanes, connecting turns, upstream vehicle
-tails and the range of the follower search. It runs unrelated lane changes together and publishes each group
+tails and the range of the follower search. Roads with pending
+requests at a shared junction keep their relative sweep order.
+It runs unrelated lane changes together and publishes each group
 in order. Group members see a snapshot until publication. Their
 decisions can differ from those of a sequential lane sweep.
 Use the same schedule when comparing worker counts or loading a

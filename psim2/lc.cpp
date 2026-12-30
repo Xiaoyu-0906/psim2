@@ -525,10 +525,16 @@ static std::vector<int> continuationStages(Sim& s) {
         active.push_back(e);
     }
     std::vector<std::vector<int>> reads(active.size());
+    // A lane change can move registrations at several upcoming
+    // junctions. A crossing approach need not share a continuation
+    // with the changer. Keep their sweeps in active-list order even
+    // when the previous and new link have different sets of foes.
+    std::vector<std::vector<int>> requests(active.size());
     s.pool.setTag(ThreadPool::T_LC_SNAP);
     s.pool.parallel_for(int(active.size()), [&](int i) {
         const int edge = active[i];
         auto& work = reads[i];
+        auto& junctions = requests[i];
         double back = DMAX;
         auto need = [&](int lane) {
             const int e = net.lanes[lane].edge;
@@ -540,6 +546,12 @@ static std::vector<int> continuationStages(Sim& s) {
                 back = std::min(back, s.kin[v].pos - s.vt(v).length);
                 for (int l : s.kin[v].further) need(l);
                 const auto& x = s.veh[v];
+                for (int p = x.nextDriveItem; p < int(x.lf.size()); ++p) {
+                    if (x.lf[p].link < 0) continue;
+                    const int j = net.links[x.lf[p].link].junction;
+                    if (j >= 0 && std::find(junctions.begin(), junctions.end(), j) == junctions.end())
+                        junctions.push_back(j);
+                }
                 if (x.bestLanes.empty() || !x.actionStep) continue;
                 for (const auto& choice : x.bestLanes.front()) {
                     int previous = -1;
@@ -560,12 +572,15 @@ static std::vector<int> continuationStages(Sim& s) {
         upstreamReads(s, edge, back, need);
     }, 4);
     std::vector<int> earliest(active.size());
+    std::vector<int> lastRequestStage(net.junctions.size(), -1);
     int stages = 0;
     for (size_t i = 0; i < active.size(); ++i) {
         const int e = active[i];
         int stage = earliest[i];
         for (int next : s.lcNbr[e]) stage = std::max(stage, stageOf[next] + 1);
         for (int next : reads[i]) stage = std::max(stage, stageOf[next] + 1);
+        for (int j : requests[i]) stage = std::max(stage, lastRequestStage[j] + 1);
+        for (int j : requests[i]) lastRequestStage[j] = stage;
         for (int next : reads[i]) {
             if (stageOf[next] < 0) {
                 auto& after = earliest[order[next]];

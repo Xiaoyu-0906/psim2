@@ -4,6 +4,8 @@
 
 ### Parallel phases and reference comparisons
 
+- Preserve the order of roads with registrations at the same upcoming junction in grouped mode. A vehicle on another approach could otherwise merge before seeing a priority vehicle's new turn.
+
 - Preserve active order across short upstream approaches in the grouped schedule. Reading a distant follower after it changed lane early could change both reported gaps and the time of the next maneuver.
 - Batch newly active lane changers in reverse order before merging them into SUMO's active list. Keep the retained lane order through a road replacement and process each lane's detector buffer without a second copy.
 - Add an opt-in grouped lane-change schedule with ordered movement, cross-worker restarts and a schedule check in checkpoint format 15. Count shared edges under oversized vehicles without enumerating all conflict pairs.

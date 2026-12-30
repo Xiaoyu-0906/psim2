@@ -43,6 +43,16 @@ rearmost candidate's back and the largest lane braking distance as
 an upper bound. It includes the last lane examined and the primary
 lanes of partial occupants. At a fork the shortest approach sets the
 reach, so a cycle cannot trigger repeated expansion of the same lane.
+
+Two approaches can also share a junction without sharing a lane.
+When a vehicle changes lane, it can move or remove registered turns
+at several upcoming junctions. The scheduler collects the junctions
+in the remaining drive plans on each active road. At a shared junction,
+the later sweep waits for the earlier sweep to publish its changes.
+This includes a priority vehicle that can block a later merge. The
+list is rebuilt from the live graph each step, including after a
+publication or a restart.
+
 The scheduler visits the active roads in order and separates
 neighbours, producers and readers of those lanes. A group
 publishes its lane lists and messages after the workers join. Newly
@@ -57,20 +67,19 @@ test does not depend on worker count. On a small scene, the submitting
 thread can execute a whole group by itself. The native summary records
 the number of calls that actually ran in parallel under `pool.lc`.
 
-Neighbourhood and continuation dependencies do not cover every
-possible read in a long chain of intersections. To compare with a
+These checks do not establish equivalence for every possible
+intersection layout or lookahead. To compare with a
 sequential lane-change sweep, use `--psim2.ordered-parallel` on the
 same input and check the trajectory files. Group construction has a
 cost, so measure the intended workload before selecting this mode.
 
 ## Comparison with SUMO
 
-Both models were checked against SUMO's own test cases with the same random
-numbers and the same order of lane changes. Vehicle positions agreed, apart
-from cases that need an unsupported feature: passing in an opposing lane,
-road lanes that both directions share (such as two-way left-turn lanes) and
-`--collision.stoptime`. In one further case a rounding difference in the last
-digit decided a lane change.
+The SUMO comparisons use a specified lane-change schedule and random
+draw mode. Opposing-lane passing and road lanes shared by both directions
+remain unsupported. Continuous lane changes and rounding at decision
+thresholds can also give different trajectories. See the
+[comparison procedure](../README.md#scheduling-and-random-draws).
 
 An ordinary run draws other random numbers and changes lanes on several edges
 at a time. At a merge, a follower on the same edge sees the leader's updated
