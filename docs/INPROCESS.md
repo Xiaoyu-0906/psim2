@@ -151,15 +151,69 @@ The header occupies 28 bytes. Each row prefix occupies 64 bytes,
 followed by the UTF-8 vehicle, lane and type IDs, without terminators.
 The native adapter retains a single encoded reply for immediate repeated
 reads. A different window, clock, epoch or network revision requires
-a new reply. Every TraCI exchange, including a same-time vehicle edit,
-invalidates the reply. Large filters and encodings can use the simulation
+a new reply. TraCI commands outside the lane map reads below, including
+a same-time vehicle edit, invalidate the reply. Large filters and encodings can use the simulation
 workers. They join before the owner receives the bytes.
 
 For large views the adapter keeps one XY point per visible vehicle
 between commands. It still tests each point against the requested
 rectangle. Panning can reuse those points. After a lane translation,
-only changed segments need new coordinates. Any TraCI exchange and
+only changed segments need new coordinates. Other TraCI commands and
 any full network publication clear the position cache.
+
+## Reading the live map
+
+In an active session, `getLaneGeometry(["A1B1_0", "B1C1_0"])` returns
+the committed shapes in request order. Supply a nonempty list or tuple
+of distinct current lane IDs. Calling `getLaneGeometry()` without IDs
+returns all active local translations and reshapes, sorted by ID. This
+is a complete replacement for the previous set of local edits. If a
+lane returns to its original shape it disappears from that set, even
+when an application skipped an intermediate edit. A preview never
+changes the returned points.
+
+Each frame has `timeMs`, `revision`, `epoch`, `publishedRevision` and
+`lanes`. Each lane has `laneID`, declared `length`, `width` and a tuple
+of XY `points`, all distances in metres. The points match
+`lane.getShape`. The declared length can differ from the sum of the
+polyline segment lengths. Elevation, mesh construction and junction
+outlines are outside this interface.
+
+Read both snapshots on the owning thread. Keep the current base map
+separate from the local edits. In a session on the signal example,
+the following reads return a consistent pair at the current boundary.
+
+```python
+vehicles = sim.getVehicleFrame()
+roads = sim.getLaneGeometry()
+assert (roads.timeMs, roads.epoch, roads.revision) == (
+    vehicles.timeMs, vehicles.epoch, vehicles.revision)
+local_shapes = {lane.laneID: lane.points for lane in roads.lanes}
+```
+
+Within one epoch, the same revision can reuse road geometry across
+time steps. A new epoch invalidates old map identities, even when
+time and revision repeat. `publishedRevision` is zero initially and
+records the latest accepted full publication, including a full
+proposal that changed only speed limits. When this value changes,
+refresh the base map from the committed proposal or explicitly query
+the required lane IDs again. If the proposal already includes an active
+local edit, query that lane again on restoration to recover its original
+points. The local set alone cannot describe a structural replacement.
+A map query never advances the simulation.
+
+These queries keep any prepared preview, vehicle reply and position
+cache. A TraCI packet also keeps them if every command is a lane
+`getIDList`, `getIDCount`, `getShape`, `getLength`, `getMaxSpeed`,
+`getEdgeID`, `getAllowed`, `getDisallowed` or `getLinkNumber`.
+All other packets still invalidate before dispatch.
+
+`getLaneGeometryBytes(lanes=None)` returns an owned byte string.
+The C entry point `psim2_lane_geometry` returns the same bytes in
+borrowed storage. In network byte order the header is `!QQQQI`
+(the four values above and the lane count). Each row starts with
+a `!I` byte length and the UTF-8 lane ID, then `!ddI` for length,
+width and vertex count, followed by that many `!dd` XY pairs.
 
 ## Native callers
 

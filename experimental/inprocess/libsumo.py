@@ -53,6 +53,8 @@ _lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_si
 _lib.psim2_vehicle_frame.restype = ct.c_char_p
 _lib.psim2_vehicle_frame_ex.argtypes = (ct.POINTER(ct.c_double), *_lib.psim2_vehicle_frame.argtypes)
 _lib.psim2_vehicle_frame_ex.restype = ct.c_char_p
+_lib.psim2_lane_geometry.argtypes = (ct.c_size_t, ct.POINTER(ct.c_char_p), *_lib.psim2_vehicle_frame.argtypes)
+_lib.psim2_lane_geometry.restype = ct.c_char_p
 _lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
 _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_reserve_network.argtypes = (ct.POINTER(ct.c_uint64),)
@@ -282,6 +284,74 @@ def _lane_ids(lanes):
     if any(not isinstance(lane, str) or not lane or "\0" in lane for lane in lanes):
         raise ValueError("Invalid lane ID")
     return (ct.c_char_p * len(lanes))(*(lane.encode("utf-8") for lane in lanes))
+
+
+class LaneGeometry(NamedTuple):
+    laneID: str
+    length: float
+    width: float
+    points: tuple[tuple[float, float], ...]
+
+
+class GeometryFrame(NamedTuple):
+    timeMs: int
+    revision: int
+    epoch: int
+    publishedRevision: int
+    lanes: tuple[LaneGeometry, ...]
+
+
+_GEOMETRY = struct.Struct("!QQQQI")
+_ID_SIZE = struct.Struct("!I")
+_LANE = struct.Struct("!ddI")
+_POINT = struct.Struct("!dd")
+
+
+def _decode_geometry(raw):
+    time_ms, revision, epoch, published, count = _GEOMETRY.unpack_from(raw)
+    pos = _GEOMETRY.size
+    rows = []
+    view = memoryview(raw)
+    for _ in range(count):
+        size, = _ID_SIZE.unpack_from(raw, pos)
+        pos += _ID_SIZE.size
+        end = pos + size
+        length, width, points = _LANE.unpack_from(raw, end)
+        start = end + _LANE.size
+        stop = start + _POINT.size * points
+        if not size or stop > len(raw):
+            raise FatalTraCIError("Incomplete psim2 lane geometry")
+        rows.append(LaneGeometry(raw[pos:end].decode(), length, width, tuple(_POINT.iter_unpack(view[start:stop]))))
+        pos = stop
+    if pos != len(raw):
+        raise FatalTraCIError("Unexpected trailing psim2 geometry bytes")
+    return GeometryFrame(time_ms, revision, epoch, published, tuple(rows))
+
+
+def getLaneGeometryBytes(lanes=None):
+    """Copy selected live lane shapes as one network-order buffer. None selects active local edits."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    ids = None
+    if lanes is not None:
+        if not isinstance(lanes, (tuple, list)) or not lanes:
+            raise ValueError("Expected a nonempty list or tuple of unique lane IDs")
+        ids = _lane_ids(lanes)
+        if len(set(lanes)) != len(lanes):
+            raise ValueError("Duplicate lane ID")
+    data, size = ct.c_void_p(), ct.c_size_t()
+    _check(_lib.psim2_lane_geometry(0 if ids is None else len(ids), ids, ct.byref(data), ct.byref(size)))
+    return ct.string_at(data, size.value)
+
+
+def getLaneGeometry(lanes=None):
+    """Read committed XY geometry. Match epoch and revision with the vehicle frame before drawing."""
+    raw = getLaneGeometryBytes(lanes)
+    try:
+        return _decode_geometry(raw)
+    except (struct.error, UnicodeError) as err:
+        raise FatalTraCIError("Invalid psim2 lane geometry") from err
 
 
 def _lane_speeds(limits):

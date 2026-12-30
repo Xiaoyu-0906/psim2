@@ -64,9 +64,13 @@ def edit(directory):
     require(preview["status"] == "preview" and preview.get("preloaded"), preview)
     require(preview["physicalMigration"]["bodyOverlapCount"] == 1, preview)
     require(sim.getVehicleFrame() == live, "preview changed the simulation")
+    require(sim.getLaneGeometry(["work_0"]).lanes[0].points[0] == (0., 4.), "preview moved the map")
     commit = sim.publishNetwork(**proposal, construction=True)
     require(commit["status"] == "published" and commit["physicalMigration"] == preview["physicalMigration"], commit)
+    require(commit.get("preloaded"), "map inspection invalidated the preview")
     contact = sample("construction")
+    geometry = sim.getLaneGeometry(["work_0"])
+    require(geometry[:3] == contact[:3] and geometry.lanes[0].points[0] == (0., 0.), "map and traffic disagree")
     one, two = contact.vehicles
     require(one.x == two.x and one.y == two.y, "expected overlap at publication")
     require(one == live.vehicles[0] and two.segment == live.vehicles[1].segment + 1, "unexpected track break")
@@ -82,9 +86,12 @@ def edit(directory):
     # Move only the centre of the road, then restore it exactly.
     bend = sim.setLaneShapes({"work_0": [(0, 4), (100, 6), (200, 4)]}, expectedRevision=back.revision)
     require(bend["status"] == "published", bend)
-    sample("bend")
+    bent = sample("bend")
+    edits = sim.getLaneGeometry()
+    require(edits[:3] == bent[:3] and edits.lanes[0].points[1] == (100., 6.), "missing bend")
     restored = sim.setLaneShapes({"work_0": None}, expectedRevision=bend["revision"])
     require(restored["status"] == "published", restored)
+    require(not sim.getLaneGeometry().lanes, "undone bend stayed on the map")
     require([v[:-1] for v in sample("undo-bend").vehicles] == [v[:-1] for v in back.vehicles],
             "restoration changed vehicle state")
 

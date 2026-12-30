@@ -627,10 +627,12 @@ requires another validation.
 In batch mode the plan lives only inside that step's command loop. In
 process, querying the revision is safe between calls. After the first
 frame of the current epoch, additional `getVehicleFrame` reads also keep
-the plan while the frame counters are already initialized. Any TraCI exchange
-(including a read, step or checkpoint load), a lane attribute batch or closing
-the session discards the plan. A different request goes through normal
-validation. Previews are never serialized into a checkpoint.
+the plan while the frame counters are already initialized. Reading the
+[committed map](INPROCESS.md#reading-the-live-map) is also safe, including
+the listed scalar lane queries. Any other TraCI exchange, a local edit
+batch or closing the session discards the plan. This includes advancing
+time or loading state in the same packet as a shape query. A different
+request goes through normal validation. Checkpoints omit previews.
 
 ## What a receipt means
 

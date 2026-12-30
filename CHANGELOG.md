@@ -24,6 +24,7 @@
 
 ### Runtime road edits and trajectory output
 
+- Keep the staged publication and encoded vehicle frame across lane map inspection. Read current lane polylines, or all active translations and reshapes, with a versioned in-process geometry snapshot.
 - Include committed road displacements and tail-only changes in the optional native `--fcd-edit-events` stream. Keep the original CSV and transfer-only mode compatible.
 - Stop superseded native reads between record batches. Allow an editor to abandon unpublished work via `discardNetworkPreparation`. Keep current conversion errors visible and retire drafts on revision changes.
 - Allow bounded fixed-endpoint edits to flat lane polylines with `reshape`, `dryReshape` and `setLaneShapes`. Preserve longitudinal traffic and checkpoint original shapes in native revision 14.

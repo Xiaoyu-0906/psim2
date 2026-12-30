@@ -44,6 +44,35 @@ void checkpoint(int operation, const std::string& file) {
     body.typedString(file);
     send(tc::CMD_SET_SIM_VARIABLE, body);
 }
+// A single packet can contain read-only lane commands followed by a
+// rewind to the same clock and map version. Inspect the entire packet.
+void inspectMap(const std::string& rewind) {
+    wire::Writer packet;
+    for (int field : {tc::VAR_LENGTH, tc::VAR_SHAPE}) {
+        wire::Writer request;
+        request.byte(field);
+        request.string("A1B1_0");
+        packet.command(tc::CMD_GET_LANE_VARIABLE, request);
+    }
+    if (!rewind.empty()) {
+        wire::Writer load;
+        load.byte(tc::CMD_LOAD_SIMSTATE);
+        load.string("");
+        load.typedString(rewind);
+        packet.command(tc::CMD_SET_SIM_VARIABLE, load);
+    }
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    check(psim2_exchange(packet.data.data(), packet.data.size(), &data, &size));
+    wire::Reader reply(data, size);
+    for (int i = 0; i < (rewind.empty() ? 2 : 3); ++i) {
+        auto status = reply.command();
+        const auto cmd = i == 2 ? tc::CMD_SET_SIM_VARIABLE : tc::CMD_GET_LANE_VARIABLE;
+        require(status.byte() == cmd && status.byte() == tc::RTYPE_OK, "map packet failed");
+        if (i < 2) require(reply.command().byte() == cmd + 0x10, "no lane response");
+    }
+    reply.end();
+}
 uint64_t read64(wire::Reader& in) {
     const auto hi = uint32_t(in.integer());
     return (uint64_t(hi) << 32) | uint32_t(in.integer());
@@ -151,6 +180,9 @@ int main(int argc, char** argv) try {
         require(initial.epoch != epoch, "recycled observer epoch");
         auto blocked = std::async(std::launch::async, [] {
             long long n = -1;
+            const uint8_t* result = nullptr;
+            size_t size = 0;
+            if (!psim2_lane_geometry(0, nullptr, &result, &size)) return false;
             uint64_t ticket = 0;
             if (!psim2_reserve_network(&ticket)) return false;
             if (!psim2_discard_network_preparation()) return false;
@@ -184,8 +216,12 @@ int main(int argc, char** argv) try {
         check(psim2_publish_network_ex(network.c_str(), "", 0, 1, 1, 10, 0, &r));
         receipt(r, "preview");
         require(std::string(r).find("\"preloaded\":true") != std::string::npos, "missed background graph");
+        const bool rewind = trial % 2 == 1;
+        inspectMap(rewind ? cut : "");
         check(psim2_publish_network_ex(network.c_str(), "", 0, 0, 1, 10, 0, &r));
         receipt(r, "published");
+        require((std::string(r).find("\"preloaded\":true") != std::string::npos) == !rewind,
+                "incorrect preview retention after map query");
         require(before.rows == frame(28000, 1).rows, "detached road displaced traffic");
         check(psim2_publish_network("absent", "", 0, 0, 1, 10, &r));
         receipt(r, "rejected");
@@ -241,7 +277,8 @@ int main(int argc, char** argv) try {
         receipt(r, "published");
         require(stable.rows == frame(34000, 7).rows, "detached lane changed traffic");
         checkpoint(tc::CMD_LOAD_SIMSTATE, moved);
-        require(stable.rows == frame(34000, 6).rows, "offset checkpoint changed traffic");
+        const auto reloaded = frame(34000, 6);
+        require(stable.rows == reloaded.rows && stable.epoch != reloaded.epoch, "offset checkpoint state");
         check(psim2_lane_offsets(6, 0, 1, ids, zero, 1.25, &r));
         receipt(r, "rejected");
         check(psim2_lane_offsets(6, 0, 1, ids, zero, 2, &r));
@@ -257,6 +294,19 @@ int main(int argc, char** argv) try {
         receipt(r, "preview");
         check(psim2_lane_shapes(7, 0, 1, ids, sizes, 3, curve, 2, &r));
         receipt(r, "published");
+        const char* duplicate[] = {"spare_0", "spare_0"};
+        require(psim2_lane_geometry(1, nullptr, &data, &length), "null geometry array accepted");
+        require(psim2_lane_geometry(2, duplicate, &data, &length), "duplicate geometry accepted");
+        require(psim2_lane_geometry(2, ids, nullptr, &length), "missing geometry result accepted");
+        require(psim2_lane_geometry(2, ids, &data, nullptr), "missing geometry length accepted");
+        check(psim2_lane_geometry(0, nullptr, &data, &length));
+        wire::Reader shape(data, length);
+        require(read64(shape) == 34000 && read64(shape) == 8 && read64(shape) == reloaded.epoch &&
+                read64(shape) == 1, "geometry clock");
+        require(shape.integer() == 1 && shape.string() == "spare_0", "missing active geometry");
+        require(shape.real() == 10 && shape.real() > 0 && shape.integer() == 3, "wrong lane dimensions");
+        for (double coordinate : curve) require(shape.real() == coordinate, "wrong shape points");
+        shape.end();
         check(psim2_lane_shapes(8, 0, 1, ids, reset, 0, nullptr, 1.5, &r));
         receipt(r, "rejected");
         check(psim2_lane_shapes(8, 0, 1, ids, reset, 0, nullptr, 2, &r));
@@ -274,6 +324,7 @@ int main(int argc, char** argv) try {
         check(psim2_build_network(ticket, "expired ticket"));
         long long revision = -1;
         require(psim2_network_revision(&revision) != nullptr, "closed session remained visible");
+        require(psim2_lane_geometry(0, nullptr, &data, &length), "closed map remained visible");
     }
     checkLargeFrame(prefix);
     std::cout << "6 embedded grid runs and 1280-vehicle parallel frame checks passed\n";

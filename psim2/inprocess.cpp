@@ -4,16 +4,19 @@
 #include "options.hpp"
 #include "net_update.hpp"
 #include "traci.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <string_view>
+#include <unordered_set>
 #include <unistd.h>
 
 namespace {
@@ -76,8 +79,9 @@ struct Episode {
     ps::Sim sim;
     std::unique_ptr<ps::TraciSession> session;
     ps::wire::Writer reply;
-    // reply can hold one complete frame. All TraCI commands invalidate
-    // it, including same-clock vehicle edits and checkpoint rewinds.
+    // Inspecting a road between preview and commit uses reply, leaving
+    // the last encoded vehicle frame available in a separate buffer.
+    ps::wire::Writer vehicleReply;
     struct FrameKey {
         ps::Time time;
         long long revision;
@@ -194,6 +198,32 @@ extern "C" const char* psim2_start(int count, const char* const* args) noexcept 
     });
 }
 
+// Inspect the complete packet. A lane shape query can precede a rewind
+// or a same-clock edit. Only the lane map reads below are exempt from
+// invalidation. Link queries and subscriptions can touch runtime state.
+static bool readsLaneMap(ps::wire::Reader commands) {
+    if (!commands.left() || commands.left() > ps::TraciSession::maxMessage - 4) return false;
+    while (commands.left()) {
+        auto body = commands.command();
+        if (body.byte() != ps::tc::CMD_GET_LANE_VARIABLE || !body.left()) return false;
+        switch (body.byte()) {
+            case ps::tc::TRACI_ID_LIST:
+            case ps::tc::ID_COUNT:
+            case ps::tc::VAR_SHAPE:
+            case ps::tc::VAR_LENGTH:
+            case ps::tc::VAR_MAXSPEED:
+            case ps::tc::LANE_EDGE_ID:
+            case ps::tc::LANE_ALLOWED:
+            case ps::tc::LANE_DISALLOWED:
+            case ps::tc::LANE_LINK_NUMBER:
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
 extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const uint8_t** result, size_t* size) noexcept {
     return guarded([&] {
         auto& e = episode();
@@ -201,11 +231,14 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         e.failed = true;
         // A command can change vehicle state, load a checkpoint at the
         // very same time and revision, or step. Invalidate before dispatch.
-        e.clearPreview();
-        e.lastFrame.reset();
-        e.framePoints.clear();
+        const ps::wire::Reader commands(data, length);
+        if ((e.preview || e.lastFrame || !e.framePoints.empty()) && !readsLaneMap(commands)) {
+            e.clearPreview();
+            e.lastFrame.reset();
+            e.framePoints.clear();
+        }
         const auto version = e.sim.net.version;
-        e.reply = e.session->dispatch(ps::wire::Reader(data, length));
+        e.reply = e.session->dispatch(commands);
         if (version != e.sim.net.version) discardDraft(e);
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
@@ -330,7 +363,7 @@ static void encodeVehicle(const ps::Sim& s, int v, ps::wire::Writer& out) {
 
 static void encodeFrame(Episode& e, const std::vector<int>& vehicles) {
     auto& s = e.sim;
-    auto& out = e.reply;
+    auto& out = e.vehicleReply;
     if (!s.pool.parallelEnabled() || vehicles.size() < 1024) {
         for (int v : vehicles) encodeVehicle(s, v, out);
         return;
@@ -377,7 +410,7 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
         if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.clearPreview();
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
         s.frameSegments.resize(s.veh.size());
-        auto& out = e.reply;
+        auto& out = e.vehicleReply;
         const Episode::FrameKey key{s.now, s.net.version, s.frameEpoch, bounds != nullptr,
             bounds ? std::array<double, 4>{bounds[0], bounds[1], bounds[2], bounds[3]} : std::array<double, 4>{}};
         const auto& old = e.lastFrame;
@@ -400,6 +433,61 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
 
 extern "C" const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) noexcept {
     return psim2_vehicle_frame_ex(nullptr, result, length);
+}
+
+// A lane query never starts vehicle-segment tracking and cannot change
+// or consume a staged road. The first observation after a rewind assigns
+// the same epoch regardless of which frame the caller reads first.
+extern "C" const char* psim2_lane_geometry(size_t count, const char* const* ids,
+                                           const uint8_t** result, size_t* length) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        auto& s = e.sim;
+        if (!result || !length || e.failed || (count && !ids) || count > s.net.lanes.size())
+            throw std::runtime_error("invalid lane geometry request");
+        std::vector<int> lanes;
+        if (count) {
+            lanes.reserve(count);
+            std::unordered_set<int> selected;
+            for (size_t i = 0; i < count; ++i) {
+                if (!ids[i] || !*ids[i]) throw std::runtime_error("missing lane ID");
+                auto it = s.net.laneIdx.find(ids[i]);
+                if (it == s.net.laneIdx.end()) throw std::runtime_error(std::string("unknown lane: ") + ids[i]);
+                if (!selected.insert(it->second).second) throw std::runtime_error("duplicate lane ID");
+                lanes.push_back(it->second);
+            }
+        } else if (s.netUpdates) {
+            // Disjoint sets by construction. Return a full replacement for
+            // the local overlay, so missed edits and undo need no event log.
+            for (const auto& item : s.netUpdates->laneOffsets) lanes.push_back(s.net.laneIdx.at(item.first));
+            for (const auto& item : s.netUpdates->originalShape) lanes.push_back(s.net.laneIdx.at(item.first));
+            std::sort(lanes.begin(), lanes.end(), [&](int a, int b) { return s.net.lanes[a].id < s.net.lanes[b].id; });
+        }
+        if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+        auto& out = e.reply;
+        out.data.clear();
+        out.unsigned64(s.now);
+        out.unsigned64(s.net.version);
+        out.unsigned64(s.frameEpoch);
+        out.unsigned64(s.netUpdates ? s.netUpdates->published : 0);
+        out.integer(int(lanes.size()));
+        for (int l : lanes) {
+            const auto& lane = s.net.lanes.at(l);
+            if (lane.shape.size() > size_t(std::numeric_limits<int>::max()) ||
+                    lane.id.size() > size_t(std::numeric_limits<int>::max()))
+                throw std::runtime_error("lane geometry field too large");
+            out.string(lane.id);
+            out.real(lane.length);
+            out.real(lane.width);
+            out.integer(int(lane.shape.size()));
+            for (const auto& point : lane.shape) {
+                out.real(point.x);
+                out.real(point.y);
+            }
+        }
+        *result = out.data.data();
+        *length = out.data.size();
+    });
 }
 
 extern "C" const char* psim2_network_revision(long long* result) noexcept {

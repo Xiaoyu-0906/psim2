@@ -42,6 +42,14 @@ const char* psim2_vehicle_frame(const uint8_t** result, size_t* length) PSIM2_NO
  * the whole scene. The response has the same format as above. */
 const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_t** result,
                                  size_t* length) PSIM2_NOEXCEPT;
+/* Current XY road geometry. Nonempty unique lane IDs keep request order.
+ * A zero count selects every active local translation/reshape in ID order.
+ * Network order: time ms, revision, epoch, last full publication revision
+ * (4 x u64), lane count (u32). Each row contains ID byte length (u32),
+ * UTF-8 ID bytes, lane length and width in metres (2 x f64), point count
+ * (u32), then that many XY pairs (2 x f64). Copy before the next call. */
+const char* psim2_lane_geometry(size_t count, const char* const* ids,
+                                const uint8_t** result, size_t* length) PSIM2_NOEXCEPT;
 
 const char* psim2_network_revision(long long* result) PSIM2_NOEXCEPT;
 /* Optional one-slot preload. Reserve on the owner thread. The build

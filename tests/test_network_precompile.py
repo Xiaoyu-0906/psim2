@@ -51,9 +51,15 @@ def native_checks(api, start):
             case.assertTrue(row["preloaded"])
             case.assertEqual(row["timeMs"], 1000)
             case.assertEqual(row["physicalMigration"]["vehicles"][0]["positionBefore"], before.vehicles[0].lanePosition)
+            # Drawing the current road while deciding on the proposal
+            # must neither consume the draft nor display the proposed map.
+            case.assertNotIn("side_0", api.lane.getIDList())
+            case.assertEqual(api.lane.getLength("a_0"), 100)
+            case.assertEqual(api.lane.getShape("a_0"), ((0., 0.), (100., 0.)))
+            case.assertEqual(api.lane.getEdgeID("a_0"), "a")
             case.assertEqual(api.getVehicleFrame(), before)
             published = request(0)
-            case.assertTrue(published["preloaded"])
+            case.assertTrue(published.get("preloaded"), "lane inspection lost the prepared graph")
             case.assertEqual(published["revision"], 1)
             case.assertEqual(published["physicalMigration"], row["physicalMigration"])
 
