@@ -343,11 +343,18 @@ retired when its owner has finished and no active or pending vehicle needs
 it. Named routes, active histories and scheduled vehicles protect the edges
 they reference.
 
+A client can still assign a named route containing ordinary timed lane
+or edge stops after unrelated road changes. Preserve the whole route,
+including the order and permissions of the available lanes. An edge
+stop uses the first lane that permits the new vehicle's class. A route
+can protect a stop before its first assignment. Templates marked as
+unsupported by the converter still block a structural update.
+
 The structural path rejects networks or live states that require unsupported
 migration, including persons, rail, parking, complex stops, active collision stops, triggered
 departures, explicit jumps, continuous lane changes, long action steps,
-active vehicle control, inactive actuated programs, routing devices, shared
-stop templates, the native `edgedata.csv` reporter and traffic
+active vehicle control, inactive actuated programs, routing devices,
+unsupported stop templates, the native `edgedata.csv` reporter and traffic
 on bidirectional lanes. The checks are conservative and may reject an
 edit far from the affected feature.
 

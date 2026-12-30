@@ -355,7 +355,6 @@ void checkScope(const Sim& s, const Network& net) {
             && s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "routing devices, weights, zones or signs");
     // Flow templates are expanded into pending vehicles at load (generateFlows)
     // and never read again; those vehicles are remapped like any other.
-    require(s.routeStops.empty(), "shared stop templates");
     for (auto graph : {&s.net, &net}) {
         for (const auto& tls : graph->tls)
             require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
@@ -598,6 +597,17 @@ void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
     }
     for (const auto& [name, r] : live.routeIdx) {
         if (owner.at(r) < 0 || name != "!" + live.veh[owner[r]].id) needed[r] = true;
+    }
+    // A client can assign this route even if nobody is using it now.
+    // The template holds lane/edge names and an unchanged route slot.
+    // Keep all lane choices: an edge stop picks the first permitted lane
+    // for the future vehicle's class when the client assigns the route.
+    for (const auto& [slot, stops] : live.routeStops) {
+        needed.at(slot) = true;
+        for (const auto& fields : stops)
+            require(fields.at(2) != "unsupported", "unsupported stop template on route " + fields.at(1));
+        for (int edge : live.routes.at(slot))
+            require(m.stable.at(edge), "changed stop template route at " + m.old.edges.at(edge).id);
     }
     for (size_t r = 0; r < s.routes.size(); ++r) {
         auto& route = s.routes[r];
