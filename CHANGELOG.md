@@ -25,6 +25,7 @@
 - Add `vehicle.getNextLinks`, `lane.getLinkNumber` and `lane.getLinks`. Honor explicit runner paths in a relocated SUMO test suite. Use `--expect-count` to detect missing tests.
 - Guard thread pool chunk sizes and avoid signed overflow on a final claim near the integer limit. Keep the existing scheduling and worker-completion strategy.
 - Track actual header dependencies in the native, shared and ThreadSanitizer builds.
+- Size replacement tables from the current graph and build validation messages only when a check fails.
 - Read road blocks in live order and buffer only out-of-order or new entries. Stop obsolete in-process requests before converting candidate XML.
 - Let an embedded client precompile a road file in its own thread pool. Only the owner thread can preview or publish a change. Recheck the input at publication.
 - Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
