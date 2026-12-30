@@ -89,8 +89,9 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
 }
 
 // The same ownership and lifetime rules as psim2_exchange apply.
-extern "C" const char* psim2_publish_network(const char* path, const char* mapping, long long base,
-                                             int preview, int migrate, double limit, const char** result) noexcept {
+extern "C" const char* psim2_publish_network_ex(const char* path, const char* mapping, long long base,
+                                                int preview, int migrate, double limit, int detailed,
+                                                const char** result) noexcept {
     return guarded([&] {
         auto& e = episode();
         if (!path || !mapping || !result || e.failed) throw std::runtime_error("invalid network publication");
@@ -103,9 +104,15 @@ extern "C" const char* psim2_publish_network(const char* path, const char* mappi
         request.mapping = mapping;
         request.migrateOccupied = migrate != 0;
         request.maxDisplacement = limit;
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
+        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0);
         *result = e.receipt.c_str();
     });
+}
+
+// Existing native clients keep the original ABI and all physical rows.
+extern "C" const char* psim2_publish_network(const char* path, const char* mapping, long long base,
+                                             int preview, int migrate, double limit, const char** result) noexcept {
+    return psim2_publish_network_ex(path, mapping, base, preview, migrate, limit, 1, result);
 }
 
 extern "C" const char* psim2_network_revision(long long* result) noexcept {

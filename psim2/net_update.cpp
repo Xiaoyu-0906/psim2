@@ -126,7 +126,7 @@ Repair repairRoute(Sim& s, int v) {
 }
 
 static std::string report(const Sim& s, const NetworkRequest& r, const std::string& status,
-                          const std::string& reason, const Prepared* p = nullptr) {
+                          const std::string& reason, const Prepared* p = nullptr, bool detailed = true) {
     std::ostringstream out;
     out << std::setprecision(17)
         << "{\"version\":1,\"timeMs\":" << s.now << ",\"action\":" << json(r.mode)
@@ -139,9 +139,17 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
         << ",\"physicalMigration\":{\"policy\":\"lane-correspondence-relative-length\""
         << ",\"time\":" << STEPS2TIME(s.now) << ",\"maxDisplacement\":" << r.maxDisplacement
-        << ",\"speedPolicy\":\"preserve-at-publication\",\"vehicles\":[" << (p ? p->vehicles.str() : "")
-        << "],\"followingChecks\":[" << (p ? p->gaps.str() : "") << "]}"
-        << ",\"demandMigration\":{\"vehicles\":[" << (p ? p->repairs.str() : "")
+        << ",\"speedPolicy\":\"preserve-at-publication\"";
+    if (detailed) {
+        out << ",\"vehicles\":[" << (p ? p->vehicles.str() : "")
+            << "],\"followingChecks\":[" << (p ? p->gaps.str() : "") << ']';
+    } else {
+        const PhysicalSummary counts = p ? p->counts : PhysicalSummary{};
+        out << ",\"vehicleCount\":" << counts.vehicles << ",\"followingCheckCount\":" << counts.gaps
+            << ",\"existingWidthExcessCount\":" << counts.widthExcesses
+            << ",\"largestDisplacement\":" << counts.largestDisplacement;
+    }
+    out << "},\"demandMigration\":{\"vehicles\":[" << (p ? p->repairs.str() : "")
         << "],\"retiredRoutes\":[" << (p ? p->retired.str() : "") << "]}}";
     return out.str();
 }
@@ -185,7 +193,7 @@ struct Limits {
     }
 };
 
-static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot) {
+static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot, bool detailed = true) {
     Preview cached = std::move(slot), plan;
     Limits limits;
     std::string result;
@@ -198,17 +206,17 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         } else {
             if (s.net.version - state.published != state.attributeBatches)
                 throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
-            if (cached && cached->matches(s, r)) {
+            if (cached && (!detailed || cached->detailed) && cached->matches(s, r)) {
                 plan = std::move(cached);
             } else {
                 cached.reset();
-                plan = std::make_unique<Prepared>(s);
+                plan = std::make_unique<Prepared>(s, detailed);
                 plan->prepare(s, r);
             }
         }
-        result = report(s, r, r.preview() ? "preview" : "published", "", plan.get());
+        result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed);
     } catch (const std::exception& error) {
-        return record(state, report(s, r, "rejected", error.what(), plan.get()));
+        return record(state, report(s, r, "rejected", error.what(), plan.get(), detailed));
     }
     // Even receipt allocation or a failed write must not follow the commit.
     result = record(state, std::move(result));
@@ -338,10 +346,10 @@ void Sim::openUpdateLogs() {
     }
 }
 
-std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot) {
+std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed) {
     if (request.isLimits()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
-    auto result = attempt(live, *state, request, slot);
+    auto result = attempt(live, *state, request, slot, detailed);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
     return result;
 }

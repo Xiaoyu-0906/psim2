@@ -55,8 +55,14 @@ inline bool sameGeometry(const Lane& a, const Lane& b) {
 std::string json(const std::string& value);
 void validatePaths(const Sim& s);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
+struct PhysicalSummary {
+    size_t vehicles = 0, gaps = 0, widthExcesses = 0;
+    double largestDisplacement = 0;
+};
 struct Prepared {
-    explicit Prepared(const Sim& live);
+    Prepared(const Sim& live, bool includeDetails);
+    const bool detailed;
+    PhysicalSummary counts;
     Sim next;
     std::string sourcePath;
     uint32_t sourceCRC = 0;
@@ -81,7 +87,7 @@ private:
 
 // The owner must clear the slot before dispatching any other command.
 using Preview = std::unique_ptr<Prepared>;
-std::string publish(Sim& live, const NetworkRequest& request, Preview& slot);
+std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true);
 
 enum class Repair { Valid, Repaired, Waiting };
 Repair repairRoute(Sim& s, int v);

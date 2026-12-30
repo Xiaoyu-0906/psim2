@@ -826,20 +826,25 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
                      before.posLat == k.posLat && d <= NUMERICAL_EPS),
                     "vehicle too wide: " + s.veh[v].id);
             s.veh[v].routeLength += before.pos - k.pos;
-            if (p.vehicles.tellp() > 0) p.vehicles << ',';
-            p.vehicles << "{\"id\":" << json(s.veh[v].id) << ",\"slot\":" << v
-                       << ",\"fromLane\":" << json(a.id) << ",\"toLane\":" << json(b.id)
-                       << ",\"positionBefore\":" << before.pos << ",\"positionAfter\":" << k.pos
-                       << ",\"xyzBefore\":[" << from.xy.x << ',' << from.xy.y << ',' << from.z << ']'
-                       << ",\"xyzAfter\":[" << to.xy.x << ',' << to.xy.y << ',' << to.z << ']'
-                       << ",\"queueAdjustment\":" << k.pos - projected << ",\"displacement\":" << d
-                       << ",\"speedBefore\":" << before.speed << ",\"speedAfter\":" << k.speed
-                       << ",\"accelerationBefore\":" << before.accel << ",\"accelerationAfter\":" << k.accel;
-            if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << widthExcess;
-            p.vehicles << ",\"furtherLanes\":[";
-            for (size_t j = 0; j < k.further.size(); ++j)
-                p.vehicles << (j ? "," : "") << json(s.net.lanes[k.further[j]].id);
-            p.vehicles << "]}";
+            ++p.counts.vehicles;
+            p.counts.widthExcesses += widthExcess > NUMERICAL_EPS;
+            p.counts.largestDisplacement = std::max(p.counts.largestDisplacement, d);
+            if (p.detailed) {
+                if (p.counts.vehicles > 1) p.vehicles << ',';
+                p.vehicles << "{\"id\":" << json(s.veh[v].id) << ",\"slot\":" << v
+                           << ",\"fromLane\":" << json(a.id) << ",\"toLane\":" << json(b.id)
+                           << ",\"positionBefore\":" << before.pos << ",\"positionAfter\":" << k.pos
+                           << ",\"xyzBefore\":[" << from.xy.x << ',' << from.xy.y << ',' << from.z << ']'
+                           << ",\"xyzAfter\":[" << to.xy.x << ',' << to.xy.y << ',' << to.z << ']'
+                           << ",\"queueAdjustment\":" << k.pos - projected << ",\"displacement\":" << d
+                           << ",\"speedBefore\":" << before.speed << ",\"speedAfter\":" << k.speed
+                           << ",\"accelerationBefore\":" << before.accel << ",\"accelerationAfter\":" << k.accel;
+                if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << widthExcess;
+                p.vehicles << ",\"furtherLanes\":[";
+                for (size_t j = 0; j < k.further.size(); ++j)
+                    p.vehicles << (j ? "," : "") << json(s.net.lanes[k.further[j]].id);
+                p.vehicles << "]}";
+            }
             require(d <= limit + 1e-6, "head displacement exceeds " + std::to_string(limit) + " m: " + s.veh[v].id);
             lane.brutto += s.vt(v).lengthWithGap();
             lane.netto += s.vt(v).length;
@@ -857,11 +862,14 @@ void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior
         const auto& f = after[v];
         if (f.leader < 0) continue;
         const double needed = requiredGap(s, int(v), f.leader, prior[v]);
-        if (p.gaps.tellp() > 0) p.gaps << ',';
-        p.gaps << "{\"follower\":" << json(s.veh[v].id) << ",\"leader\":" << json(s.veh[f.leader].id)
-               << ",\"followerMigrated\":" << (migrated(live, s, int(v)) ? "true" : "false")
-               << ",\"crossLane\":" << (f.crossLane ? "true" : "false")
-               << ",\"gap\":" << f.gap << ",\"requiredGap\":" << needed << '}';
+        ++p.counts.gaps;
+        if (p.detailed) {
+            if (p.counts.gaps > 1) p.gaps << ',';
+            p.gaps << "{\"follower\":" << json(s.veh[v].id) << ",\"leader\":" << json(s.veh[f.leader].id)
+                   << ",\"followerMigrated\":" << (migrated(live, s, int(v)) ? "true" : "false")
+                   << ",\"crossLane\":" << (f.crossLane ? "true" : "false")
+                   << ",\"gap\":" << f.gap << ",\"requiredGap\":" << needed << '}';
+        }
         require(f.gap + 1e-6 >= needed, "unsafe following distance: " + s.veh[v].id);
     }
 }
@@ -919,7 +927,7 @@ void checkBodies(const Sim& live, const Sim& s) {
 }
 }  // namespace
 
-Prepared::Prepared(const Sim& live) : next(stagingOptions(live)) {
+Prepared::Prepared(const Sim& live, bool includeDetails) : detailed(includeDetails), next(stagingOptions(live)) {
     vehicles << std::setprecision(17);
     gaps << std::setprecision(17);
 }

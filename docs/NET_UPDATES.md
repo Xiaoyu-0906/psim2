@@ -171,6 +171,25 @@ request opts in to migration. The displacement bound defaults to 10 m
 and must be positive and at most 100 m. There is no editor, socket
 extension, automatic construction fallback or partial graph API.
 
+For a controller that needs aggregate checks only, pass
+`includePhysicalDetails=False` to `publishNetwork`. For example, the same
+`request` can be used in place of the two calls above.
+
+```python
+preview = sim.publishNetwork(**request, dryRun=True, includePhysicalDetails=False)
+if preview["status"] == "preview":
+    receipt = sim.publishNetwork(**request, includePhysicalDetails=False)
+    print(receipt["status"], receipt["physicalMigration"])
+```
+
+The simulator still computes the queue projection, displacement, following
+gaps and body checks. In `physicalMigration` the `vehicles` and
+`followingChecks` arrays are replaced by `vehicleCount`,
+`followingCheckCount`, `largestDisplacement` (metres) and
+`existingWidthExcessCount`. Counts cover the rows reached before a
+rejection. Route repairs, retired routes and reasons remain available.
+The default and scheduled receipts still include the two arrays.
+
 ### Consecutive requests
 
 A preview leaves the live simulation unchanged. The controller can retain
@@ -179,7 +198,9 @@ This saves a second full graph build and vehicle migration. It temporarily
 keeps the staged graph, the parsed vehicles, the diagnostics and a copy of
 the candidate bytes in memory. The engine compares the underlying network
 file byte for byte, checks the revision and requires the same migration
-settings. An explicit lane map disables this reuse.
+settings. An explicit lane map disables this reuse. A full preview can
+serve a summary request. Requesting details after a summary preview
+requires another validation.
 
 In batch mode the plan lives only inside that step's command loop. In
 process, querying the revision is safe between calls. Any TraCI exchange
@@ -335,5 +356,6 @@ make -C psim2 -j4 all inprocess
 python3 -m unittest discover -s tests -p 'test_net*.py' -v
 python3 -m unittest discover -s tests -p 'test_speed_state.py' -v
 python3 -m unittest discover -s tests -p 'test_preview_reuse.py' -v
+python3 -m unittest discover -s tests -p 'test_physical_summary.py' -v
 python3 -m unittest discover -s tests -p 'test_runtime_edits.py' -v
 ```

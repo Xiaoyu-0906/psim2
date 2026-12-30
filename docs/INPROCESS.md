@@ -19,7 +19,10 @@ the revision again at publication. A consecutive preview and publication
 may [reuse the validated plan](NET_UPDATES.md#consecutive-requests)
 when the input bytes, settings and simulated state still agree.
 [Variable subscriptions](NET_UPDATES.md#keeping-observations-across-a-publication)
-continue to sample surviving objects on the next step.
+continue to sample surviving objects on the next step. For aggregate
+vehicle and gap checks pass `includePhysicalDetails=False` to
+`publishNetwork`. This avoids constructing and decoding the per-vehicle
+rows and leaves all validation in place.
 
 Build and run the [Python example](../README.md#control-the-simulation-from-python)
 from the checkout. Test the shared library with `python tests/test_inprocess.py`.

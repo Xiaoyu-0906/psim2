@@ -41,6 +41,8 @@ _lib.psim2_finish.argtypes = ()
 _lib.psim2_publish_network.argtypes = (ct.c_char_p, ct.c_char_p, ct.c_longlong, ct.c_int,
                                        ct.c_int, ct.c_double, ct.POINTER(ct.c_char_p))
 _lib.psim2_publish_network.restype = ct.c_char_p
+_lib.psim2_publish_network_ex.argtypes = _lib.psim2_publish_network.argtypes[:-1] + (ct.c_int, ct.POINTER(ct.c_char_p))
+_lib.psim2_publish_network_ex.restype = ct.c_char_p
 _lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
 _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
@@ -191,9 +193,11 @@ def setLaneSpeeds(limits, *, expectedRevision, dryRun=False):
 
 
 def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,
-                   maxDisplacement=10., laneReplacements=None):
-    """Publish a complete SUMO network (XML string or path) between steps."""
+                   maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True):
+    """Publish a SUMO network. Set includePhysicalDetails=False to return physical totals only."""
     _validate_update(expectedRevision, dryRun)
+    if type(includePhysicalDetails) is not bool:
+        raise ValueError("includePhysicalDetails must be a boolean")
     if type(migrateOccupied) is not bool:
         raise ValueError("dryRun and migrateOccupied must be booleans")
     if not math.isfinite(maxDisplacement) or not 0 < maxDisplacement <= 100:
@@ -201,8 +205,8 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
 
     def submit(path, lanes):
         result = ct.c_char_p()
-        _check(_lib.psim2_publish_network(path, lanes, expectedRevision, dryRun, migrateOccupied,
-                                          maxDisplacement, ct.byref(result)))
+        _check(_lib.psim2_publish_network_ex(path, lanes, expectedRevision, dryRun, migrateOccupied,
+                                             maxDisplacement, includePhysicalDetails, ct.byref(result)))
         return json.loads(result.value)
 
     # Single owner: there is no step between the query and submission. Let

@@ -21,6 +21,7 @@
 - Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
 - Retain variable subscriptions to surviving objects, E1 passages on unchanged roads and signal program recordings. Reject the removal of a subscribed target and validate the loop index when restoring a checkpoint.
 - Carry the initial episode's additional traffic light programs, detectors and class-specific limits into candidate conversion. Distinguish identical network XML loaded under different rules in the cache.
+- Offer `includePhysicalDetails=False` on in-process publications. Keep the migration checks and demand diagnostics while returning physical counts and peak displacement.
 - Serialize native and XML vehicle positions in bounded batches, preserving the order of vehicles and their riders.
 
 ### Additional signal and collision state
