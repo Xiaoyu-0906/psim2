@@ -29,6 +29,7 @@
 
 - Add built-in [delay-based controllers and timed collision stops](docs/ROAD_CONTROL.md). Preserve the extra timing records in native checkpoints while keeping ordinary archives compatible.
 - Read single-lane E2 observations for actuated and delay-based signals. Support arrival-delay conditions on E1 and E2 detectors and preserve their history in format-8 checkpoints.
+- Check departure permissions before invoking the routing device. A specified closed lane must not silently defer a trip until reopening. Preserve automatic placement with transient routing permissions.
 - Register the rear of an inserted vehicle before the next departure in the same step. On a very short road the rear can still obstruct a conflicting movement in the previous junction. This correction can change departure speeds and subsequent trip times.
 
 ### Model corrections

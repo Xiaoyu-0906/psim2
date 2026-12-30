@@ -4,7 +4,7 @@
 // MSVehicle::enterLaneAtInsertion / computeFurtherLanes.
 //
 // Insertion runs single-threaded after lane changing (as in SUMO).
-#include "model.hpp"
+#include "departure.hpp"
 #include "sublanequery.hpp"
 
 namespace ps {
@@ -133,29 +133,20 @@ bool Sim::insertCheckOnly(int v) const {
     const Veh& x = veh[v];
     const int e = routes[x.route][x.routeIdx];
     const Edge& edge = net.edges[e];
-    if (!net.edgeAllows(e, x.vclass, x.ignoreTransientPermissions())) {
-        return true;  // an invalid route start: tried (and removed) by the insertion
+    if (!mayDepartFrom(net, x, e)) {
+        // Invalid access is not a lack of space. Leave the diagnostic
+        // and any removal to tryInsert, after the reroute queue is drained.
+        return true;
     }
     auto hasRoom = [&](int lane) {
         const double occupancy = bruttoOccupancy(*this, lane);
         return occupancy == 0 || occupancy * edge.length + vt(v).length + vt(v).minGap <= edge.length || x.departSplit;
     };
-    if (x.departLane >= 0 || x.departLane == DL_FIRST) {
-        // GIVEN, DEFAULT, FIRST_ALLOWED: the lane getDepartLane chooses
-        int lane = -1;
-        if (x.departLane >= 0) {
-            if (x.departLane < (int)edge.lanes.size() && net.lanes[edge.lanes[x.departLane]].allows(x.vclass)) {
-                lane = edge.lanes[x.departLane];
-            }
-        } else {
-            for (int l : edge.lanes) {
-                if (net.lanes[l].allows(x.vclass)) {
-                    lane = l;
-                    break;
-                }
-            }
-        }
-        return lane >= 0 && hasRoom(lane);
+    if (x.departLane >= 0) return hasRoom(edge.lanes[x.departLane]);
+    if (x.departLane == DL_FIRST) {
+        for (int l : edge.lanes)
+            if (net.lanes[l].allows(x.vclass)) return hasRoom(l);
+        return false;
     }
     for (int l : edge.lanes) {
         if (hasRoom(l)) {
@@ -813,12 +804,14 @@ bool Sim::tryInsert(int v) {
     Veh& x = veh[v];
     const int e = routes[x.route][x.routeIdx];  // (routeIdx: the departEdge)
     const Edge& edge = net.edges[e];
-    // MSBaseVehicle::getRouteValidity
-    if (net.edgeVersionPermissions && !net.edgeAllows(e, x.vclass, x.ignoreTransientPermissions())) {
-        // hasValidRouteStart: not allowed to depart on any lane of the edge (closed meanwhile)
-        if (!opt.ignoreRouteErrors) {
-            throw std::runtime_error("Vehicle '" + x.id + "' is not allowed to depart on any lane of edge '" + edge.id + "'.");
-        }
+    // MSBaseVehicle::getRouteValidity checks the chosen start before
+    // any attempt to place the vehicle, even under --ignore-route-errors.
+    if (!mayDepartFrom(net, x, e)) {
+        const std::string reason = x.departLane >= 0
+            ? "Invalid departLane definition for vehicle '" + x.id + "'."
+            : "Vehicle '" + x.id + "' is not allowed to depart on any lane of edge '" + edge.id + "'.";
+        if (!opt.ignoreRouteErrors) throw std::runtime_error(reason);
+        if (!opt.noWarnings) std::fprintf(stderr, "Warning: %s\n", reason.c_str());
         x.status = VehStatus::REMOVED;
         releaseVehicle(v);
         return false;
@@ -835,9 +828,7 @@ bool Sim::tryInsert(int v) {
     // MSEdge::getDepartLane
     int lane = -1;
     if (x.departLane >= 0) {
-        if (x.departLane < (int)edge.lanes.size() && net.lanes[edge.lanes[x.departLane]].allows(x.vclass)) {
-            lane = edge.lanes[x.departLane];
-        }
+        lane = edge.lanes[x.departLane];
     } else if (x.departLane == DL_RANDOM) {
         // RandHelper::getRandomFrom(allowedLanes(vclass)), drawn per insertion attempt
         const std::vector<int> allowed = net.allowedLanesOf(e, x.vclass);

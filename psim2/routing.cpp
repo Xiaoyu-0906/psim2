@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <cstdio>
 
-#include "model.hpp"
+#include "departure.hpp"
 
 namespace ps {
 
@@ -1392,9 +1392,14 @@ void Sim::preInsertionReroutes() {
             pushPreReroute(v, t + DELTA_T);  // MSDevice_Routing::preInsertionReroute: retried in the next step
             continue;
         }
-        x.preRank = (int)due.size();
-        x.preRankStep = now;
-        due.push_back(v);
+        // SUMO checks the origin before running the routing device.
+        // A closed origin is handled at insertion, not as a failed path
+        // search. A zone has no ordinary departure lane until it is routed.
+        if (x.fromTaz >= 0 || mayDepartFrom(net, x, routes[x.route][x.routeIdx])) {
+            x.preRank = (int)due.size();
+            x.preRankStep = now;
+            due.push_back(v);
+        }
         // fixed departure edge and a departure lane independent of the route: once is enough
         if (prePeriod == 0 || x.departLane != DL_BEST) {
             x.rerouteNextPre = NO_EVENT;

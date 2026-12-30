@@ -17,6 +17,15 @@ an empty deny-list opens the lane to all. An invalid class gives a TraCI
 error without applying a partial list. Existing vehicle routes still
 follow the simulation's normal permission and rerouting rules.
 
+A vehicle assigned a specific departure lane must be permitted on that
+lane when it tries to start. A closed lane gives a route-start error even
+if a different lane is open. With `--ignore-route-errors` the vehicle is
+discarded with a warning. For automatic placement, routing mode 8 can
+plan through a temporary closure using the original permissions. The
+vehicle still needs an open lane before entering. Candidate checks
+distinguish invalid access from a temporarily full lane. These rules also
+apply when the routing device would normally run before insertion.
+
 Keep the original graph and each candidate in the same coordinate frame
 and use the same internal-link settings. Supply a finite end time when
 an edit could disconnect a journey. The batch plan, revision API and graph
