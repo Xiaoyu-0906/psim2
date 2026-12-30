@@ -345,13 +345,24 @@ publication. Sign controls and transient permissions have separate owners.
 ## Checkpoint after a publication
 
 Use [checkpoints](STATE.md) with the same initial scene and the same
-schedule on restart. Retain the converted network files and outstanding
-lane maps, including the launcher cache. The network-history record stores the graph,
-last source path and CRC32, published revision, overrides, historical
-departure lane names, waiting vehicles, construction holds and pending
-requests. The engine checks the scene, header, schedule and candidate
-contents before installing the decoded state. Relocating the cache or
-changing a source file can prevent a restart.
+schedule on restart. The network-history record includes the graph,
+last source and CRC32, published revision, overrides, historical departure
+lane names, waiting vehicles, construction holds and pending requests.
+The engine checks the scene, header, schedule and candidate contents
+before installing any decoded state.
+
+The launcher writes candidate names relative to the compiled plan's
+directory. With the same converter, inputs and flags, a new
+`PSIM2_CACHE_DIR` can regenerate the same content keys. A scheduled
+restart resolves the published graph, the candidate held by a drain and
+future networks against those keys, and verifies their stored checksums.
+This does not embed the external source files in the checkpoint. A
+different converter or changed rules can invalidate a plan.
+
+Keep explicit lane maps at their original paths. Hand-written native plans,
+older plans with absolute paths and in-process updates without a schedule
+still need their referenced files. A missing or altered source is an error
+when the same compiled input is unavailable.
 
 Save previous receipt files under another name if you need the whole
 history. A successful batch restart opens a new receipt log beginning

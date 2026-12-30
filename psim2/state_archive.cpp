@@ -4,6 +4,7 @@
 #include "net_update.hpp"
 #include "state_codec.hpp"
 #include "options.hpp"
+#include <filesystem>
 #include <set>
 #include <utility>
 #include <zlib.h>
@@ -37,7 +38,32 @@ uint32_t fingerprintFile(const std::string& path) {
     return crc;
 }
 
-void history(Codec& a, Sim& s) {
+// Only bind a launcher-generated content key found in the schedule for
+// this run. Arbitrary native file names and lane maps keep their old paths.
+using NetworkFiles = std::map<std::string, std::string>;
+NetworkFiles compiledNetworks(const Sim& live) {
+    namespace fs = std::filesystem;
+    NetworkFiles files;
+    const auto generated = [](const fs::path& file, const char* extension) {
+        constexpr size_t digestLength = 64;  // hex SHA-256 key from the launcher
+        const auto key = file.stem().string();
+        return file.extension() == extension && key.size() == digestLength &&
+               key.find_first_not_of("0123456789abcdef") == std::string::npos;
+    };
+    const auto schedule = fs::absolute(live.opt.netUpdatesFile);
+    if (!generated(schedule, ".schedule")) return {};
+    for (const auto& request : live.netUpdates->requests) {
+        if (request.path.empty()) continue;
+        const fs::path file(request.path);
+        // Native plans may use the same file name in multiple subdirectories.
+        // A generated plan always keeps every candidate next to the schedule.
+        if (file.parent_path() != schedule.parent_path() || !generated(file, ".network")) return {};
+        files.emplace(file.filename().string(), request.path);
+    }
+    return files;
+}
+
+void history(Codec& a, Sim& s, const Sim* live) {
     if (a.loading()) s.netUpdates = std::make_shared<NetworkUpdates>();
     auto& h = *s.netUpdates;
     a(h.published, h.sourcePath, h.sourceCRC, h.scheduled, h.scheduleCRC,
@@ -59,25 +85,42 @@ void history(Codec& a, Sim& s) {
         for (const auto& id : h.drain->sources)
             require(s.net.edgeIdx.count(id), "missing construction source " + id);
     }
-    if (h.published)
+    NetworkFiles files;
+    if (a.loading() && h.scheduled) {
+        require(live && live->netUpdates && live->netUpdates->scheduled, "network schedule required or unexpected");
+        require(live->netUpdates->scheduleCRC == h.scheduleCRC, "network schedule has changed");
+        files = compiledNetworks(*live);
+    }
+    auto rebind = [&](std::string& path) {
+        if (files.empty() || path.empty()) return;
+        const auto it = files.find(std::filesystem::path(path).filename().string());
+        if (it != files.end()) path = it->second;
+    };
+    if (h.published) {
+        rebind(h.sourcePath);
         require(h.sourceCRC == fingerprintFile(h.sourcePath), "published network source has changed");
+    }
     for (const auto& entry : h.waiting) require(size_t(entry.first) < s.veh.size(), "invalid held vehicle");
     for (const auto& entry : h.departureIDs) require(size_t(entry.first) < s.veh.size(), "invalid departure lane");
     // Future requests can refer to user-edited network and mapping files.
     // Pin their contents at the cut, without opening a receipt stream.
     std::map<std::string,uint32_t> sources;
-    auto collect = [&](const NetworkRequest& request) {
-        for (const auto* path : {&request.path, &request.mapping})
-            if (!path->empty() && !sources.count(*path)) sources[*path] = fingerprintFile(*path);
+    auto collect = [&](NetworkRequest& request) {
+        // Preserve the archived keys until every stored checksum is verified.
+        const auto key = request.path;
+        rebind(request.path);
+        if (!key.empty() && !sources.count(key)) sources.emplace(key, fingerprintFile(request.path));
+        const auto& map = request.mapping;
+        if (!map.empty() && !sources.count(map)) sources.emplace(map, fingerprintFile(map));
     };
-    for (const auto& r : h.requests) collect(r);
+    for (auto& r : h.requests) collect(r);
     if (h.drain) collect(*h.drain);
     auto expected = sources;
     a(expected);
     require(sources == expected, "future network or mapping has changed");
 }
 
-void record(Codec& a, Sim& s) {
+void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t magic = 0x5053494d, version = revision(s);
     static_assert(sizeof(int) == 4 && sizeof(size_t) == 8 && sizeof(Time) == 8 && sizeof(double) == 8);
     Time delta = DELTA_T;
@@ -137,7 +180,7 @@ void record(Codec& a, Sim& s) {
         a(s.signalAreas, s.arrivalLoops);
         require(!s.signalAreas.empty() || !s.arrivalLoops.empty(), "missing signal observations");
     }
-    if (hasNetwork) history(a, s);
+    if (hasNetwork) history(a, s, live);
     a.finish();
 }
 
@@ -416,11 +459,9 @@ void restore(Sim& s, const std::string& image, Time time, const std::string& hea
     Sim next(options);
     next.sceneCRC = s.sceneCRC;
     Codec reader(std::as_const(raw));
-    record(reader, next);
+    record(reader, next, &s);
     const bool scheduled = next.netUpdates && next.netUpdates->scheduled;
     require(scheduled == bool(s.netUpdates && s.netUpdates->scheduled), "network schedule required or unexpected");
-    if (scheduled)
-        require(s.netUpdates->scheduleCRC == next.netUpdates->scheduleCRC, "network schedule has changed");
     require(!next.netUpdates || !s.opt.state.offsetSet, "load-state.offset with network updates");
     const auto expected = metadata(next);
     require(header == expected || header == expected + " counterSeed=" + std::to_string(next.opt.seed),

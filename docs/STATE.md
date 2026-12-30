@@ -20,8 +20,10 @@ It cannot undo output already written to a file.
 
 Ordinary runs use native format 3. Recording [network updates](NET_UPDATES.md)
 without extended signal or collision state uses format 4. This includes an embedded session that has changed a permanent
-lane attribute. Keep the original scene, the schedule and converted candidate
-files for a restart. The older experimental network prototype used a different
+lane attribute. Keep the original scene and schedule for a restart.
+[Rebuilding a launcher cache](NET_UPDATES.md#checkpoint-after-a-publication)
+requires the same candidate inputs and converter. Explicit lane maps and
+in-process source files must remain available. The older experimental network prototype used a different
 layout under the number 3. Its network images cannot be loaded here.
 
 The engine selects an extended record only for [additional controller state](ROAD_CONTROL.md).

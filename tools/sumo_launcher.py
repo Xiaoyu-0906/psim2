@@ -597,7 +597,9 @@ def candidate_schedule(schedule, rows, options):
             continue
         source = schedule.parent / fields[3]
         if source not in networks:
-            networks[source] = quoted(candidate_network(source, **options))
+            # The compiled schedule and all content-keyed networks live
+            # together. Its fingerprint should not include the cache root.
+            networks[source] = quoted(candidate_network(source, **options).name)
         fields[3] = networks[source]
         if len(fields) > 4 and fields[4] != "-":
             fields[4] = quoted((schedule.parent / fields[4]).absolute())
