@@ -13,6 +13,7 @@
 #include "model.hpp"
 
 #include "scene.hpp"
+#include "native_csv.hpp"
 
 namespace ps {
 
@@ -2749,11 +2750,12 @@ void Sim::writePersonInfo(int pi) {
             timeLoss = 0;
         }
         const Time waiting = s.pstate >= 0 ? pstates[s.pstate].totalWaitingTime : 0;
-        char buf[512];
-        std::snprintf(buf, sizeof(buf), "%s,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n", p.id.c_str(), si, STEPS2TIME(s.departed),
-                      s.departPos, s.arrived >= 0 ? STEPS2TIME(s.arrived) : -1., s.arrived >= 0 ? s.arrivalPos : -1.,
-                      STEPS2TIME(duration), s.arrived >= 0 ? distance : -1., STEPS2TIME(timeLoss), maxSpeed, STEPS2TIME(waiting));
-        personRows.push_back(buf);
+        const int precision = sumoPrecision();
+        personRows.push_back(csvRow("%s,%d,%.*f,%.2f,%.*f,%.2f,%.*f,%.2f,%.*f,%.2f,%.*f\n",
+                  p.id.c_str(), si, precision, STEPS2TIME(s.departed), s.departPos,
+                  precision, s.arrived >= 0 ? STEPS2TIME(s.arrived) : -1., s.arrived >= 0 ? s.arrivalPos : -1.,
+                  precision, STEPS2TIME(duration), s.arrived >= 0 ? distance : -1.,
+                  precision, STEPS2TIME(timeLoss), maxSpeed, precision, STEPS2TIME(waiting)));
     }
 }
 

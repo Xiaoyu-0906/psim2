@@ -1,6 +1,7 @@
 // Engine argument parsing for both the standalone binary and the optional library.
 #include "options.hpp"
 #include "scene.hpp"
+#include "native_csv.hpp"
 #include <fstream>
 #include <sstream>
 
@@ -21,6 +22,13 @@ static ps::SVCPermissions parseClasses(const std::string& s) {
     return p;
 }
 
+
+static double reportPeriod(const std::string& value, const std::string& option) {
+    const double seconds = ps::sceneNumber(value, option.c_str());
+    if (!ps::validReportPeriod(seconds))
+        throw std::runtime_error(option + " must be disabled or round to a positive millisecond interval");
+    return seconds;
+}
 
 static void readOptions(ps::Options& o, int argc, const char* const* argv) {
     using namespace ps;
@@ -131,12 +139,12 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--lc-levels") o.lcLevels = true;
         else if (a == "--lc-single") o.lcSingle = true;
         else if (a == "--lc-dyncolor") o.lcDynColor = true;
-        else if (a == "--edgedata-period") o.edgedataPeriod = std::stod(next());
+        else if (a == "--edgedata-period") o.edgedataPeriod = reportPeriod(next(), a);
         else if (a == "--psim2.net-updates") o.netUpdatesFile = next();
         else if (a == "--psim2.net-receipts") o.netReceiptsFile = next();
         else if (a == "--edits") o.editsFile = next();
         else if (a == "--extrapolate-departpos") o.extrapolateDepartPos = true;
-        else if (a == "--summary-period") o.summaryPeriod = std::stod(next());
+        else if (a == "--summary-period") o.summaryPeriod = reportPeriod(next(), a);
         else if (a.rfind("--pedestrian.", 0) == 0) o.pedOptions.emplace_back(a.substr(2), next());
         else if (a == "--device.rerouting.probability") o.rerouteProb = std::stod(next());
         else if (a == "--device.rerouting.period") o.reroutePeriod = std::stod(next());

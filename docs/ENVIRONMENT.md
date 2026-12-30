@@ -25,6 +25,19 @@ line number. Same-time edits keep their file order. For previews, batches of
 limits or a different graph use a [network schedule](NET_UPDATES.md).
 At a step boundary the engine applies pending attribute edits first.
 
+## Native report clocks
+
+`--summary-period` and `--edgedata-period` use seconds. Nonpositive
+periods disable the corresponding report. A positive period must round
+to at least one millisecond. Align it with the simulation step for
+regular samples. Without an explicit new summary period, resuming a
+checkpoint keeps the stored setting, including a disabled summary.
+
+Collision, summary and edge interval times keep their integer spelling
+at whole seconds. Fractional times use two decimal places, or three for
+millisecond offsets. Trip, pedestrian and collision rows are sized to
+include the complete identifier and row terminator.
+
 ## Recording trajectories
 
 For a half-second simulation, pass `--step 0.5` to `tools/psim2scen.py`

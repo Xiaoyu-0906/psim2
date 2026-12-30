@@ -16,6 +16,7 @@
 
 #include "model.hpp"
 #include "fcd_output.hpp"
+#include "native_csv.hpp"
 #include "net_update.hpp"
 
 #include "scene.hpp"
@@ -1606,11 +1607,11 @@ void Sim::stepOnce() {
     }
     const Time next = now + DELTA_T;
     if (sensors.hasOutputs()) sensors.flush(*this, next);
-    if (edFile != nullptr && next % TIME2STEPS(opt.edgedataPeriod) == 0) {
-        writeEdgeData(STEPS2TIME(next) - opt.edgedataPeriod, STEPS2TIME(next));
+    if (edFile && opt.edgedataPeriod > 0 && next % TIME2STEPS(opt.edgedataPeriod) == 0) {
+        writeEdgeData(STEPS2TIME(next - TIME2STEPS(opt.edgedataPeriod)), STEPS2TIME(next));
         edLastEnd = next;
     }
-    if (sumFile != nullptr && now % TIME2STEPS(opt.summaryPeriod) == 0) {
+    if (sumFile && opt.summaryPeriod > 0 && now % TIME2STEPS(opt.summaryPeriod) == 0) {
         writeSummaryRow();
     }
     tTLS += t1 - t0;
@@ -1693,7 +1694,7 @@ FILE* Sim::openOutput(const std::string& name, bool compressible) const {
 void Sim::flushLaneChanges() {
     for (const LaneChangeEvent& e : lcEvents) {
         if (xmlChanges.file) writeXmlChange(e);
-        if (lcFile) std::fprintf(lcFile, "%.2f,%s,%s,%s,%.2f,%.2f,%d\n", e.time, veh[e.veh].id.c_str(), net.lanes[e.from].id.c_str(),
+        if (lcFile) std::fprintf(lcFile, "%.*f,%s,%s,%s,%.2f,%.2f,%d\n", sumoPrecision(), e.time, veh[e.veh].id.c_str(), net.lanes[e.from].id.c_str(),
                      net.lanes[e.to].id.c_str(), e.pos, e.speed, e.reason);
     }
     nLaneChangesTotal += lcEvents.size();
@@ -1719,7 +1720,9 @@ void Sim::writeEdgeData(double begin, double end) {
             edEntered[l] = 0;
         }
         if (sampled > 0 || entered > 0) {
-            std::fprintf(edFile, "%.0f,%.0f,%s,%d,%.4f,%.4f,%.4f\n", begin, end, edge.id.c_str(), entered, sampled, dist, wait);
+            std::fprintf(edFile, "%.*f,%.*f,%s,%d,%.4f,%.4f,%.4f\n",
+                         reportTimePrecision(TIME2STEPS(begin)), begin, reportTimePrecision(TIME2STEPS(end)), end,
+                         edge.id.c_str(), entered, sampled, dist, wait);
         }
     }
 }
@@ -1739,7 +1742,7 @@ void Sim::writeSummaryRow() {
             speedSum += speed;
         }
     }
-    std::fprintf(sumFile, "%.0f,%d,%zu,%zu,%d,%d,%d,%.4f\n", STEPS2TIME(now), nInserted, running.size() + transfer.size(),
+    std::fprintf(sumFile, "%.*f,%d,%zu,%zu,%d,%d,%d,%.4f\n", reportTimePrecision(now), STEPS2TIME(now), nInserted, running.size() + transfer.size(),
                  pending.size(), nArrived, nTeleported, halting, moving > 0 ? speedSum / moving : -1.0);
 }
 
@@ -1892,7 +1895,6 @@ void Sim::writeTripinfo(int v, bool unfinished, bool teleported) {
     if ((opt.sumoMode && !xmlTrip.file && !tripStatsEnabled()) || !x.tripinfoDevice) {
         return;
     }
-    char buf[512];
     // MSDevice_Tripinfo::generateOutput: the duration up to the simulation end, the route length up to the position
     const double end = STEPS2TIME(now + DELTA_T);
     const double duration = unfinished ? end - x.departTime : x.arrivalTime - x.departTime;
@@ -1913,13 +1915,12 @@ void Sim::writeTripinfo(int v, bool unfinished, bool teleported) {
     }
     if (xmlTrip.file) writeXmlTrip(v, unfinished, teleported, duration, routeLength, stopTime);
     if (opt.sumoMode) return;
-    std::snprintf(buf, sizeof(buf), "%s,%s,%s,%d,%.2f,%s,%s,%.2f,%s,%s,%d,%d,%d,%s,%d\n", x.id.c_str(), formatSumoTime(x.departTime).c_str(),
+    tripRows.push_back(csvRow("%s,%s,%s,%d,%.2f,%s,%s,%.2f,%s,%s,%d,%d,%d,%s,%d\n", x.id.c_str(), formatSumoTime(x.departTime).c_str(),
                   formatSumoTime(STEPS2TIME(x.depart) == x.departTime ? 0.0 : x.departTime - STEPS2TIME(x.depart)).c_str(),
                   x.departLaneActual, x.departSpeedActual, unfinished ? "-1.00" : formatSumoTime(x.arrivalTime).c_str(),
                   formatSumoTime(duration).c_str(), routeLength, formatSumoTime(x.timeLoss).c_str(),
                   formatSumoTime(x.tripWaiting).c_str(), x.waitingCount, x.nLaneChanges, x.nTeleports, formatSumoTime(stopTime).c_str(),
-                  x.nReroutes);
-    tripRows.push_back(buf);
+                  x.nReroutes));
 }
 
 void Sim::writeUnfinishedTrips() {
@@ -1974,10 +1975,6 @@ void Sim::beginRun() {
         edWait.assign(net.lanes.size(), 0);
         edEntered.assign(net.lanes.size(), 0);
     }
-    if (opt.summaryPeriod > 0) {
-        sumFile = openOutput("summary.csv");
-        std::fprintf(sumFile, "time,inserted,running,waiting,arrived,teleports,halting,meanSpeed\n");
-    }
     if (!opt.state.load.empty()) {
         loadState(opt.state.load);
         if (!opt.editsFile.empty()) {
@@ -1986,6 +1983,12 @@ void Sim::beginRun() {
         // CLI transformations apply once, never to a later TraCI reset.
         opt.state.offsetSet = false;
         opt.state.remove.clear();
+    }
+    // A restored run may have disabled the native summary. Decide
+    // whether to open it only after the effective period is known.
+    if (opt.summaryPeriod > 0) {
+        sumFile = openOutput("summary.csv");
+        std::fprintf(sumFile, "time,inserted,running,waiting,arrived,teleports,halting,meanSpeed\n");
     }
     // A failed restore must not replace an earlier receipt or event log.
     if (netUpdates || opt.fcdEvents) openUpdateLogs();
@@ -2143,8 +2146,9 @@ void Sim::writeOutputs() {
         std::fprintf(so, "id,busStop,lane,pos,parking,started,ended\n");
         for (const Veh& x : veh) {
             for (const StopRecord& r : x.exr().stopLog) {
-                std::fprintf(so, "%s,%s,%s,%.2f,%d,%.2f,%.2f\n", x.id.c_str(), r.busStop >= 0 ? busStops[r.busStop].id.c_str() : "",
-                             net.lanes[r.lane].id.c_str(), r.pos, (int)r.parking, STEPS2TIME(r.started), STEPS2TIME(r.ended));
+                std::fprintf(so, "%s,%s,%s,%.2f,%d,%.*f,%.*f\n", x.id.c_str(), r.busStop >= 0 ? busStops[r.busStop].id.c_str() : "",
+                             net.lanes[r.lane].id.c_str(), r.pos, (int)r.parking,
+                             sumoPrecision(), STEPS2TIME(r.started), sumoPrecision(), STEPS2TIME(r.ended));
             }
         }
         std::fclose(so);

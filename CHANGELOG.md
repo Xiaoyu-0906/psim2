@@ -25,6 +25,7 @@
 - Offer `includePhysicalDetails=False` on in-process publications. Keep the migration checks and demand diagnostics while returning physical counts and peak displacement.
 - Format the detailed vehicle and gap rows without per-field locale conversion. Preserve full double precision and escaped identifiers.
 - Stream native vehicle CSV through `--fcd-stdout`. Opt into a bounded I/O queue with `--fcd-buffered`. A failed write stops the run.
+- Keep fractional event times and long identifiers in native reports. Reject positive reporting periods that round to zero and honor a disabled summary when resuming.
 - Serialize native and XML vehicle positions in bounded batches, preserving the order of vehicles and their riders.
 
 ### Additional signal and collision state

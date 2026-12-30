@@ -1,0 +1,92 @@
+"""Small native report intervals, collision times and long identifiers."""
+import csv
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_net_updates import ROOT, car, road
+
+
+class NativeReports(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.scene = ROOT / "examples/grid3x3/scene.psim2"
+
+    def simulate(self, *args, fail=False):
+        p = subprocess.run([ROOT / "psim2/psim2", self.scene, "--out", "./", "--end", "36", *args],
+                           cwd=self.work, timeout=30, text=True, capture_output=True)
+        self.assertEqual(p.returncode, 1 if fail else 0, p.stderr)
+        return p.stderr
+
+    def prepare(self, net, demand):
+        (self.work / "net.xml").write_text(net)
+        (self.work / "cars.xml").write_text("<routes>" + demand + "</routes>")
+        self.scene = self.work / "scene.psim2"
+        subprocess.run([sys.executable, ROOT / "tools/psim2scen.py", "net.xml", "cars.xml", self.scene,
+                        "--full-net", "--step", "0.5"], cwd=self.work, timeout=30, check=True)
+
+    def read(self, name):
+        path = self.work / (name + ".csv")
+        self.assertTrue(path.read_bytes().endswith(b"\n"), name)
+        with path.open(newline="") as f:
+            return list(csv.DictReader(f))
+
+    def test_invalid_period_is_rejected_before_open(self):
+        for option in ("--summary-period", "--edgedata-period"):
+            for value in ("0.0001", "nan", "inf", "1e38", "12garbage"):
+                with self.subTest(option=option, value=value):
+                    self.assertIn(option, self.simulate(option, value, fail=True))
+                    self.assertFalse((self.work / "summary.csv").exists())
+                    self.assertFalse((self.work / "edgedata.csv").exists())
+
+    def test_legacy_disabled_intervals(self):
+        self.simulate("--summary-period", "-1", "--edgedata-period", "-1")
+        self.assertFalse((self.work / "summary.csv").exists())
+        self.assertFalse((self.work / "edgedata.csv").exists())
+
+    def test_resume_with_summary_disabled(self):
+        self.simulate("--summary-period", "0", "--save-state.times", "5", "--save-state.files", "cut.xml")
+        self.simulate("--load-state", "cut.xml")
+        self.assertFalse((self.work / "summary.csv").exists())
+        self.simulate("--load-state", "cut.xml", "--summary-period", "1")
+        self.assertEqual(self.read("summary")[0]["time"], "5")
+
+    def test_subsecond_collision_and_long_ids(self):
+        front, rear = "x" * 700, "车" * 290
+        self.prepare(road(), '<vType id="car" sigma="0" speedDev="0"/>' +
+                     car(front, "a b", 22) + car(rear, "a b", 10, depart=0.5))
+        args = ("--summary-period", "0.5", "--edgedata-period", "0.5", "--collision.mingap-factor", "5",
+                "--collision.action", "teleport", "--parallel-min-vehicles", "0", "--fcd-events")
+        for n in ("1", "4"):
+            self.simulate(*args, "--threads", n)
+            collision, = self.read("collisions")
+            self.assertEqual((collision["collider"], collision["victim"]), (rear, front))
+            self.assertEqual(float(collision["time"]), .5)
+            event = json.loads((self.work / "fcd-events.jsonl").read_text().splitlines()[0])
+            self.assertEqual((event["timeMs"], event["id"]), (500, rear))
+            self.assertEqual({v["id"] for v in self.read("tripinfo")}, {front, rear})
+            times = [float(r["time"]) for r in self.read("summary")]
+            self.assertEqual(times, [i / 2 for i in range(len(times))])
+            self.assertIn(.5, times)
+            data = self.read("edgedata")
+            self.assertTrue(data)
+            self.assertTrue(all(float(r["end"]) - float(r["begin"]) == .5 for r in data))
+
+    def test_long_walking_id(self):
+        name = "walker" * 110
+        self.prepare((ROOT / "examples/signal/road.net.xml").read_text(),
+                     '<vType id="walker" vClass="pedestrian" speedFactor="1" speedDev="0"/>' +
+                     f'<person id="{name}" type="walker" depart="1" departPos="5">'
+                     '<walk edges="A1B1" arrivalPos="12"/></person>')
+        self.simulate()
+        record, = self.read("personinfo")
+        self.assertEqual(record["id"], name)
+
+
+if __name__ == "__main__":
+    unittest.main()

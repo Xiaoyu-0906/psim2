@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "net_update.hpp"
+#include "native_csv.hpp"
 #include <iomanip>
 
 namespace ps {
@@ -181,6 +182,10 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         f.clear();
         vic.clear();
         rows[i].clear();
+        auto record = [&](int collider, int victim, double gap) {
+            rows[i].push_back(csvRow("%.*f,%s,%s,%s,%s,%.2f\n", reportTimePrecision(now), STEPS2TIME(now),
+                                      stage, net.lanes[l].id.c_str(), veh[collider].id.c_str(), veh[victim].id.c_str(), gap));
+        };
         if (opt.checkJunctions && mustCheckJunctionCollisions(l)) {
             // collisions with the vehicles on the foe lanes inside the junction (gap -1)
             std::vector<std::pair<int, int>> jc;
@@ -188,10 +193,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
             for (const auto& cv : jc) {
                 f.push_back(cv.first);
                 vic.push_back(cv.second);
-                char buf[256];
-                std::snprintf(buf, sizeof(buf), "%.0f,%s,%s,%s,%s,%.2f\n", STEPS2TIME(now), stage, net.lanes[l].id.c_str(),
-                              veh[cv.first].id.c_str(), veh[cv.second].id.c_str(), -1.0);
-                rows[i].push_back(buf);
+                record(cv.first, cv.second, -1.0);
             }
         }
         const size_t nJunction = f.size();
@@ -277,10 +279,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
                 }
             }
             for (size_t j = nJunction; j < f.size(); ++j) {
-                char buf[256];
-                std::snprintf(buf, sizeof(buf), "%.0f,%s,%s,%s,%s,%.2f\n", STEPS2TIME(now), stage, net.lanes[l].id.c_str(),
-                              veh[f[j]].id.c_str(), veh[vic[j]].id.c_str(), sublaneGap(f[j], vic[j]));
-                rows[i].push_back(buf);
+                record(f[j], vic[j], sublaneGap(f[j], vic[j]));
             }
             if (opt.collisionStopTime) return;  // preserve collider-victim pairing
             std::sort(f.begin(), f.end());
@@ -332,11 +331,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
             }
         }
         for (size_t j = nJunction; j < f.size(); ++j) {
-            char buf[256];
-            std::snprintf(buf, sizeof(buf), "%.0f,%s,%s,%s,%s,%.2f\n", STEPS2TIME(now), stage, net.lanes[l].id.c_str(),
-                          veh[f[j]].id.c_str(), veh[vic[j]].id.c_str(),
-                          j < nRegular ? collisionGap(f[j], vic[j]) : -1.0);
-            rows[i].push_back(buf);
+            record(f[j], vic[j], j < nRegular ? collisionGap(f[j], vic[j]) : -1.0);
         }
         if (opt.collisionStopTime) return;
         // std::set<const MSVehicle*, ComparatorNumericalIdLess>

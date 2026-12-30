@@ -4,6 +4,7 @@
 #include "net_update.hpp"
 #include "state_codec.hpp"
 #include "options.hpp"
+#include "native_csv.hpp"
 #include <filesystem>
 #include <set>
 #include <utility>
@@ -198,6 +199,8 @@ template<class T> void bind(std::vector<T>& next, const std::vector<T>& live) {
 
 void validate(Sim& x, const Sim& s, Time time) {
     require(x.now == time && x.step >= 0 && x.now >= 0, "clock mismatch");
+    require(validReportPeriod(x.opt.summaryPeriod) && validReportPeriod(x.opt.edgedataPeriod),
+            "invalid native output period");
     require(x.nextScheduledEdit <= x.scheduledEdits.size(), "invalid edit cursor");
     const size_t n = x.veh.size();
     require(n == x.kin.size() && x.scheduledVehicles <= n && x.nextToLoad <= x.scheduledVehicles,
