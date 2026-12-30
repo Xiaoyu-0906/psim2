@@ -129,6 +129,50 @@ class Detours(unittest.TestCase):
         restarted = self.simulate(plan, False, 4, "--load-state", "cut.xml")
         self.assertEqual(restarted, ([], [r for r in fcd if float(r["time"]) >= 3], trips))
 
+    def test_parallel_projection_preserves_vehicle_order(self):
+        # One shared route crosses a 4096-slot migration batch. A failure
+        # must report the first requested lane in demand order, preserving
+        # the live route for the following successful proposal.
+        total = 4165
+        names = [f"car{i:05d}" for i in range(total)]
+        trips = ['<routes><vType id="car" speedDev="0" sigma="0"/>',
+                 '<route id="same" edges="entry middle exit"/>']
+        for i, name in enumerate(names):
+            lane = ' arrivalLane="0"' if i in (33, 62, 340, 4123) else ""
+            trips.append(f'<vehicle id="{name}" type="car" route="same" depart="{90 if i else 0}"{lane}/>')
+        self.d.joinpath("bulk.xml").write_text("".join(trips) + "</routes>")
+        self.command(sys.executable, ROOT / "tools/psim2scen.py", "open.net.xml", "bulk.xml",
+                     "bulk.psim2", "--full-net", "--step", ".2")
+        closed = ET.parse(self.d / "closed.net.xml")
+        closed.find(".//lane[@id='exit_0']").set("allow", "bus")
+        closed.write(self.d / "restricted.xml")
+        self.command(sys.executable, ROOT / "tools/psim2net.py", "restricted.xml", "restricted.network")
+        self.d.joinpath("changes").write_text(
+            "0.2 0 build restricted.network\n0.2 0 dryBuild closed.network\n0.2 0 build closed.network\n"
+            "0.6 1 build open.network\n")
+
+        def run(threads, *flags):
+            self.command(ROOT / "psim2/psim2", "bulk.psim2", "--out", "./", "--fcd", "--end", 2,
+                         "--threads", threads, "--parallel-min-vehicles", 0, "--psim2.net-updates", "changes", *flags)
+            return tuple(self.d.joinpath(file).read_bytes() for file in ("changes.jsonl", "fcd.csv", "collisions.csv"))
+
+        serial = run(1, "--save-state.times", ".4", "--save-state.files", "bulk.cut")
+        rows = [json.loads(line) for line in serial[0].splitlines()]
+        self.assertEqual([r["status"] for r in rows], ["rejected", "preview", "published", "published"])
+        self.assertEqual(rows[0]["reason"], "requested lane excludes " + names[33])
+        self.assertEqual(rows[0]["revision"], 0)
+        affected = rows[2]["demandMigration"]["vehicles"]
+        self.assertEqual(rows[1]["demandMigration"], rows[2]["demandMigration"])
+        self.assertEqual([x["id"] for x in affected], names)
+        self.assertEqual(affected[0]["result"], "repaired")
+        self.assertTrue(all(x["result"] == "deferred" for x in affected[1:]))
+        self.assertEqual(rows[3]["demandMigration"]["vehicles"], [])
+        self.assertTrue(run(6) == serial, "ordered receipts or trajectories changed")
+        tail = run(4, "--load-state", "bulk.cut")
+        self.assertEqual([json.loads(x) for x in tail[0].splitlines()], rows[3:])
+        expected = [r for r in csv.DictReader(serial[1].decode().splitlines()) if float(r["time"]) >= .4]
+        self.assertEqual(list(csv.DictReader(tail[1].decode().splitlines())), expected)
+
     def test_reference_equipment_and_via_draws(self):
         self.d.joinpath("paths.xml").write_text(
             '<routes><vType id="car" speedDev="0" sigma="0"/>'

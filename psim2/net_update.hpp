@@ -147,12 +147,15 @@ private:
     bool previewOccupied = false;
 };
 
-// Invalidate before a TraCI command or an observation that creates frame counters.
+// Invalidate before a mutating command or an observation that creates frame counters.
 using Preview = std::unique_ptr<Prepared>;
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
                     NetworkDraft* draft = nullptr, Preview* retired = nullptr);
 
 enum class Repair { Valid, Repaired, Waiting };
-Repair repairRoute(Sim& s, int v, bool replacePrivateRoute = false);
+// The first disconnected turn, the final index if connected, or -1
+// when the current road is prohibited. Check before mutating the route.
+int firstBrokenTurn(const Sim& s, int v);
+Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute = false);
 }  // namespace updates
 }  // namespace ps

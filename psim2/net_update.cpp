@@ -137,18 +137,22 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     return r;
 }
 
+int firstBrokenTurn(const Sim& s, int v) {
+    const auto& x = s.veh[v];
+    const auto& route = s.routes.at(x.route);
+    if (!s.net.edgeAllows(route.at(x.routeIdx), x.vclass)) return -1;
+    int first = x.routeIdx;
+    while (first + 1 < int(route.size()) && s.net.allowedLanes(route[first], route[first + 1], x.vclass)) ++first;
+    return first;
+}
+
 // Preserve every usable segment. Bridge only a broken turn, rejoining as
 // early as possible and never skipping a mandatory stop/via occurrence.
-Repair repairRoute(Sim& s, int v, bool replacePrivateRoute) {
+Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute) {
+    if (first < 0) return Repair::Waiting;
     Veh& x = s.veh[v];
     const auto& route = s.routes.at(x.route);
-    const int start = x.routeIdx, end = int(route.size()) - 1;
-    if (!s.net.edgeAllows(route.at(start), x.vclass)) return Repair::Waiting;
-    auto connected = [&](int i) {
-        return s.net.allowedLanes(route[i], route[i + 1], x.vclass) != nullptr;
-    };
-    int first = start;
-    while (first < end && connected(first)) ++first;
+    const int end = int(route.size()) - 1;
     if (first == end) return Repair::Valid;
     if (!replacePrivateRoute && x.status == VehStatus::PENDING && x.depart > s.now) return Repair::Waiting;
 
@@ -167,7 +171,7 @@ Repair repairRoute(Sim& s, int v, bool replacePrivateRoute) {
     std::vector<int> occurrence(route.size(), -1);
     for (int i = 0; i <= first; ++i) occurrence[i] = i;
     for (int i = first; i < end;) {
-        if (connected(i)) {
+        if (s.net.allowedLanes(route[i], route[i + 1], x.vclass)) {
             result.push_back(route[++i]);
         } else {
             std::vector<int> path;
@@ -682,7 +686,7 @@ void Sim::processNetworkUpdates() {
         if (it->second > now) { ++it; continue; }
         const auto status = veh[v].status;
         if (status == VehStatus::PENDING || status == VehStatus::RUNNING) {
-            if (repairRoute(*this, v) == Repair::Waiting) {
+            if (repairRoute(*this, v, firstBrokenTurn(*this, v)) == Repair::Waiting) {
                 it->second = now + TIME2STEPS(1);
                 ++it;
                 continue;

@@ -2,6 +2,7 @@
 #include "../experimental/inprocess/psim2.h"
 #include "traci_codec.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 #include <future>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace {
 using namespace ps;
@@ -124,6 +126,67 @@ void makeNetwork(const char* scene, const std::string& target) {
     }
     out.close();
     require(copying && out, "candidate creation failed");
+}
+
+// Every lane has its own leader chain. Two separate groups exceed
+// the displacement bound in the rejected version. The first error,
+// partial counts, later success and continued traffic must all agree.
+void checkQueueMigration(const std::string& prefix) {
+    constexpr int roads = 64, perRoad = 20, count = roads * perRoad;
+    const std::string scene = prefix + "queues.psim2";
+    const std::string moved = prefix + "move.network", invalid = prefix + "too-far.network";
+    auto write = [&](const std::string& name, int shift) {
+        std::ofstream out(name);
+        if (!shift) out << "STEP 1\nTYPE car passenger length=5 sigma=0\n";
+        out << "NETVERSION 1 20\nNOINTERNAL 1\n";
+        for (int i = 0; i < roads; ++i) {
+            const auto edge = "e" + std::to_string(i);
+            const int y = 20 * i + (shift > 1 && (i == 5 || i == 52) ? 4 : std::min(shift, 1));
+            out << "EDGE " << edge << " normal x" << i << " y" << i << " -1 -\n"
+                << "LANE " << edge << "_0 " << edge << " 0 10 400 3.2 8589934591 8589934591 8589934591 0,"
+                << y << ";400," << y << '\n';
+        }
+        for (int i = 0; i < roads; ++i) {
+            out << "JUNC x" << i << " dead_end - -\nJUNC y" << i << " dead_end e" << i << "_0 -\n";
+        }
+        if (!shift) {
+            for (int i = 0; i < roads; ++i) out << "ROUTE r" << i << " e" << i << '\n';
+            for (int i = 0; i < count; ++i)
+                out << "VEH v" << i << " car r" << i / perRoad << " 0 0 0 " << 10 + i % perRoad * 14
+                    << " max - current current\n";
+        }
+        out.close();
+        require(bool(out), "could not write queue input");
+    };
+    write(scene, 0);
+    write(moved, 1);
+    write(invalid, 2);
+    auto run = [&](const char* workers) {
+        const char* args[] = {scene.c_str(), "--sumo-mode", "--threads", workers, "--out", prefix.c_str()};
+        check(psim2_start(int(std::size(args)), args));
+        advance(2);
+        const auto before = frame(2000, 0, nullptr, count);
+        const char* result = nullptr;
+        check(psim2_publish_network_policy(invalid.c_str(), "", 0, 0, 1, 2, 0, 1, &result));
+        receipt(result, "rejected");
+        std::string replies(result);
+        require(replies.find("head displacement exceeds") != std::string::npos &&
+                replies.find("v119\"") != std::string::npos, "incorrect first rejected vehicle");
+        require(before.rows == frame(2000, 0, nullptr, count).rows, "failed edit changed traffic");
+        check(psim2_publish_network_policy(moved.c_str(), "", 0, 1, 1, 2, 0, 1, &result));
+        receipt(result, "preview");
+        replies += result;
+        check(psim2_publish_network_policy(moved.c_str(), "", 0, 0, 1, 2, 0, 1, &result));
+        receipt(result, "published");
+        replies += result;
+        require(std::string(result).find("\"changedHeadCount\":1280") != std::string::npos, "incomplete queue");
+        advance(4);
+        const auto after = frame(4000, 1, nullptr, count);
+        check(psim2_finish());
+        return std::make_pair(replies, after.rows);
+    };
+    const auto serial = run("1");
+    require(serial == run("6"), "migration depends on worker count");
 }
 
 // Exercise worker-side visibility and variable-length encoding in
@@ -327,6 +390,8 @@ int main(int argc, char** argv) try {
         require(psim2_lane_geometry(0, nullptr, &data, &length), "closed map remained visible");
     }
     checkLargeFrame(prefix);
+    checkQueueMigration(prefix);
+    std::cout << "64 parallel queues and ordered rejection passed\n";
     std::cout << "6 embedded grid runs and 1280-vehicle parallel frame checks passed\n";
     return 0;
 } catch (const std::exception& e) {

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <charconv>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <unordered_set>
@@ -824,7 +825,19 @@ bool translatedLane(const Sim& live, const Correspondence& m, int old, int targe
     return true;
 }
 
-void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int v, double limit) {
+struct JourneyProjection {
+    int departure = -1;
+    int firstBroken = -1;
+    bool translated = false;
+    bool rebuildTail = false;
+    bool cannotBrake = false;
+    std::exception_ptr error;
+};
+
+// Only the current slot of the isolated candidate is writable here.
+// Counters, lane queues and route repairs belong to the ordered pass.
+void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int v, double limit,
+                  JourneyProjection& projection) {
     Sim& s = plan.next;
     Veh& x = s.veh[v];
     Kin& k = s.kin[v];
@@ -900,16 +913,17 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     x.aliasLoopLane = reminder(x.aliasLoopLane);
     for (int& l : x.noRem) l = m.lane(l);
     if (x.departNetworkLane >= 0) {
-        const auto& id = m.old.lanes[x.departNetworkLane].id;
+        const int origin = x.departNetworkLane;
+        const auto& id = m.old.lanes[origin].id;
         x.departNetworkLane = lookup(m.net.laneIdx, id);
-        if (x.departNetworkLane < 0 && (active || transferring)) plan.departureIDs.emplace(v, id);
+        if (x.departNetworkLane < 0 && (active || transferring)) projection.departure = origin;
     }
     if (transferring) {
         // transferAdd installs reminders on the first lane of this edge.
         // A failed freeInsertion can leave k.lane on a different lane of
         // that same edge. Preserve both identities and the original clock.
         k.lane = reminder(k.lane);
-        if (translated) ++plan.counts.translatedTransfers;
+        projection.translated = translated;
         require(k.lane >= 0 && x.teleportLoopLane >= 0 && k.further.empty() &&
                 m.net.lanes[k.lane].edge == s.curEdge(v) &&
                 m.net.lanes[x.teleportLoopLane].edge == s.curEdge(v), "unresolved vehicle transfer ", x.id);
@@ -921,7 +935,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         k.lane = -1;
         k.further.clear();
     }
-    if (active && translated) ++plan.counts.translatedAliases;
+    if (active) projection.translated = translated;
     if (!active && !pending && !transferring) return;
     auto ordinal = [&](int old, int i) {
         int l = m.lane(m.old.edges[old].lanes.at(i));
@@ -950,8 +964,24 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         }
     }
     if (before.length != after.length) k.pos *= after.length / before.length;
-    if (updateTail || (plan.construction && k.pos < s.vt(v).length && x.routeIdx > 0 &&
-                       !sameGeometry(before, after))) {
+    projection.rebuildTail = updateTail || (plan.construction && k.pos < s.vt(v).length && x.routeIdx > 0 &&
+                                           !sameGeometry(before, after));
+    if (m.changed.count(junction(m.net, k.lane)) && s.routeEdge(v, 1) >= 0)
+        projection.cannotBrake = !(after.length - k.pos >= s.cfBrakeGap(v, k.speed));
+}
+
+void finishProjection(Prepared& plan, const Correspondence& m, int v, const JourneyProjection& projection) {
+    auto& s = plan.next;
+    auto& x = s.veh[v];
+    auto& k = s.kin[v];
+    if (projection.departure >= 0) plan.departureIDs.emplace(v, m.old.lanes[projection.departure].id);
+    if (projection.translated) {
+        if (x.status == VehStatus::TELEPORTING) ++plan.counts.translatedTransfers;
+        else ++plan.counts.translatedAliases;
+    }
+    if (projection.error) std::rethrow_exception(projection.error);
+    if (x.status != VehStatus::RUNNING) return;
+    if (projection.rebuildTail) {
         // computeFurtherLanes treats a new insertion as having no
         // reminders on its tail. A surviving tail may already be passing
         // a detector. Keep its reminder until the rear actually leaves.
@@ -963,8 +993,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
                    std::find(excluded.begin(), excluded.end(), lane) == excluded.end();
         }), x.noRem.end());
     }
-    if (m.changed.count(junction(m.net, k.lane)) && s.routeEdge(v, 1) >= 0)
-        require(after.length - k.pos >= s.cfBrakeGap(v, k.speed), "cannot brake after projection ", x.id);
+    require(!projection.cannotBrake, "cannot brake after projection ", x.id);
     s.lanes[k.lane].vehs.push_back(v);
 }
 
@@ -1057,9 +1086,12 @@ std::ostream& operator<<(std::ostream& out, PhysicalValue field) {
     return out.write(buffer, result.ptr - buffer);
 }
 
-void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit) {
+// Each vehicle belongs to one primary queue. Lane order, leader
+// dependencies and the arithmetic within each queue stay unchanged.
+void placeRange(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit,
+                size_t first, size_t end, PhysicalSummary& counts) {
     Sim& s = p.next;
-    for (size_t l = 0; l < s.lanes.size(); ++l) {
+    for (size_t l = first; l < end; ++l) {
         auto& lane = s.lanes[l];
         auto& q = lane.vehs;
         if (q.empty()) continue;
@@ -1108,16 +1140,16 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             if (migrated(live, s, v)) {
                 if (!s.frameSegments.empty()) s.breakVehicleFrame(v);
                 if (live.opt.fcdEditEvents) p.frameBreaks.push_back(v);
-                if (headChanged(live, s, v)) ++p.counts.changedHeads;
-                else ++p.counts.changedTailsOnly;
-                if (k.backPos < 0) ++p.counts.overhangs;
+                if (headChanged(live, s, v)) ++counts.changedHeads;
+                else ++counts.changedTailsOnly;
+                if (k.backPos < 0) ++counts.overhangs;
             }
-            ++p.counts.vehicles;
-            p.counts.widthExcesses += !newExcess && widthExcess > NUMERICAL_EPS;
-            p.counts.newWidthExcesses += newExcess;
-            p.counts.largestDisplacement = std::max(p.counts.largestDisplacement, d);
+            ++counts.vehicles;
+            counts.widthExcesses += !newExcess && widthExcess > NUMERICAL_EPS;
+            counts.newWidthExcesses += newExcess;
+            counts.largestDisplacement = std::max(counts.largestDisplacement, d);
             if (p.detailed) {
-                if (p.counts.vehicles > 1) p.vehicles << ',';
+                if (counts.vehicles > 1) p.vehicles << ',';
                 p.vehicles << "{\"id\":" << json(s.veh[v].id) << ",\"slot\":" << v
                            << ",\"fromLane\":" << json(a.id) << ",\"toLane\":" << json(b.id)
                            << ",\"positionBefore\":" << PhysicalValue{before.pos} << ",\"positionAfter\":" << PhysicalValue{k.pos}
@@ -1138,6 +1170,44 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             lane.brutto += s.vt(v).lengthWithGap();
             lane.netto += s.vt(v).length;
             leader = v;
+        }
+    }
+}
+
+void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit,
+                 ThreadPool& workers) {
+    auto& s = p.next;
+    const size_t n = s.lanes.size();
+    // Keep the per-vehicle JSON and optional FCD events in output order.
+    // Summary clients can reduce the counts of independent lane ranges.
+    if (p.detailed || live.opt.fcdEditEvents || !workers.parallelEnabled() || s.running.size() < 512) {
+        placeRange(live, p, prior, limit, 0, n, p.counts);
+    } else {
+        struct Range {
+            PhysicalSummary counts;
+            std::exception_ptr error;
+        };
+        const int parts = std::min(int(n), workers.size() * 8);
+        std::vector<Range> ranges(parts);
+        workers.parallel_for(parts, [&](int i) {
+            try {
+                placeRange(live, p, prior, limit, n * i / parts, n * (i + 1) / parts, ranges[i].counts);
+            } catch (const std::exception&) {
+                ranges[i].error = std::current_exception();
+            }
+        }, 1);
+        // A rejected edit reports the same prefix as the sequential sweep.
+        auto& sum = p.counts;
+        for (const auto& range : ranges) {
+            const auto& c = range.counts;
+            sum.vehicles += c.vehicles;
+            sum.widthExcesses += c.widthExcesses;
+            sum.newWidthExcesses += c.newWidthExcesses;
+            sum.changedHeads += c.changedHeads;
+            sum.changedTailsOnly += c.changedTailsOnly;
+            sum.overhangs += c.overhangs;
+            sum.largestDisplacement = std::max(sum.largestDisplacement, c.largestDisplacement);
+            if (range.error) std::rethrow_exception(range.error);
         }
     }
     s.rebuildPartials();
@@ -1349,48 +1419,81 @@ void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool pr
     s.buildRoutingGraph();
 }
 
-void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, double limit) {
+void publishJourney(Prepared& plan, const Correspondence& m, int v, const JourneyProjection& projection) {
     auto& s = plan.next;
     auto& repairs = plan.repairs;
-    for (int v = 0; v < int(s.veh.size()); ++v) {
-        remapVehicle(live, plan, m, v, limit);
-        const auto& x = s.veh[v];
-        if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
-        const auto removed = plan.removedAhead.find(v);
-        const bool replacement = removed != plan.removedAhead.end();
-        auto result = repairRoute(s, v, replacement);
-        if (replacement) {
-            require(result != Repair::Waiting, "no detour around removed road for ", x.id);
-            if (result == Repair::Valid) {
-                // The two surviving roads already connect directly.
-                ++s.veh[v].nReroutes;
-                result = Repair::Repaired;
-            }
+    finishProjection(plan, m, v, projection);
+    const auto& x = s.veh[v];
+    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) return;
+    const auto removed = plan.removedAhead.find(v);
+    const bool replacement = removed != plan.removedAhead.end();
+    auto result = repairRoute(s, v, projection.firstBroken, replacement);
+    if (replacement) {
+        require(result != Repair::Waiting, "no detour around removed road for ", x.id);
+        if (result == Repair::Valid) {
+            // The two surviving roads already connect directly.
+            ++s.veh[v].nReroutes;
+            result = Repair::Repaired;
         }
-        if (result == Repair::Valid) continue;
-        const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
-        if (result == Repair::Waiting)
-            plan.waiting.emplace(v, future ? x.depart : s.now + TIME2STEPS(1));
-        if (repairs.tellp() > 0) repairs << ',';
-        repairs << "{\"id\":" << json(x.id) << ",\"departed\":" << (x.status == VehStatus::RUNNING ? "true" : "false")
-                << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
-                << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
-                << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
-                << json(result == Repair::Repaired ? "repaired" : future ? "deferred" : "waiting");
-        if (replacement) {
-            repairs << ",\"removedAhead\":[";
-            for (size_t i = 0; i < removed->second.size(); ++i)
-                repairs << (i ? "," : "") << json(m.old.edges[removed->second[i]].id);
-            repairs << ']';
+    }
+    if (result == Repair::Valid) return;
+    const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
+    if (result == Repair::Waiting)
+        plan.waiting.emplace(v, future ? x.depart : s.now + TIME2STEPS(1));
+    if (repairs.tellp() > 0) repairs << ',';
+    repairs << "{\"id\":" << json(x.id) << ",\"departed\":" << (x.status == VehStatus::RUNNING ? "true" : "false")
+            << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
+            << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
+            << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
+            << json(result == Repair::Repaired ? "repaired" : future ? "deferred" : "waiting");
+    if (replacement) {
+        repairs << ",\"removedAhead\":[";
+        for (size_t i = 0; i < removed->second.size(); ++i)
+            repairs << (i ? "," : "") << json(m.old.edges[removed->second[i]].id);
+        repairs << ']';
+    }
+    repairs << ",\"edges\":[";
+    bool comma = false;
+    for (int e : s.routes[x.route]) {
+        if (comma) repairs << ',';
+        repairs << json(s.net.edges[e].id);
+        comma = true;
+    }
+    repairs << "]}";
+}
+
+void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, double limit, ThreadPool& workers) {
+    auto& s = plan.next;
+    // Bound speculative work and storage on rejected graphs. Within each
+    // batch workers only read route arrays. Repairs after the barrier append
+    // new routes or replace one with a proven sole owner (remapRoutes).
+    constexpr int limitPerBatch = 4096;
+    constexpr int grain = 32;
+    const int total = int(s.veh.size());
+    auto project = [&](int v) {
+        JourneyProjection result;
+        try {
+            remapVehicle(live, plan, m, v, limit, result);
+            const auto status = s.veh[v].status;
+            if (status == VehStatus::RUNNING || status == VehStatus::PENDING)
+                result.firstBroken = firstBrokenTurn(s, v);
+        } catch (const std::exception&) {
+            // The first error in vehicle order determines the rejection
+            // receipt, irrespective of which worker finished first.
+            result.error = std::current_exception();
         }
-        repairs << ",\"edges\":[";
-        bool comma = false;
-        for (int e : s.routes[x.route]) {
-            if (comma) repairs << ',';
-            repairs << json(s.net.edges[e].id);
-            comma = true;
-        }
-        repairs << "]}";
+        return result;
+    };
+    if (!workers.parallelEnabled() || total <= grain) {
+        for (int v = 0; v < total; ++v) publishJourney(plan, m, v, project(v));
+        return;
+    }
+    std::vector<JourneyProjection> batch(std::min(total, limitPerBatch));
+    for (int start = 0; start < total;) {
+        const int count = std::min(total - start, limitPerBatch);
+        workers.parallel_for(count, [&](int i) { batch[i] = project(start + i); }, grain);
+        for (int i = 0; i < count; ++i) publishJourney(plan, m, start + i, batch[i]);
+        start += count;
     }
 }
 
@@ -1591,10 +1694,10 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
     prepareRoadTables(live, s, m, preloaded);
-    migrateJourneys(live, *this, m, request.maxDisplacement);
     workers.setTag(ThreadPool::T_OTHER);
+    migrateJourneys(live, *this, m, request.maxDisplacement, workers);
     const auto prior = leaders(live, request.maxDisplacement, workers);
-    placeQueues(live, *this, prior, request.maxDisplacement);
+    placeQueues(live, *this, prior, request.maxDisplacement, workers);
     restoreLaneOccupancy(live, s, m, workers);
     // Several publications can occur before the next step. Separation
     // on an intermediate graph ends an exception even without motion.

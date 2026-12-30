@@ -537,6 +537,15 @@ gaps and body checks. In `physicalMigration` the `vehicles` and
 rejection. Route repairs, retired routes and reasons remain available.
 The default and scheduled receipts still include the two arrays.
 
+With workers enabled the owner can validate vehicles in batches on
+the staged graph. Workers check private vehicle slots and remaining
+turns against read-only route arrays. The owner restores cross-lane
+tails, processes detours and appends shared route records in vehicle
+order. A summary request without edit events can also project separate
+lane queues in parallel. Leader order within each lane is unchanged.
+On rejection only the counts up to the first failing lane are reported.
+These phases still wait for current traffic at the publication boundary.
+
 ### Preparing XML while the simulation runs
 
 To reduce the pause at a planned change, the owner can submit XML
