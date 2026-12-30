@@ -1,5 +1,6 @@
 // Single-writer, step-boundary road publication. See docs/NET_UPDATES.md.
 #include "net_update.hpp"
+#include "offset_batch.hpp"
 #include "permission_batch.hpp"
 #include "scene.hpp"
 
@@ -46,6 +47,20 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     r.base = sceneInteger<long long>(base, "graph version");
     if (r.base < 0) throw std::runtime_error("negative graph version");
     if (r.mode == "cancel" && !(in >> extra)) return r;
+    if (r.isOffsets()) {
+        if (!(in >> extra)) throw std::runtime_error("expected maximum lane displacement");
+        r.maxDisplacement = sceneNumber(extra, "maximum displacement");
+        if (!(r.maxDisplacement > 0 && r.maxDisplacement <= 100))
+            throw std::runtime_error("invalid maximum displacement");
+        while (in >> std::ws && !in.eof()) {
+            std::string lane, x, y;
+            if (!(in >> std::quoted(lane) >> x >> y) || lane.empty())
+                throw std::runtime_error("expected LANE X Y triples");
+            r.offsets.emplace_back(lane, Pos{sceneNumber(x, "x offset"), sceneNumber(y, "y offset")});
+        }
+        if (r.offsets.empty()) throw std::runtime_error("missing lane offsets");
+        return r;
+    }
     if (r.isRestore()) {
         while (in >> std::ws && !in.eof()) {
             std::string id;
@@ -167,7 +182,8 @@ Repair repairRoute(Sim& s, int v, bool replacePrivateRoute) {
 }
 
 static std::string report(const Sim& s, const NetworkRequest& r, const std::string& status,
-                          const std::string& reason, const Prepared* p = nullptr, bool detailed = true) {
+                          const std::string& reason, const Prepared* p = nullptr, bool detailed = true,
+                          const OffsetBatch* offsets = nullptr) {
     std::ostringstream out;
     out << std::setprecision(17)
         << "{\"version\":1,\"timeMs\":" << s.now << ",\"action\":" << json(r.mode)
@@ -178,11 +194,14 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size());
     if (r.isAccess()) out << ",\"lanePermissionCount\":" << r.permissions.size();
     if (r.isRestore()) out << ",\"laneRestoreCount\":" << r.restoreLanes.size();
+    if (r.isOffsets()) out << ",\"laneOffsetCount\":" << r.offsets.size();
     if (p && p->preloaded) out << ",\"preloaded\":true";
+    const bool same = offsets ? offsets->shapes.empty() : p && p->unchanged;
+    const char* policy = r.isOffsets() ? "construction-translation" :
+                         r.construction() ? "construction-relative-length" : "lane-correspondence-relative-length";
     out << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
-        << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
-        << ",\"physicalMigration\":{\"policy\":\""
-        << (r.construction() ? "construction-relative-length" : "lane-correspondence-relative-length") << '"'
+        << ",\"unchanged\":" << (same ? "true" : "false")
+        << ",\"physicalMigration\":{\"policy\":\"" << policy << '"'
         << ",\"time\":" << STEPS2TIME(s.now) << ",\"maxDisplacement\":" << r.maxDisplacement
         << ",\"speedPolicy\":\"preserve-at-publication\"";
     if (r.construction()) {
@@ -198,7 +217,17 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
             << ",\"upstreamOverhangCount\":" << counts.overhangs
             << ",\"constructionContactCount\":" << (p ? p->contacts.size() : 0);
     }
-    if (detailed) {
+    if (r.isOffsets()) {
+        // No longitudinal gaps change and clipping is explicitly allowed.
+        // No polygon sweep is performed on this sparse path.
+        out << ",\"bodyOverlapCount\":null,\"followingCheckCount\":0";
+        if (offsets) {
+            out << ",\"changedLaneCount\":" << offsets->shapes.size()
+                << ",\"changedHeadCount\":" << offsets->heads
+                << ",\"changedTailOnlyCount\":" << offsets->moved.size() - offsets->heads
+                << ",\"largestLaneShift\":" << offsets->largest;
+        }
+    } else if (detailed) {
         out << ",\"vehicles\":[" << (p ? p->vehicles.str() : "")
             << "],\"followingChecks\":[" << (p ? p->gaps.str() : "") << ']';
     } else {
@@ -290,6 +319,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
                            bool detailed = true, NetworkDraft* draft = nullptr, Preview* retired = nullptr) {
     Preview cached = std::move(slot), plan;
     Limits limits;
+    OffsetBatch offsets;
     PermissionBatch access;
     RestoreOverrides restore;
     std::string result;
@@ -297,7 +327,9 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (r.base != s.net.version) throw std::runtime_error("stale graph version");
         if (state.drain) throw std::runtime_error("construction already active");
         if (!s.pendingEdits.empty()) throw std::runtime_error("pending attribute edits");
-        if (r.isLimits() || r.isAccess()) {
+        if (r.isOffsets()) {
+            offsets.prepare(s, state, r);
+        } else if (r.isLimits() || r.isAccess()) {
             if (r.isRules() && (r.limits.size() != r.permissions.size() ||
                     !std::equal(r.limits.begin(), r.limits.end(), r.permissions.begin(),
                         [](const auto& a, const auto& b) { return a.first == b.first; })))
@@ -317,7 +349,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
                 plan->prepare(s, r, s.pool, draft);
             }
         }
-        result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed);
+        result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed,
+                        r.isOffsets() ? &offsets : nullptr);
     } catch (const std::exception& error) {
         return record(state, report(s, r, "rejected", error.what(), plan.get(), detailed));
     }
@@ -332,6 +365,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         // Only validated, non-throwing stores remain. Both attributes
         // become visible at the same step boundary and share one revision.
         if (r.isRestore()) restore.apply(s, state, r);
+        if (r.isOffsets()) offsets.apply(s, state);
         if (r.isLimits()) limits.apply(s, state);
         if (r.isAccess() || r.isRestore()) access.apply(s, state);
         ++state.attributeBatches;
@@ -486,7 +520,7 @@ void Sim::openUpdateLogs() {
 
 std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed,
                              NetworkDraft* draft, Preview* retired) {
-    if (request.isLimits() || request.isAccess() || request.isRestore()) slot.reset();
+    if (request.isLimits() || request.isAccess() || request.isRestore() || request.isOffsets()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
     auto result = attempt(live, *state, request, slot, detailed, draft, retired);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);

@@ -10,6 +10,7 @@ Choose the operation that matches the change.
 | Multiple lane allow-lists | Scheduled `access` or in-process `setLanePermissions` | Check one revision. Refresh the affected edges and their predecessors together. |
 | Speeds and allow-lists on the same lanes | Scheduled `rules` or in-process `setLaneRules` | Validate the entire batch, then publish both attributes in a single revision. |
 | Release tracked limits and permissions | Scheduled `restore` or in-process `restoreLaneOverrides` | Restore all named lanes in one revision or reject the entire request. |
+| Rigid XY shift with clipping | Scheduled `offsets` or in-process `setLaneOffsets` | Stage just the selected shapes. Zero restores the exact original points. |
 | Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
 | Construction with vehicle overlap | Scheduled `build` or `publishNetwork(..., construction=True)` | Project live traffic onto the new geometry and retain the vehicles. Report any conflicts at the boundary. |
 
@@ -310,6 +311,65 @@ attached loop. All vertices must agree on the XY shift within
 `translatedTransferCount` and `translatedAliasCount` distinguish
 vehicles still in transit from those already driving again. Strict
 publication requires the original geometry in both cases.
+
+### Translating lanes in place
+
+Use this construction operation to move one or more ordinary road
+lanes without compiling another network. It translates each selected
+polyline in simulation XY metres. Longitudinal coordinates, vehicle
+speed, vehicle routes, signals, permission masks and turn connections
+keep their current values. Vehicles whose head or tail occupies an edited
+lane start a new frame segment. A short gap at the endpoint of a moved
+lane can be visible. Use a complete graph for a connected redesign, a
+length change, a merge or a new turn.
+
+The plan syntax is `TIME REV offsets MAX_METRES LANE DX DY [LANE DX DY ...]`.
+Use `dryOffsets` for preview. This plan uses the signal example.
+
+```text
+3 0 dryOffsets 4 A1B1_0 1 0.5
+3 0 offsets 4 A1B1_0 1 0.5
+8 1 offsets 4 A1B1_0 0 0
+```
+
+The equivalent in-process calls fit inside the session below.
+
+```python
+offsets = {"A1B1_0": (1.0, 0.5)}
+revision = sim.getNetworkRevision()
+args = dict(expectedRevision=revision, maxDisplacement=4)
+trial = sim.setLaneOffsets(offsets, **args, dryRun=True)
+if trial["status"] == "preview":
+    result = sim.setLaneOffsets(offsets, **args)
+    if result["status"] == "published":
+        sim.simulationStep(8)
+        restored = sim.setLaneOffsets({"A1B1_0": (0, 0)},
+                                      expectedRevision=result["revision"], maxDisplacement=4)
+```
+
+Offsets are absolute from the first unshifted shape. The displacement
+bound applies to the move from the current shift to the requested one,
+including restoration. Choose a positive limit up to 100 metres. The
+Python default is 10 metres. The whole batch shares one revision check.
+A stale revision, duplicate lane, unsupported target or move beyond
+the bound leaves all lanes in place. Publishing an identical target
+advances the revision with `unchanged=true` and keeps vehicle segments.
+`restoreLaneOverrides` covers speed and permissions only. Publish a zero
+offset to release a lane's geometry before mapping it to a different
+lane. An unrelated graph publication can include either its original
+shape or its exact translated shape.
+
+The receipt reports `laneOffsetCount` and the physical summary fields
+`changedLaneCount`, `changedHeadCount`, `changedTailOnlyCount` and
+`largestLaneShift` in metres. Translation permits clipping and skips
+polygon sweeps. `bodyOverlapCount` is `null`. Use `dryBuild` with a
+complete candidate when the overlap count matters.
+
+This interface requires discrete road traffic without pedestrians,
+active rail, parking areas, rerouters, routing updates, native edge
+output or junction collision checks. Internal, bidirectional, railway,
+platform and monitored lanes cannot be translated here. A live drain
+or pending attribute edits block publication.
 
 ### Replacing or removing roads
 

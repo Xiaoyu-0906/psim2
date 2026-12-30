@@ -69,6 +69,8 @@ _lib.psim2_lane_permissions.restype = ct.c_char_p
 _lib.psim2_lane_rules.argtypes = (*_lib.psim2_lane_limits.argtypes[:-1], ct.POINTER(ct.c_char_p),
                                  ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_rules.restype = ct.c_char_p
+_lib.psim2_lane_offsets.argtypes = (*_lib.psim2_lane_limits.argtypes[:-1], ct.c_double, ct.POINTER(ct.c_char_p))
+_lib.psim2_lane_offsets.restype = ct.c_char_p
 _lib.psim2_restore_lane_overrides.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                               ct.POINTER(ct.c_char_p))
 _lib.psim2_restore_lane_overrides.restype = ct.c_char_p
@@ -341,6 +343,42 @@ def setLaneRules(limits, allowed, *, expectedRevision, dryRun=False):
     return json.loads(result.value)
 
 
+def _displacement(value):
+    try:
+        valid = not isinstance(value, bool) and math.isfinite(value) and 0 < value <= 100
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("maxDisplacement must be a finite number") from exc
+    if not valid:
+        raise ValueError("maxDisplacement must be in (0, 100] metres")
+    return float(value)
+
+
+def setLaneOffsets(offsets, *, expectedRevision, dryRun=False, maxDisplacement=10.):
+    """Move discrete lane shapes by absolute XY offsets from their original points.
+
+    Construction permits geometric overlap. Zero offsets restore the original
+    shape. No longitudinal following or polygon checks run for translations.
+    """
+    _validate_update(expectedRevision, dryRun)
+    limit = _displacement(maxDisplacement)
+    if not isinstance(offsets, dict) or not offsets:
+        raise ValueError("offsets must be a nonempty dictionary of lane ID to (x, y) metres")
+    lanes, pairs = zip(*offsets.items())
+    ids = _lane_ids(lanes)
+    if any(not isinstance(p, (tuple, list)) or len(p) != 2 for p in pairs):
+        raise ValueError("Expected a pair of offsets on each lane")
+    try:
+        values = [x for p in pairs for x in p]
+        if any(isinstance(x, bool) or not math.isfinite(x) for x in values):
+            raise ValueError("Expected finite lane offsets")
+        xy = (ct.c_double * len(values))(*values)
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("Lane offset outside the numeric range") from exc
+    result = ct.c_char_p()
+    _check(_lib.psim2_lane_offsets(expectedRevision, dryRun, len(ids), ids, xy, limit, ct.byref(result)))
+    return json.loads(result.value)
+
+
 def restoreLaneOverrides(lanes, *, expectedRevision, dryRun=False):
     """Restore each selected lane's speed and permissions from before its first tracked edits."""
     _validate_update(expectedRevision, dryRun)
@@ -419,8 +457,7 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
         raise ValueError("includePhysicalDetails must be a boolean")
     if type(migrateOccupied) is not bool:
         raise ValueError("dryRun and migrateOccupied must be booleans")
-    if not math.isfinite(maxDisplacement) or not 0 < maxDisplacement <= 100:
-        raise ValueError("maxDisplacement must be in (0, 100] metres")
+    maxDisplacement = _displacement(maxDisplacement)
 
     def submit(path, lanes):
         result = ct.c_char_p()

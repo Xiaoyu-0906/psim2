@@ -255,7 +255,8 @@ struct Correspondence {
             // Never move it to another lane or add mapped traffic to it.
             if (history && a != b) {
                 for (const auto* id : {&a, &b}) {
-                    require(!history->originalSpeed.count(*id) && !history->originalPermissions.count(*id),
+                    require(!history->originalSpeed.count(*id) && !history->originalPermissions.count(*id) &&
+                            !history->laneOffsets.count(*id),
                             "lane mapping touches an edited lane: ", *id);
                 }
             }
@@ -1218,6 +1219,21 @@ void checkBodies(const Sim& live, Prepared& plan, ThreadPool& workers) {
 void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) {
     if (!live.netUpdates) return;
     const auto& history = *live.netUpdates;
+    // Keep a translated lane across unrelated publications. A candidate
+    // may contain the original or the already shifted shape. Any third
+    // geometry requires explicitly resetting the offset first.
+    for (const auto& [id, saved] : history.laneOffsets) {
+        const auto target = s.net.laneIdx.find(id);
+        require(target != s.net.laneIdx.end(), "missing translated lane ", id);
+        const auto& before = live.net.lanes.at(live.net.laneIdx.at(id));
+        auto& after = s.net.lanes.at(target->second);
+        require(after.isNormal() && before.index == after.index && before.length == after.length &&
+                before.width == after.width && before.z == after.z &&
+                live.net.edges.at(before.edge).id == s.net.edges.at(after.edge).id &&
+                (saved.original == after.shape || before.shape == after.shape), "conflicting geometry on ", id);
+        after.shape = before.shape;
+        after.lengthGeometryFactor = before.lengthGeometryFactor;
+    }
     auto overrideLane = [&](const std::string& id) -> Lane& {
         require(request.mapping.empty() || request.construction(), "lane mapping cannot carry edited attributes");
         const auto target = s.net.laneIdx.find(id);

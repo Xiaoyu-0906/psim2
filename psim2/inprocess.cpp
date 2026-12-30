@@ -405,6 +405,30 @@ extern "C" const char* psim2_lane_rules(long long base, int preview, size_t coun
     return laneAttributes(preview ? "dryRules" : "rules", base, count, ids, speeds, classes, result);
 }
 
+extern "C" const char* psim2_lane_offsets(long long base, int preview, size_t count,
+                                         const char* const* ids, const double* xy, double limit,
+                                         const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !ids || !xy || !(limit > 0 && limit <= 100) ||
+                (preview != 0 && preview != 1) || e.failed)
+            throw std::runtime_error("invalid lane offsets");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryOffsets" : "offsets";
+        request.maxDisplacement = limit;
+        request.offsets.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!ids[i]) throw std::runtime_error("null lane ID");
+            request.offsets.emplace_back(ids[i], ps::Pos{xy[2 * i], xy[2 * i + 1]});
+        }
+        e.clearPreview();
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
+        *result = e.receipt.c_str();
+    });
+}
+
 extern "C" const char* psim2_restore_lane_overrides(long long base, int preview, size_t count,
                                                      const char* const* ids, const char** result) noexcept {
     return guarded([&] {

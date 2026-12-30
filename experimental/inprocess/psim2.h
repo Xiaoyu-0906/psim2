@@ -74,6 +74,10 @@ const char* psim2_lane_permissions(long long base, int preview, size_t count, co
 const char* psim2_lane_rules(long long base, int preview, size_t count, const char* const* ids,
                             const double* speeds, const char* const* classes,
                             const char** result) PSIM2_NOEXCEPT;
+/* Absolute construction offsets in metres. xy contains count pairs
+ * (x0, y0, x1, y1, ...). Zero restores the lane's original points. */
+const char* psim2_lane_offsets(long long base, int preview, size_t count, const char* const* ids,
+                              const double* xy, double limit, const char** result) PSIM2_NOEXCEPT;
 /* Release all tracked speed and permission changes on the selected lanes. */
 const char* psim2_restore_lane_overrides(long long base, int preview, size_t count, const char* const* ids,
                                         const char** result) PSIM2_NOEXCEPT;

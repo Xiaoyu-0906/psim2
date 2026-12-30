@@ -8,6 +8,7 @@
 #include <string>
 #include <future>
 #include <iterator>
+#include <limits>
 
 namespace {
 using namespace ps;
@@ -173,7 +174,37 @@ int main(int argc, char** argv) try {
         frame(34000, 5);
         check(psim2_publish_network_policy(network.c_str(), "", 5, 1, 1, 10, 1, 1, &r));
         receipt(r, "preview");
-        frame(34000, 5);
+        const auto stable = frame(34000, 5);
+        const double xy[] = {0.5, -1.25}, zero[] = {0, 0};
+        const double invalidXY[] = {std::numeric_limits<double>::quiet_NaN(), 0};
+        const char* nullID[] = {nullptr};
+        require(psim2_lane_offsets(5, 1, 1, nullptr, xy, 2, &r), "missing lane IDs accepted");
+        require(psim2_lane_offsets(5, 1, 1, ids, nullptr, 2, &r), "missing displacements accepted");
+        require(psim2_lane_offsets(5, 1, 1, nullID, xy, 2, &r), "null lane ID accepted");
+        require(psim2_lane_offsets(5, 1, 1, ids, xy, 2, nullptr), "missing receipt accepted");
+        require(psim2_lane_offsets(5, 2, 1, ids, xy, 2, &r), "invalid preview accepted");
+        require(psim2_lane_offsets(5, 1, 1, ids, xy, invalidXY[0], &r), "NaN displacement bound accepted");
+        check(psim2_lane_offsets(5, 0, 1, ids, invalidXY, 2, &r));
+        receipt(r, "rejected");
+        check(psim2_lane_offsets(5, 1, 1, ids, xy, 1.5, &r));
+        receipt(r, "preview");
+        require(stable.rows == frame(34000, 5).rows, "offset preview displaced traffic");
+        check(psim2_lane_offsets(5, 0, 1, ids, xy, 1.5, &r));
+        receipt(r, "published");
+        check(psim2_lane_offsets(5, 0, 1, ids, zero, 2, &r));
+        receipt(r, "rejected");
+        const auto moved = prefix + "shifted.xml.gz";
+        checkpoint(tc::CMD_SAVE_SIMSTATE, moved);
+        check(psim2_lane_offsets(6, 0, 1, ids, zero, 2, &r));
+        receipt(r, "published");
+        require(stable.rows == frame(34000, 7).rows, "detached lane changed traffic");
+        checkpoint(tc::CMD_LOAD_SIMSTATE, moved);
+        require(stable.rows == frame(34000, 6).rows, "offset checkpoint changed traffic");
+        check(psim2_lane_offsets(6, 0, 1, ids, zero, 1.25, &r));
+        receipt(r, "rejected");
+        check(psim2_lane_offsets(6, 0, 1, ids, zero, 2, &r));
+        receipt(r, "published");
+        frame(34000, 7);
         checkpoint(tc::CMD_LOAD_SIMSTATE, cut);
         const auto restored = frame(28000, 0);
         require(restored.epoch != before.epoch && restored.rows == before.rows, "rewind mismatch");

@@ -601,7 +601,14 @@ def network_schedule(v, measurements, original_inputs=()):
             at, base, action = fields[:3]
             if not 0 <= float(at) <= 9e15 or not base.isascii() or not base.isdigit() or int(base) >= 1 << 63:
                 raise ValueError("invalid network update time or revision")
-            if action in ("dryRules", "rules"):
+            if action in ("dryOffsets", "offsets"):
+                if len(fields) < 7 or (len(fields) - 4) % 3:
+                    raise ValueError("expected MAX_METRES and LANE X Y triples")
+                if not 0 < float(fields[3]) <= 100:
+                    raise ValueError("maximum displacement must be in (0, 100] metres")
+                if not all(math.isfinite(float(v)) for v in fields[5::3] + fields[6::3]):
+                    raise ValueError("invalid lane offset")
+            elif action in ("dryRules", "rules"):
                 if len(fields) < 6 or len(fields) % 3 or any(
                         not item or any(c.isspace() for c in item)
                         for classes in fields[5::3] for item in classes.split(",")):
@@ -657,6 +664,9 @@ def candidate_schedule(schedule, rows, options):
     for fields in rows:
         action = fields[2]
         if action == "cancel":
+            continue
+        if action in ("offsets", "dryOffsets"):
+            fields[4::3] = map(quoted, fields[4::3])
             continue
         if action in ("rules", "dryRules"):
             fields[3::3] = map(quoted, fields[3::3])

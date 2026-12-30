@@ -130,6 +130,12 @@ repeated assignments such as 2, 8, 2 m/s.
 
 ## Construction and combined rules
 
+Revision 13 stores pending `offsets` and `dryOffsets` requests and the
+original points and XY shifts for each translated lane. Restore checks
+the saved shape against those points and shifts. Once all shifts are
+zero and no more translations are queued, the next checkpoint uses
+the earliest compatible format selected for the remaining features.
+
 Revision 12 supports pending `build`, `dryBuild`, `rules` and `dryRules`
 requests and temporary vehicle pairs touching after construction. It
 also records whether the reference random streams are present. Once

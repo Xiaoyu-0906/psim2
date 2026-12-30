@@ -19,6 +19,7 @@
 
 ### Runtime road edits and trajectory output
 
+- Support atomic `offsets` and `dryOffsets` batches and `setLaneOffsets` in a live session. Restore translated geometry and pending operations from native revision 13.
 - Filter and encode large embedded frames on workers in ID order. Add `getVehicleFrameBytes` and reuse identical consecutive frame replies within one observation.
 - Allow a bounded rigid translation of a compatible lane during construction even if a vehicle still references it after a teleport. Preserve separate detector and insertion lanes.
 - Carry unrelated speed and access overrides through a construction lane map. Protect both the source and target of a remapping.

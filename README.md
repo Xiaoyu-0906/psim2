@@ -28,6 +28,10 @@ to convert a proposed XML file while the original episode keeps running.
 For [construction with traffic](docs/NET_UPDATES.md#construction-with-traffic),
 `construction=True` permits overlapping vehicles at the edit boundary.
 Ordinary publications retain the strict checks.
+For a small shift of an ordinary road, [setLaneOffsets](docs/NET_UPDATES.md#translating-lanes-in-place)
+moves the lane shape with its vehicles. Set the offset to zero to
+restore the original coordinates. This path allows clipping and leaves
+longitudinal positions and connectivity unchanged.
 [getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
 visible vehicles, positions, headings and continuity markers in one local call.
 Use optional `bounds` to return only the vehicles in a local view.

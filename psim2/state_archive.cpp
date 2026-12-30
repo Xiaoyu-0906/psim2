@@ -18,6 +18,11 @@ inline void fields(Codec& a, NetworkRequest& x) {
     a(x.at, x.deadline, x.base, x.mode, x.path, x.mapping, x.sources, x.migrateOccupied, x.maxDisplacement, x.limits);
     if (x.isAccess()) a(x.permissions);
     if (x.isRestore()) a(x.restoreLanes);
+    if (x.isOffsets()) a(x.offsets);
+}
+
+inline void fields(Codec& a, LaneOffset& x) {
+    a(x.original, x.offset);
 }
 
 namespace {
@@ -31,8 +36,12 @@ constexpr uint32_t permissionRevision = 9;
 constexpr uint32_t controlRevision = 10;
 constexpr uint32_t randomRevision = 11;
 constexpr uint32_t constructionRevision = 12;
+constexpr uint32_t offsetRevision = 13;
 
 uint32_t revision(const Sim& s) {
+    if (s.netUpdates && (!s.netUpdates->laneOffsets.empty() ||
+            std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
+                [](const NetworkRequest& r) { return r.isOffsets(); }))) return offsetRevision;
     if (s.netUpdates && (!s.netUpdates->constructionContacts.empty() ||
             std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
                 [](const NetworkRequest& r) { return r.construction() || r.isRules(); }))) return constructionRevision;
@@ -186,13 +195,13 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > constructionRevision) {
+    if (version < sceneRevision || version > offsetRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(constructionRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(offsetRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
-    bool replay = version == randomRevision || (version == constructionRevision && bool(s.replay));
-    if (version == constructionRevision) a(replay);
+    bool replay = version == randomRevision || (version >= constructionRevision && bool(s.replay));
+    if (version >= constructionRevision) a(replay);
     require(replay == s.opt.referenceRandom, "reference random mode differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
     visitOptions([&](auto member) { a(s.opt.*member); });
@@ -279,12 +288,28 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
         if (a.loading()) s.refreshProgramEvent();
     }
     if (hasNetwork) history(a, s, live);
-    if (version == constructionRevision) {
+    if (version >= constructionRevision) {
         require(hasNetwork, "missing construction history");
         a(s.netUpdates->constructionContacts);
         for (const auto& [i, j] : s.netUpdates->constructionContacts)
             require(0 <= i && i < j && size_t(j) < s.veh.size(), "invalid construction contact");
-        require(revision(s) == constructionRevision, "missing construction state");
+        if (version >= offsetRevision) {
+            a(s.netUpdates->laneOffsets);
+            for (const auto& [name, saved] : s.netUpdates->laneOffsets) {
+                const auto i = s.net.laneIdx.find(name);
+                require(i != s.net.laneIdx.end(), "missing translated lane " + name);
+                const auto& lane = s.net.lanes.at(i->second);
+                require(lane.isNormal() && saved.original.size() == lane.shape.size() &&
+                        saved.original.size() >= 2 && saved.offset != Pos{} &&
+                        std::isfinite(saved.offset.x) && std::isfinite(saved.offset.y), "invalid lane offset");
+                for (size_t j = 0; j < saved.original.size(); ++j) {
+                    const auto& p = saved.original[j];
+                    require(std::isfinite(p.x) && std::isfinite(p.y) && p + saved.offset == lane.shape[j],
+                            "inconsistent translated geometry");
+                }
+            }
+        }
+        require(revision(s) == version, "missing construction state");
     }
     if (replay) {
         require(s.opt.sumoOrder, "reference random mode needs ordered movement");

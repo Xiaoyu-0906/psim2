@@ -39,6 +39,117 @@ class Construction(unittest.TestCase):
         trips = {v.get("id"): v.attrib for v in ET.parse(self.d / "t.xml").findall("tripinfo")}
         return events, frames, trips
 
+    def test_lane_offsets_steps_and_cuts(self):
+        self.scene(road(), add_side_road(road()), car("one", "a b", 10, 3), car("two", "b", 8, 3))
+        flags = ("--psim2.ordered-parallel", "--psim2.reference-random")
+        original = self.simulate("", *flags)
+        plan = ("0.2 0 dryOffsets 5 a_0 1 2 b_0 0 3\n0.2 0 offsets 5 a_0 1 2 b_0 0 3\n"
+                "0.4 1 offsets 5 a_0 1 2 b_0 0 3\n0.4 2 offsets 2 a_0 1 1 b_0 0 8\n"
+                "0.6 2 build new.xml\n1 3 offsets 4 a_0 0 0 b_0 0 0\n")
+        events, frames, trips = self.simulate(plan, *flags, "--save-state.times", "0,0.4,0.8,1.2",
+                                              "--save-state.files", "before.xml,shift.xml.gz,road.xml,reset.xml")
+        self.assertEqual([r["status"] for r in events],
+                         ["preview", "published", "published", "rejected", "published", "published"], events)
+        self.assertEqual([r["revision"] for r in events], [0, 1, 2, 2, 3, 4])
+        self.assertTrue(events[2]["unchanged"])
+        self.assertEqual(events[1]["physicalMigration"], events[0]["physicalMigration"])
+        self.assertEqual(events[1]["physicalMigration"]["changedHeadCount"], 2)
+        self.assertIsNone(events[1]["physicalMigration"]["bodyOverlapCount"])
+        self.assertEqual(trips, original[2])
+        for (t, xml), (at, ref) in zip(frames, original[1], strict=True):
+            self.assertEqual(t, at)
+            for v, old in zip(ET.fromstring(xml), ET.fromstring(ref), strict=True):
+                for key in ("id", "lane", "pos", "speed", "angle"):
+                    self.assertEqual(v.get(key), old.get(key))
+                dx, dy = ((1, 2) if v.get("id") == "one" else (0, 3)) if 0.2 <= t < 1 else (0, 0)
+                self.assertAlmostEqual(float(v.get("x")) - float(old.get("x")), dx)
+                self.assertAlmostEqual(float(v.get("y")) - float(old.get("y")), dy)
+        self.assertIn("revision=13 ", (self.d / "before.xml").read_text())
+        self.assertIn("revision=13 ", (self.d / "road.xml").read_text())
+        self.assertIn("revision=11 ", (self.d / "reset.xml").read_text())
+        for t, name in ((0, "before.xml"), (.4, "shift.xml.gz"), (.8, "road.xml"), (1.2, "reset.xml")):
+            log, tail, resumed = self.simulate(plan, *flags, "--load-state", name, "--threads", 6)
+            self.assertEqual(log, [r for r in events if r["timeMs"] >= t * 1000])
+            self.assertEqual(tail, [r for r in frames if r[0] >= t])
+            self.assertEqual(resumed, trips)
+
+    def test_offset_rejections_and_tail_only(self):
+        self.scene(road(), road(), car("passing", "a b", 98, 5))
+        attempts = ("0.4 0 offsets 3 a_0 1 0 missing 0 0\n0.4 0 offsets 3 a_0 1 0 a_0 1 0\n"
+                    "0.4 1 offsets 3 a_0 1 0\n0.4 0 offsets 3 b_0 0 2 a_0 4 0\n")
+        blocked, frames, trips = self.simulate(attempts)
+        self.assertEqual([x["status"] for x in blocked], ["rejected"] * 4)
+        self.assertEqual((frames, trips), self.simulate("")[1:])
+        rows, _, _ = self.simulate("0.6 0 offsets 4 a_0 0 3\n")
+        summary = rows[0]["physicalMigration"]
+        self.assertEqual((summary["changedHeadCount"], summary["changedTailOnlyCount"]), (0, 1))
+        (self.d / "loop.xml").write_text('<additional><inductionLoop id="obs" lane="a_0" pos="50" '
+                                         'period="5" file="sensor.xml"/></additional>')
+        rows, _, _ = self.simulate("0.2 0 offsets 4 a_0 0 3\n", "-a", "loop.xml")
+        self.assertEqual(rows[0]["status"], "rejected")
+        self.assertIn("monitored", rows[0]["reason"])
+        for invalid in ("0 a_0 0 0", "6 a_0 1", "6 a_0 inf 1", "6 a_0 0 nan"):
+            self.simulate(f"1 0 offsets {invalid}\n", fail=True)
+
+    @unittest.skipUnless(LIB.is_file(), "build the in-process library")
+    def test_offset_api_and_frames(self):
+        old = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
+        self.scene(old, old.replace("0,4 20,4", "0,7 20,9"), car("stay", "a b", 10), car("move", "side", 10))
+        env = dict(self.env, PYTHONPATH=str(ROOT / "experimental/inprocess"), LIBSUMO_AS_TRACI="quiet")
+        subprocess.run([sys.executable, "-c", """
+import libsumo as sim
+from concurrent.futures import ThreadPoolExecutor
+import unittest
+from traci.exceptions import FatalTraCIError
+sim.start(["sumo", "-n", "old.xml", "-r", "cars.xml", "--step-length", 0.2, "--threads", 4])
+try:
+    sim.simulationStep(0.2)
+    before = sim.getVehicleFrame()
+    shape = sim.lane.getShape("side_0")
+    move = sim.setLaneOffsets
+    offsets = {"side_0": (0, -4)}
+    with ThreadPoolExecutor(1) as worker, unittest.TestCase().assertRaises(FatalTraCIError):
+        worker.submit(move, offsets, expectedRevision=0).result(timeout=10)
+    for bad in ({}, {"": (0, 0)}, {"a_0": (0,)}, {"b_0": (None, 0)}, {"b_0": (1, float("inf"))}):
+        with unittest.TestCase().assertRaises(ValueError):
+            move(bad, expectedRevision=0)
+    from fractions import Fraction
+    for invalid in (None, False, True, "5", float("nan"), 10**500, 100.001):
+        with unittest.TestCase().assertRaises(ValueError):
+            move(offsets, expectedRevision=0, maxDisplacement=invalid)
+    trial = move(offsets, expectedRevision=0, dryRun=True, maxDisplacement=Fraction(9, 2))
+    assert trial["status"] == "preview" and sim.getVehicleFrame() == before
+    result = move(offsets, expectedRevision=0, maxDisplacement=4.5)
+    assert result["physicalMigration"]["maxDisplacement"] == 4.5
+    assert result["revision"] == 1 and result["physicalMigration"] == trial["physicalMigration"]
+    after = sim.getVehicleFrame()
+    assert after.revision == 1 and len({(r.x, r.y) for r in after.vehicles}) == 1
+    assert sim.lane.getShape("side_0") == ((0., 0.), (20., 0.))
+    assert move(offsets, expectedRevision=1)["unchanged"]
+    assert sim.getVehicleFrame().vehicles == after.vehicles
+    assert sim.publishNetwork("new.xml", expectedRevision=2, construction=True)["status"] == "rejected"
+    assert move({"side_0": (0, 0)}, expectedRevision=2, maxDisplacement=3.9)["status"] == "rejected"
+    assert sim.getVehicleFrame().vehicles == after.vehicles
+    assert move({"side_0": (0, 0)}, expectedRevision=2)["revision"] == 3
+    assert sim.lane.getShape("side_0") == shape
+    reset = sim.getVehicleFrame()
+    for old, new in zip(before.vehicles, reset.vehicles, strict=True):
+        assert old[:-1] == new[:-1] and new.segment == old.segment + 2 * (old.id == "move")
+finally:
+    sim.close()
+"""], cwd=self.d, env=env, timeout=40, check=True)
+
+    def test_offset_retires_prior_contact_only_on_commit(self):
+        old = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
+        self.scene(old, old.replace("0,4 20,4", "0,0 20,0"), car("stay", "a b", 10), car("move", "side", 10))
+        plan = ("0.2 0 build new.xml\n0.2 1 dryOffsets 4 side_0 0 4\n0.2 1 dryBuild new.xml\n"
+                "0.2 1 offsets 4 side_0 0 4\n0.2 2 dryBuild new.xml\n")
+        events, frames, trips = self.simulate(plan)
+        self.assertEqual([e["status"] for e in events], ["published", "preview", "preview", "published", "preview"])
+        self.assertEqual([e["physicalMigration"]["constructionContactCount"] for e in events[::2]], [1, 1, 0])
+        self.assertEqual(set(trips), {"move", "stay"})
+        self.assertEqual((events, frames, trips), self.simulate(plan, "--threads", 6))
+
     def test_same_boundary_separation_retires_contact(self):
         old = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
         self.scene(old, old.replace("0,4 20,4", "0,0 20,0"), car("stay", "a b", 10), car("move", "side", 10))
