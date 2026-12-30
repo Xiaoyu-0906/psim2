@@ -91,6 +91,13 @@ VEH follow car through 0 1 5 40 max - current current
             ("EDGE e normal a b -1\nTLS t static 0 0", 2, "has no phases"),
             ("ROUTE r", 1, "field 2"),
             ("TYPE t passenger sigma=wrong", 1, "sigma 'wrong'"),
+            ("TYPE t rail\nRAILTYPE t ICE3 maxTraction=150", 2, "Undefined maxPower"),
+            ("TYPE t rail\nRAILTYPE t ICE3 maxPower=4000", 2, "Undefined maxTraction"),
+            ("TYPE t rail\nRAILTYPE t custom", 2, "Rail model type 'custom'"),
+            ("TYPE t rail\nRAILTYPE t custom maxTraction=150 maxPower=4400", 2, "resistanceTable"),
+            ("TYPE t rail\nRAILTYPE t ICE3 speedTable=0,30 tractionTable=12,inf", 2, "tractionTable"),
+            ("TYPE t rail\nRAILTYPE t ICE3 speedTable=0,0 tractionTable=12,9", 2, "distinct"),
+            ("TYPE t rail\nRAILTYPE t ICE3 massFactor=1.12bad", 2, "massFactor"),
             ("STOP missing @l,0,1 2 - 0", 1, "vehicle or flow 'missing'"),
             ("VEH car missing r 0 0 0 0 max", 1, "type or distribution ID 'missing'"),
         ]

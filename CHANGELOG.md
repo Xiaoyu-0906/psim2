@@ -88,6 +88,11 @@
 
 ### Model corrections
 
+Native rail profiles require finite numeric values, at least two
+distinct speed points per table and a complete power/traction pair
+when either parameter is given. Errors identify the missing field
+and include the train type for missing custom curves.
+
 Vehicle positions were compared with SUMO 1.28.0 second by second while both programs drew the same random numbers. The comparison led to the following corrections. Most of them concern particular road layouts, settings or car-following models.
 
 - Junctions: use SUMO's order of turning directions when vehicles from the same street meet, and look at the roundabout a vehicle is in instead of the street before it. Consider oncoming vehicles on lanes that both directions use. Order vehicles at all-way stops whose lights are off, and allow the lane changes that SUMO allows there. Apply `jmExtraGap`, `jmAdvance` and the stop line offsets of lanes and edges.

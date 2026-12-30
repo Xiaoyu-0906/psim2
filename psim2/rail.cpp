@@ -16,6 +16,7 @@
 #include "model.hpp"
 #include "railtypes.hpp"
 #include "native_csv.hpp"
+#include "scene.hpp"
 
 namespace ps {
 
@@ -2315,18 +2316,19 @@ void Sim::setRailType(VType& t, const std::vector<std::string>& tok) {
     std::map<std::string, std::string> kv;
     for (size_t i = 3; i < tok.size(); ++i) {
         const size_t eq = tok[i].find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 == tok[i].size())
+            throw std::runtime_error("expected a nonempty train parameter key=value");
         kv[tok[i].substr(0, eq)] = tok[i].substr(eq + 1);
     }
     auto flag = [&](const char* k) { return kv.count(k) != 0 && kv[k] == "1"; };
-    auto num = [&](const char* k, double def) { return kv.count(k) != 0 ? std::stod(kv[k]) : def; };
+    auto num = [&](const char* k, double def) { return kv.count(k) != 0 ? sceneNumber(kv.at(k), k) : def; };
     auto table = [&](const char* k) {
         std::vector<double> r;
+        if (!kv.count(k)) return r;
         std::string cur;
-        for (char c : kv[k] + ",") {
+        for (char c : kv.at(k) + ",") {
             if (c == ',') {
-                if (!cur.empty()) {
-                    r.push_back(std::stod(cur));
-                }
+                r.push_back(sceneNumber(cur, k));
                 cur.clear();
             } else {
                 cur += c;
@@ -2367,6 +2369,8 @@ void Sim::setRailType(VType& t, const std::vector<std::string>& tok) {
             for (size_t i = 0; i < speeds.size(); ++i) {
                 m[speeds[i]] = values[i];
             }
+            if (m.size() < 2)
+                throw std::runtime_error("speedTable needs at least two distinct speeds for vType '" + t.id + "'");
         }
     }
     // parametric curves
@@ -2383,20 +2387,26 @@ void Sim::setRailType(VType& t, const std::vector<std::string>& tok) {
     r->roecklOffset = num("roeckl_offset", r->roecklOffset);
     r->roecklOffsetSharp = num("roeckl_offset_sharp", r->roecklOffsetSharp);
     if (r->maxPower != RailCF::INVALID && r->maxTraction == RailCF::INVALID) {
-        throw std::runtime_error("Undefined maxTraction for vType '" + t.id + "'");
+        throw std::runtime_error("Undefined maxTraction for vType '" + t.id + "'.");
+    }
+    if (r->maxPower == RailCF::INVALID && r->maxTraction != RailCF::INVALID) {
+        throw std::runtime_error("Undefined maxPower for vType '" + t.id + "'.");
     }
     const bool someRes = r->resCoefConstant != RailCF::INVALID || r->resCoefLinear != RailCF::INVALID
                          || r->resCoefQuadratic != RailCF::INVALID;
     const bool allRes = r->resCoefConstant != RailCF::INVALID && r->resCoefLinear != RailCF::INVALID
                         && r->resCoefQuadratic != RailCF::INVALID;
     if (someRes && !allRes) {
-        throw std::runtime_error("Some undefined resistance coefficients for vType '" + t.id + "'");
+        throw std::runtime_error("Some undefined resistance coefficients for vType '" + t.id +
+                                 "' (requires resCoef_constant, resCoef_linear and resCoef_quadratic)");
     }
     if (r->traction.empty() && r->maxPower == RailCF::INVALID) {
-        throw std::runtime_error("Either tractionTable or maxPower must be defined for vType '" + t.id + "'");
+        throw std::runtime_error("Either tractionTable or maxPower must be defined for vType '" + t.id +
+                                 "' with Rail model type '" + trainType + "'.");
     }
     if (r->resistance.empty() && r->resCoefConstant == RailCF::INVALID) {
-        throw std::runtime_error("Either resistanceTable or resCoef_constant must be defined for vType '" + t.id + "'");
+        throw std::runtime_error("Either resistanceTable or resCoef_constant must be defined for vType '" + t.id +
+                                 "' with Rail model type '" + trainType + "'.");
     }
     t.rail = r;
     t.cfm = CFM::RAIL;
