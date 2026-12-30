@@ -30,6 +30,8 @@ its native preload without stepping or changing traffic.
 For [construction with traffic](docs/NET_UPDATES.md#construction-with-traffic),
 `construction=True` permits overlapping vehicles at the edit boundary.
 Ordinary publications retain the strict checks.
+The [live construction example](docs/NET_UPDATES.md#run-a-construction-example)
+shows both policies on the same occupied road and rewinds a running session.
 For a small shift of an ordinary road, [setLaneOffsets](docs/NET_UPDATES.md#translating-lanes-in-place)
 moves the lane shape with its vehicles. Set the offset to zero to
 restore the original coordinates. This path allows clipping and leaves
@@ -334,6 +336,7 @@ tools/                    SUMO launcher and checks, scene converters, comparison
 tests/                    Regression tests
 examples/grid3x3/         Preconverted native scene that runs without SUMO
 examples/signal/          Small SUMO network with a traffic light, used in the examples above
+examples/live_construction.py  Live overlap, undo and checkpoint recovery in one episode
 experimental/inprocess/   In-process Python adapter
 docs/                     Options, outputs, measurements, TraCI, pedestrians and lane changes
 ```

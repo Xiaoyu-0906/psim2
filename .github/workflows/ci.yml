@@ -127,6 +127,7 @@ jobs:
           make -C psim2 -j4 inprocess
           make -C psim2 check-inprocess
           test -s psim2/build/libpsim2.so || test -s psim2/build/libpsim2.dylib
+          LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_construction.py
           python3 tools/gen_traci_constants.py --check
           python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check
           python3 tools/gen_support.py --check

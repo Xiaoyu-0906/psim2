@@ -266,6 +266,27 @@ if trial["status"] == "preview":
 
 ## Construction with traffic
 
+### Run a construction example
+
+Use the [Python environment](../README.md#run-a-sumo-configuration)
+from the repository root and build the shared library.
+
+```sh
+make -C psim2 -j2 inprocess
+LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_construction.py
+```
+
+The [example](../examples/live_construction.py) places two cars on
+separate roads. It checks that an overlapping proposal fails under
+strict publication, preloads the candidate while traffic moves, then
+previews and commits it under construction policy. It also demonstrates
+undo, a local bend and a rewind to the instant of overlap. Read one
+JSON object per observation. At `construction` the two vehicle IDs and
+slots are distinct even though their coordinates agree. At `rewind`
+both vehicles return with a new observer epoch.
+
+### Choosing the publication policy
+
 Ordinary `publish` and `dryRun` keep the strict policy. To let a game
 rebuild an occupied road, use `dryBuild` and `build`, or opt in for each
 embedded call. With no lane map, use `-` before an explicit head
