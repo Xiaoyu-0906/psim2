@@ -174,7 +174,7 @@ void catchUp(TraciProgram& p, Time now) {
 }
 }  // namespace
 
-// MSVehicle::WaitingTimeCollector. Only active TraCI sessions retain completed waiting intervals.
+// MSVehicle::WaitingTimeCollector. Batch checkpoints can later be opened in a client.
 void Sim::observeWaiting() {
     const Time cutoff = now - opt.waitingMemory;
     for (int v : running) {

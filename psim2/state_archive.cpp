@@ -4,6 +4,7 @@
 #include "net_update.hpp"
 #include "state_codec.hpp"
 #include "options.hpp"
+#include "traci.hpp"
 #include "native_csv.hpp"
 #include <filesystem>
 #include <set>
@@ -389,6 +390,41 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
     }
 }
 
+// Batch runs do not maintain the client's ID index. A checkpoint can
+// also cross from a client to batch mode and back with a stale index.
+// Reconstruct just the observations, without replaying vehicleBuilt,
+// which would run devices or emit another load event.
+void restoreClientIndex(Sim& next) {
+    if (!next.opt.interactive()) return;
+    require(next.scheduledVehicles <= next.fileVehicles && next.fileVehicles <= next.veh.size() &&
+            next.buildCursor <= next.fileVehicles && next.nextToLoad <= next.scheduledVehicles,
+            "invalid vehicle loading cursor");
+    const bool recoverWaiting = !next.client.initialized && next.waitIntervals.empty();
+    next.loadedVehicles.clear();
+    next.remainingFlowVehicles.clear();
+    for (size_t i = 0; i < next.veh.size(); ++i) {
+        const Veh& v = next.veh[i];
+        if (v.status == VehStatus::ARRIVED || v.status == VehStatus::REMOVED) continue;
+        if (v.status == VehStatus::PENDING && i < next.fileVehicles) {
+            if (v.fromFlow()) {
+                if (i >= next.nextToLoad) {
+                    ++next.remainingFlowVehicles[v.id.substr(0, v.id.rfind('.'))];
+                    continue;
+                }
+            } else if (i >= next.buildCursor) continue;
+        }
+        require(next.loadedVehicles.emplace(v.id, int(i)).second, "duplicate active vehicle ID");
+        if (recoverWaiting) {
+            // Older batch checkpoints only have ages, newest span last.
+            for (const auto& [begin, end] : v.exr().waitIntervals) {
+                require(begin >= 0 && end >= begin && end <= TIME_MAX, "invalid waiting interval");
+                next.waitIntervals[int(i)].emplace_back(next.now - end, next.now - begin);
+            }
+        }
+    }
+    TraciSession session(next);  // initialize route names and inactive signal programs if absent
+}
+
 void commit(Sim& s, Sim& x) noexcept {
     visitOptions([&](auto member) { exchangeValue(s.opt.*member, x.opt.*member); });
     visitSim([&](auto member) { exchangeValue(s.*member, x.*member); });
@@ -486,6 +522,7 @@ void restore(Sim& s, const std::string& image, Time time, const std::string& hea
     require(next.trackActiveList || !(o.sumoOrder || (o.sumoMode && !o.lcColor && !o.lcLevels && !o.lcSingle && !o.lcDynColor)),
             "saved with the lane-change schedule of the native engine");
     chooseSettings(next, s, header != expected);
+    restoreClientIndex(next);
     install(s, next, time);
 }
 

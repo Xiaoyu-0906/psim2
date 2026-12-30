@@ -26,6 +26,7 @@
 - Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
 - Preserve the open XML reporting interval for selected unchanged lanes and edges across renumbering and checkpoint restore.
 - Retain variable subscriptions to surviving objects, E1 passages on unchanged roads and signal program recordings. Reject the removal of a subscribed target and validate the loop index when restoring a checkpoint.
+- Rebuild client vehicle visibility and future flow counts when loading a compatible batch image. Keep route names, waiting history and inactive traffic programs available.
 - Resume scheduled road updates after regenerating the launcher cache in a different directory. Rebind only known input keys from a matching plan and check the published and pending file contents again.
 - Carry the initial episode's additional traffic light programs, detectors and class-specific limits into candidate conversion. Distinguish identical network XML loaded under different rules in the cache.
 - Offer `includePhysicalDetails=False` on in-process publications. Keep the migration checks and demand diagnostics while returning physical counts and peak displacement.

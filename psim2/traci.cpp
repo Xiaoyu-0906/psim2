@@ -79,7 +79,7 @@ TraciSession::TraciSession(Sim& sim) : s(sim) {
     if (s.client.initialized) return;
     s.client.initialized = true;
     routeNames.resize(s.routes.size());
-    for (const auto& p : s.routeIdx) routeNames[p.second] = p.first;
+    for (const auto& p : s.routeIdx) routeNames.at(p.second) = p.first;
     for (int i = 0; i < (int)s.net.tls.size(); ++i) {
         for (const SignalProgram& def : s.net.tls[i].alternatives) {
             if (def.phases.empty()) continue;

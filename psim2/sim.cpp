@@ -1869,8 +1869,8 @@ void Sim::releaseVehicle(int v) {
     if (opt.interactive()) {
         if (veh[v].status == VehStatus::ARRIVED) arrivedEvents.push_back(v);
         loadedVehicles.erase(veh[v].id);
-        waitIntervals.erase(v);
     }
+    if (opt.interactive() || opt.state.scheduled()) waitIntervals.erase(v);
     Veh& x = veh[v];
     std::vector<DriveItem>().swap(x.lf);
     x.nextDriveItem = 0;
@@ -2012,7 +2012,7 @@ bool Sim::advance() {
     ++step;
     // The last wait ends at the next step boundary, after the final summaries.
     if (!opt.interactive() && exhausted && !personsDone()) abortAnyWaitingForVehicle();
-    if (opt.interactive()) observeWaiting();
+    if (opt.interactive() || opt.state.scheduled()) observeWaiting();
     return exhausted || (opt.end >= 0 && now >= TIME2STEPS(opt.end));
 }
 

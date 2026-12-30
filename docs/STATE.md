@@ -16,6 +16,22 @@ subscriptions and last-step notifications. Subscribe again after resetting.
 A failed decode leaves the current episode in place. A reset keeps open streams.
 It cannot undo output already written to a file.
 
+## Opening a batch checkpoint in a client
+
+A native checkpoint can be read from an embedded or TCP session using
+the same compiled scene and compatible settings. The reader rebuilds
+the vehicle ID index from the saved demand cursors. It distinguishes
+future file departures from loaded vehicles waiting for insertion, and
+counts a future flow until its final vehicle is built. Restoring does
+not generate another load notification. A named route and its stop plan
+must already be present in the original input scene.
+
+The launcher may retain more named demand for an interactive session
+than for a batch run. Different scene fingerprints still fail. New
+scheduled batch saves retain the waiting intervals used for client
+queries. When an older batch image only contains per-vehicle interval
+ages, the reader uses those ages at the saved clock.
+
 ## Network updates
 
 Ordinary runs use native format 3. Recording [network updates](NET_UPDATES.md)
