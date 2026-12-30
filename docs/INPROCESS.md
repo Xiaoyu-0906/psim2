@@ -6,7 +6,7 @@ server. The Python adapter uses the installed TraCI 1.28.0 command encoder,
 domain registration and response parser. These are version-specific internal
 interfaces. The ordinary executable has no dependency on Python headers.
 
-The owner thread can call [getNetworkRevision, setLaneSpeeds, setLanePermissions, restoreLaneOverrides and
+The owner thread can call [getNetworkRevision, setLaneSpeeds, setLanePermissions, setLaneRules, restoreLaneOverrides and
 publishNetwork](NET_UPDATES.md#in-process-publication) between steps. The
 adapter exposes these extensions through `import libsumo`. Standard TraCI
 lane and edge setters work through either transport. The revision check
@@ -17,8 +17,10 @@ to release both attributes on selected lanes. A preview leaves the graph
 and the recorded original values unchanged.
 
 [precompileNetwork](NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
-can move XML conversion off the owner thread. The worker receives a copy of
-the episode's conversion settings and never calls the simulation.
+can move XML conversion off the owner thread. Add `native=True` to build
+the static graph there too. Each worker uses an isolated copy of the
+conversion settings and edge order. The owner checks live traffic, handles
+subscriptions and makes the publication decision.
 
 The controller checks the current revision before reading a candidate file.
 An already stale request returns a rejection even if its temporary XML is
@@ -56,7 +58,9 @@ For a local visualization or controller, `sim.getVehicleFrame()` returns
 one immutable snapshot in a single native call. The caller copies the
 bytes before decoding them. A later step, rewind or close leaves an older
 frame valid. Take the snapshot on the same thread as `simulationStep`.
-Reading a frame discards a staged road preview, like other client reads.
+The first frame of an epoch initializes continuity counters and discards
+an older road preview. Subsequent full or clipped frame reads can retain
+the preview while the counters and simulation state remain unchanged.
 
 ```python
 import libsumo as sim
@@ -129,6 +133,14 @@ Copy the response before calling the library again. For road edits pass
 a compiled network and check both the transport error and JSON status.
 The library owns every returned buffer and diagnostic. Call
 `psim2_finish` on the original thread, including after a failed exchange.
+
+Use `psim2_lane_rules` to set speed and permission arrays in one call.
+`psim2_publish_network_policy` accepts a construction flag. Older entry
+points always use the strict policy. For optional preloading, call
+`psim2_reserve_network` on the owner and pass the ticket and the compiled
+file path to `psim2_build_network` on a worker. `psim2_drop_network`
+discards a cancelled request. Those last two functions can run off the
+owner thread. No other simulation entry point gains worker access.
 
 `psim2_vehicle_frame` returns network-order integers and IEEE binary64
 values as specified in the header. Check sizes before decoding. A slot

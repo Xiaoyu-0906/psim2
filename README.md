@@ -8,14 +8,15 @@ psim2 is a multithreaded microscopic traffic simulator written in C++17. It reim
 - **Runs SUMO scenarios.** `tools/psim2-sumo` takes a `.sumocfg` file and the usual SUMO options and writes SUMO XML output. It can take the place of `sumo` in `duaIterate.py` and in TraCI scripts that use the [supported calls](docs/TRACI.md).
 - **Faster than SUMO.** In the [city scenarios measured below](#performance), psim2 finished 1.9 to 2.6 times sooner than SUMO on one thread and 2.1 to 4.1 times sooner on four. Extra threads help most on large scenarios and when cores are free.
 - **Independent of the thread count.** With the same build, inputs, seed and client commands, one thread and four threads produce byte-identical output.
-- **Statistically consistent with SUMO.** psim2 draws its own random numbers, so it does not reproduce SUMO's trajectories for a given seed. Over 30 seeds per engine on Bologna and two 30-seed batches on a RESCO grid, every network-level measure was identical or within a predefined equivalence margin.
+- **Statistical comparisons with SUMO.** The default per-vehicle sampler gives different trajectories for a given seed. Over 30 seeds per engine on Bologna and two 30-seed batches on a RESCO grid, every network-level measure was identical or within a predefined equivalence margin. The optional [ordered modes](#scheduling-and-random-draws) align selected individual decisions.
 
 psim2 is an independent, experimental project. It is not affiliated with the Eclipse SUMO project or the German Aerospace Center (DLR), and the `.psim2` scene format and native command-line options may still change. It suits headless experiments, repeated traffic assignment and signal-control training. Use SUMO itself for its GUI, for the devices and TraCI commands psim2 lacks, or to reproduce a specific SUMO trajectory.
 
 For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
 edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
 adapter. `setLaneSpeeds` and `setLanePermissions` apply a group of limits
-or allow-lists in one call. Experimental
+or allow-lists in one call. `setLaneRules` changes both in one revision.
+Experimental
 `publishNetwork` stages a replacement road graph between steps and returns
 a revisioned receipt. Compatible subscriptions, detector histories and
 open lane or edge intervals can continue across a publication.
@@ -23,6 +24,10 @@ A controller can request totals with
 `includePhysicalDetails=False` while keeping every validation check.
 Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
 to convert a proposed XML file while the original episode keeps running.
+`native=True` also builds its static road network in the background.
+For [construction with traffic](docs/NET_UPDATES.md#construction-with-traffic),
+`construction=True` permits overlapping vehicles at the edit boundary.
+Ordinary publications retain the strict checks.
 [getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
 visible vehicles, positions, headings and continuity markers in one local call.
 Use optional `bounds` to return only the vehicles in a local view.

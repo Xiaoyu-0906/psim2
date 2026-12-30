@@ -44,6 +44,13 @@ const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_t** result,
                                  size_t* length) PSIM2_NOEXCEPT;
 
 const char* psim2_network_revision(long long* result) PSIM2_NOEXCEPT;
+/* Optional one-slot preload. Reserve on the owner thread. The build
+ * function alone may run on a worker, with the compiled .network file.
+ * Replaced and closed tickets cannot publish results into a new session.
+ * Drop can be called from a cancelled worker or its caller. */
+const char* psim2_reserve_network(uint64_t* ticket) PSIM2_NOEXCEPT;
+const char* psim2_build_network(uint64_t ticket, const char* path) PSIM2_NOEXCEPT;
+const char* psim2_drop_network(uint64_t ticket) PSIM2_NOEXCEPT;
 /* All updates return JSON receipts. Use a compiled .network file and
  * pass "" for no lane map. preview and migrate are zero or one.
  * limit is the maximum displacement in metres. */
@@ -53,11 +60,20 @@ const char* psim2_publish_network(const char* path, const char* mapping, long lo
 const char* psim2_publish_network_ex(const char* path, const char* mapping, long long base,
                                     int preview, int migrate, double limit, int detailed,
                                     const char** result) PSIM2_NOEXCEPT;
+/* construction=1 allows overlap and moves occupied lanes at this boundary.
+ * The older entry points retain strict publication checks. */
+const char* psim2_publish_network_policy(const char* path, const char* mapping, long long base,
+                                        int preview, int migrate, double limit, int detailed, int construction,
+                                        const char** result) PSIM2_NOEXCEPT;
 const char* psim2_lane_limits(long long base, int preview, size_t count, const char* const* ids,
                              const double* speeds, const char** result) PSIM2_NOEXCEPT;
 /* One comma-separated allow-list per lane, or the single word all or none. */
 const char* psim2_lane_permissions(long long base, int preview, size_t count, const char* const* ids,
                                   const char* const* classes, const char** result) PSIM2_NOEXCEPT;
+/* Identical index in all three arrays. Speed and access share a single revision. */
+const char* psim2_lane_rules(long long base, int preview, size_t count, const char* const* ids,
+                            const double* speeds, const char* const* classes,
+                            const char** result) PSIM2_NOEXCEPT;
 /* Release all tracked speed and permission changes on the selected lanes. */
 const char* psim2_restore_lane_overrides(long long base, int preview, size_t count, const char* const* ids,
                                         const char** result) PSIM2_NOEXCEPT;

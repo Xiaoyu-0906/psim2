@@ -128,6 +128,15 @@ repeated assignments such as 2, 8, 2 m/s.
   Extend state_fields.inc and bump the archive revision when changing the
   persisted schema. Include a cross-process cut in the regression tests.
 
+## Construction and combined rules
+
+Revision 12 supports pending `build`, `dryBuild`, `rules` and `dryRules`
+requests and temporary vehicle pairs touching after construction. It
+also records whether the reference random streams are present. Once
+those requests and contacts are gone, a new cut can use an older
+compatible schema. Background graph drafts and preview results are
+transient. A rewind creates a fresh vehicle-frame epoch.
+
 ## Reference random streams
 
 With `--psim2.reference-random`, native checkpoints store the parsing,

@@ -111,13 +111,24 @@ int main(int argc, char** argv) try {
         require(initial.epoch != epoch, "recycled observer epoch");
         auto blocked = std::async(std::launch::async, [] {
             long long n = -1;
+            uint64_t ticket = 0;
+            if (!psim2_reserve_network(&ticket)) return false;
             for (int i = 0; i < 20; ++i) {
                 if (!psim2_network_revision(&n)) return false;
             }
             return true;
         });
+        uint64_t obsolete = 0, ticket = 0;
+        check(psim2_reserve_network(&obsolete));
+        check(psim2_reserve_network(&ticket));
+        check(psim2_build_network(obsolete, "superseded"));
+        auto staged = std::async(std::launch::async, [ticket, network] {
+            check(psim2_build_network(ticket, network.c_str()));
+        });
         advance(28);
         require(blocked.get(), "non-owner read the session");
+        staged.get();
+        check(psim2_drop_network(obsolete));
         const auto before = frame(28000, 0);
         const double grid[] = {-5., -5., 410., 410.};
         require(frame(28000, 0, grid).rows == before.rows, "clipped grid differs");
@@ -129,6 +140,7 @@ int main(int argc, char** argv) try {
         const char* r = nullptr;
         check(psim2_publish_network_ex(network.c_str(), "", 0, 1, 1, 10, 0, &r));
         receipt(r, "preview");
+        require(std::string(r).find("\"preloaded\":true") != std::string::npos, "missed background graph");
         check(psim2_publish_network_ex(network.c_str(), "", 0, 0, 1, 10, 0, &r));
         receipt(r, "published");
         require(before.rows == frame(28000, 1).rows, "detached road displaced traffic");
@@ -151,11 +163,27 @@ int main(int argc, char** argv) try {
         check(psim2_restore_lane_overrides(3, 0, 2, ids, &r));
         receipt(r, "published");
         frame(34000, 4);
+        require(psim2_lane_rules(4, 0, 2, ids, speeds, nullptr, &r), "missing class list accepted");
+        require(psim2_lane_rules(4, 0, 2, ids, nullptr, allow, &r), "missing speeds accepted");
+        check(psim2_lane_rules(4, 1, 2, ids, speeds, allow, &r));
+        receipt(r, "preview");
+        frame(34000, 4);
+        check(psim2_lane_rules(4, 0, 2, ids, speeds, allow, &r));
+        receipt(r, "published");
+        frame(34000, 5);
+        check(psim2_publish_network_policy(network.c_str(), "", 5, 1, 1, 10, 1, 1, &r));
+        receipt(r, "preview");
+        frame(34000, 5);
         checkpoint(tc::CMD_LOAD_SIMSTATE, cut);
         const auto restored = frame(28000, 0);
         require(restored.epoch != before.epoch && restored.rows == before.rows, "rewind mismatch");
         epoch = restored.epoch;
+        check(psim2_reserve_network(&ticket));
+        require(psim2_build_network(ticket, argv[1]) != nullptr, "accepted demand in an isolated graph");
+        frame(28000, 0);
+        check(psim2_reserve_network(&ticket));
         check(psim2_finish());
+        check(psim2_build_network(ticket, "expired ticket"));
         long long revision = -1;
         require(psim2_network_revision(&revision) != nullptr, "closed session remained visible");
     }

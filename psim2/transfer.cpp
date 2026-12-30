@@ -124,12 +124,46 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
     transfer.push_back(v);
 }
 
+// Clear the construction exception as soon as this exact pair has
+// separated. Only the owner changes the set, before starting the workers.
+static void retireConstructionContacts(Sim& s) {
+    auto& contacts = s.netUpdates->constructionContacts;
+    auto close = [&](int rear, int front) {
+        const auto& a = s.kin.at(rear);
+        const auto& b = s.kin.at(front);
+        if (a.lane == b.lane) {
+            if (a.pos > b.pos) return false;
+        } else if (std::find(b.further.begin(), b.further.end(), a.lane) == b.further.end()) {
+            return false;
+        }
+        const double factor = s.opt.collisionMinGapFactor >= 0 ?
+            s.opt.collisionMinGapFactor : s.vt(rear).collisionMinGapFactor;
+        return s.backPositionOnLane(front, a.lane) - a.pos - factor * s.vt(rear).minGap < -NUMERICAL_EPS;
+    };
+    for (auto it = contacts.begin(); it != contacts.end();) {
+        const auto [a, b] = *it;
+        const bool running = s.veh.at(a).status == VehStatus::RUNNING && s.veh.at(b).status == VehStatus::RUNNING;
+        if (running && (close(a, b) || close(b, a) ||
+                (s.opt.checkJunctions && Sim::bodiesOverlap(s.vehBoundingPoly(a, 0), s.vehBoundingPoly(b, 0))))) {
+            ++it;
+        } else {
+            it = contacts.erase(it);
+        }
+    }
+}
+
 // MSEdgeControl::detectCollisions -> MSLane::detectCollisions with the defaults
 // collision.action teleport, collision.mingap-factor -1 (Krauss: 1) and no
 // junction collision check: a follower closer to its leader than its minGap is
 // teleported. Lanes are checked in parallel, the teleports applied in lane order.
 const std::vector<int>* Sim::detectCollisions(const char* stage) {
+    if (netUpdates && !netUpdates->constructionContacts.empty()) retireConstructionContacts(*this);
     if (opt.collisionAction == "none") return nullptr;
+    const auto* contacts = netUpdates && !netUpdates->constructionContacts.empty()
+        ? &netUpdates->constructionContacts : nullptr;
+    auto duringBuild = [&](int a, int b) {
+        return contacts && contacts->count({std::min(a, b), std::max(a, b)});
+    };
     // lanes with vehicles; with --sumo-order in the order of the active-lane list
     // (MSEdgeControl::myActiveLanes, then myInactiveCheckCollisions)
     std::vector<int>& check = colCheck;
@@ -192,6 +226,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
             std::vector<std::pair<int, int>> jc;
             junctionCollisions(l, jc);
             for (const auto& cv : jc) {
+                if (duringBuild(cv.first, cv.second)) continue;
                 f.push_back(cv.first);
                 vic.push_back(cv.second);
                 record(cv.first, cv.second, -1.0);
@@ -210,7 +245,8 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         };
         auto collides = [&](int collider, int victim) {
             // (no self-collisions: a long train may loop back onto its lane)
-            return collider != victim && collisionGap(collider, victim) < -NUMERICAL_EPS;
+            return collider != victim && collisionGap(collider, victim) < -NUMERICAL_EPS &&
+                   !duringBuild(collider, victim);
         };
         if (sublane) {
             // MSLane::detectCollisions in sublane mode: all pairs of vehicles touching the lane (several may be next

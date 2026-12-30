@@ -30,8 +30,12 @@ constexpr uint32_t signalObservationRevision = 8;
 constexpr uint32_t permissionRevision = 9;
 constexpr uint32_t controlRevision = 10;
 constexpr uint32_t randomRevision = 11;
+constexpr uint32_t constructionRevision = 12;
 
 uint32_t revision(const Sim& s) {
+    if (s.netUpdates && (!s.netUpdates->constructionContacts.empty() ||
+            std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
+                [](const NetworkRequest& r) { return r.construction() || r.isRules(); }))) return constructionRevision;
     if (s.replay) return randomRevision;
     if (!s.programSchedules.empty() || !s.sensors.switches.empty()) return controlRevision;
     for (const auto& r : s.tlsRT) if (r.switchAdjustment) return controlRevision;
@@ -182,12 +186,14 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > randomRevision) {
+    if (version < sceneRevision || version > constructionRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(randomRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(constructionRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
-    require((version == randomRevision) == s.opt.referenceRandom, "reference random mode differs");
+    bool replay = version == randomRevision || (version == constructionRevision && bool(s.replay));
+    if (version == constructionRevision) a(replay);
+    require(replay == s.opt.referenceRandom, "reference random mode differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
     visitOptions([&](auto member) { a(s.opt.*member); });
     visitSim([&](auto member) { a(s.*member); }, &a);
@@ -273,7 +279,14 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
         if (a.loading()) s.refreshProgramEvent();
     }
     if (hasNetwork) history(a, s, live);
-    if (version == randomRevision) {
+    if (version == constructionRevision) {
+        require(hasNetwork, "missing construction history");
+        a(s.netUpdates->constructionContacts);
+        for (const auto& [i, j] : s.netUpdates->constructionContacts)
+            require(0 <= i && i < j && size_t(j) < s.veh.size(), "invalid construction contact");
+        require(revision(s) == constructionRevision, "missing construction state");
+    }
+    if (replay) {
         require(s.opt.sumoOrder, "reference random mode needs ordered movement");
         referenceState(a, s);
     }

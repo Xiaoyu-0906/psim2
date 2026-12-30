@@ -38,6 +38,29 @@ def exercise():
         preview()
         assert "missing" in submit(False, laneReplacements={"missing": "a_0"})["reason"]
 
+        # On the first frame the client starts observing continuity.
+        # Reading later windows between preview and commit is allowed.
+        mapping = Path("explicit")
+        mapping.write_bytes(b"a_0 a_0")
+        stamp = mapping.stat().st_mtime_ns
+        assert submit(laneReplacements=mapping)["status"] == "preview"
+        original = api.getVehicleFrame()
+        assert submit(laneReplacements=mapping)["status"] == "preview"
+        assert original == api.getVehicleFrame(bounds=(-500, -500, 500, 500))
+        mapping.write_bytes(b"a_0 b_0")
+        os.utime(mapping, ns=(stamp, stamp))
+        assert "ordinary edge" in submit(False, laneReplacements=mapping)["reason"]
+        assert api.getVehicleFrame() == original
+        # The dictionary adapter uses a fresh path for each call.
+        previewed = submit(laneReplacements={"a_0": "a_0"})
+        assert previewed["status"] == "preview"
+        assert api.getVehicleFrame() == original
+        done = submit(False, laneReplacements={"a_0": "a_0"})
+        assert done["status"] == "published" and done["physicalMigration"] == previewed["physicalMigration"]
+        shifted = api.getVehicleFrame()
+        assert shifted.epoch == original.epoch and shifted.vehicles[0].segment == original.vehicles[0].segment + 1
+        api.simulation.loadState("start.xml")
+
         # Same clock and network revision. A new route is still a mutation.
         preview()
         api.route.add("after", ["a", "b"])

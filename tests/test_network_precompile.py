@@ -12,7 +12,88 @@ from test_net_updates import LIB, ROOT, add_side_road, car, road
 from test_network_inputs import restriction
 
 
-def client():
+def native_checks(api, start):
+    case = unittest.TestCase()
+    candidate = Path("annex.xml")
+    original = candidate.read_text()
+    alternate = original.replace('id="side_0" index="0" speed="10"', 'id="side_0" index="0" speed="11"')
+    with ThreadPoolExecutor(1) as workers:
+        def build(target=candidate):
+            return api.precompileNetwork(target, executor=workers, native=True)
+
+        def request(rev, trial=False):
+            return api.publishNetwork(candidate, expectedRevision=rev, construction=True, dryRun=trial)
+
+        start()
+        try:
+            with case.assertRaises(ValueError):
+                api.precompileNetwork(candidate, executor=workers, native=1)
+            with case.assertRaises(ValueError):
+                build("<net>").result(timeout=10)
+            job = build()
+            api.simulationStep(1)
+            path = job.result(timeout=10)
+            before = api.getVehicleFrame()
+            case.assertEqual(before.revision, 0)
+            case.assertEqual(request(7)["status"], "rejected")
+            row = request(0, True)
+            case.assertTrue(row["preloaded"])
+            case.assertEqual(row["timeMs"], 1000)
+            case.assertEqual(row["physicalMigration"]["vehicles"][0]["positionBefore"], before.vehicles[0].lanePosition)
+            case.assertEqual(api.getVehicleFrame(), before)
+            published = request(0)
+            case.assertTrue(published["preloaded"])
+            case.assertEqual(published["revision"], 1)
+            case.assertEqual(published["physicalMigration"], row["physicalMigration"])
+
+            # Exact bytes also guard a compiled artifact replaced under
+            # the same filename with equal size and timestamp.
+            first = path.read_bytes()
+            second = api.precompileNetwork(alternate, executor=workers).result(timeout=10).read_bytes()
+            case.assertNotEqual(first, second)
+            case.assertEqual(len(first), len(second))
+            build().result(timeout=10)
+            stamp = path.stat().st_mtime_ns
+            try:
+                path.write_bytes(second)
+                os.utime(path, ns=(stamp, stamp))
+                row = request(1)
+                case.assertNotIn("preloaded", row)
+                case.assertEqual(row["status"], "published")
+                case.assertEqual(api.lane.getMaxSpeed("side_0"), 11)
+            finally:
+                path.write_bytes(first)
+
+            build().result(timeout=10)
+            case.assertEqual(api.setLaneSpeeds({"b_0": 6}, expectedRevision=2)["revision"], 3)
+            row = request(3)
+            case.assertNotIn("preloaded", row)
+            case.assertEqual(row["status"], "published")
+            case.assertEqual(api.lane.getMaxSpeed("b_0"), 6)
+            case.assertEqual(api.lane.getMaxSpeed("side_0"), 10)
+
+            ready = Event()
+            waiting = workers.submit(ready.wait, 15)
+            try:
+                cancelled = build()
+                case.assertTrue(cancelled.cancel())
+                delayed = build()
+                api.close()
+                start()
+            finally:
+                ready.set()
+            case.assertTrue(waiting.result(timeout=10))
+            case.assertEqual(delayed.result(timeout=10), path)
+            api.simulationStep(1)
+            row = request(0)
+            case.assertNotIn("preloaded", row)
+            case.assertEqual(row["status"], "published")
+        finally:
+            if api.isLoaded():
+                api.close()
+
+
+def client(native=False):
     import libsumo as api
     from traci.exceptions import FatalTraCIError
 
@@ -22,6 +103,9 @@ def client():
     def publish(path, version=0):
         return api.publishNetwork(path, expectedRevision=version, migrateOccupied=True)
 
+    if native:
+        native_checks(api, start)
+        return
     start()
     candidate = Path("annex.xml")
     xml = candidate.read_text()
@@ -90,11 +174,15 @@ class Precompile(unittest.TestCase):
                                           car("one", "a b", 8, 3) + '</routes>')
             env = dict(os.environ, LIBSUMO_AS_TRACI="quiet", PYTHONPATH=str(ROOT / "experimental/inprocess"),
                        PSIM2_CACHE_DIR=str(d / "cache"))
+            subprocess.run([sys.executable, Path(__file__).resolve(), "native"], cwd=d,
+                           env=dict(env, PSIM2_CACHE_DIR=str(d / "native-cache")), timeout=50, check=True)
             subprocess.run([sys.executable, Path(__file__).resolve(), "client"], cwd=d, env=env, timeout=50, check=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["client"]:
         client()
+    elif sys.argv[1:] == ["native"]:
+        client(native=True)
     else:
         unittest.main()

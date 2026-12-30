@@ -30,11 +30,29 @@ std::unique_ptr<Episode> current;
 uint64_t lastFrameEpoch = 0;  // protected by accessMutex
 thread_local char diagnostic[2048];
 
+// One pending or completed graph per process. The worker has no session
+// pointer and never takes the access lock. Never hold this lock during a
+// parse, an exchange, a join or destruction of a large graph.
+struct Preload {
+    using Draft = std::unique_ptr<ps::updates::NetworkDraft>;
+    std::mutex mutex;
+    uint64_t generation = 0;
+    Draft pending, ready;
+
+    void reset(uint64_t ticket = 0) {
+        Draft stale, built;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (ticket && generation != ticket) return;
+        ++generation;
+        stale.swap(pending);
+        built.swap(ready);
+    }
+} preload;
+
 // The C boundary must never unwind through Python. Return a thread-local
 // error for exceptional failures. Normal TraCI errors travel in the reply.
-template<class F> const char* guarded(F action) noexcept {
+template<class F> const char* boundary(F action) noexcept {
     try {
-        std::lock_guard<std::mutex> lock(accessMutex);
         action();
         return nullptr;
     } catch (const std::exception& e) {
@@ -43,6 +61,13 @@ template<class F> const char* guarded(F action) noexcept {
         std::snprintf(diagnostic, sizeof(diagnostic), "unknown native exception in psim2");
     }
     return diagnostic;
+}
+
+template<class F> const char* guarded(F action) noexcept {
+    return boundary([&] {
+        std::lock_guard<std::mutex> lock(accessMutex);
+        action();
+    });
 }
 
 Episode& episode() {
@@ -92,10 +117,45 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
     });
 }
 
+extern "C" const char* psim2_reserve_network(uint64_t* ticket) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!ticket || e.failed) throw std::runtime_error("invalid network preload");
+        auto request = std::make_unique<ps::updates::NetworkDraft>(e.sim);
+        preload.reset();
+        std::lock_guard<std::mutex> lock(preload.mutex);
+        *ticket = preload.generation;
+        preload.pending = std::move(request);
+    });
+}
+
+extern "C" const char* psim2_build_network(uint64_t ticket, const char* path) noexcept {
+    return boundary([&] {
+        if (!ticket || !path) throw std::runtime_error("invalid network preload arguments");
+        Preload::Draft job;
+        {
+            std::lock_guard<std::mutex> lock(preload.mutex);
+            if (ticket != preload.generation) return;  // superseded or closed
+            if (!preload.pending) throw std::runtime_error("network preload already started");
+            job.swap(preload.pending);
+        }
+        job->read(path);
+        std::lock_guard<std::mutex> lock(preload.mutex);
+        if (ticket == preload.generation) preload.ready = std::move(job);
+    });
+}
+
+extern "C" const char* psim2_drop_network(uint64_t ticket) noexcept {
+    return boundary([&] {
+        if (!ticket) throw std::runtime_error("invalid network preload ticket");
+        preload.reset(ticket);
+    });
+}
+
 // The same ownership and lifetime rules as psim2_exchange apply.
-extern "C" const char* psim2_publish_network_ex(const char* path, const char* mapping, long long base,
-                                                int preview, int migrate, double limit, int detailed,
-                                                const char** result) noexcept {
+extern "C" const char* psim2_publish_network_policy(const char* path, const char* mapping, long long base,
+                                                    int preview, int migrate, double limit, int detailed,
+                                                    int construction, const char** result) noexcept {
     return guarded([&] {
         auto& e = episode();
         if (!path || !mapping || !result || e.failed) throw std::runtime_error("invalid network publication");
@@ -103,14 +163,26 @@ extern "C" const char* psim2_publish_network_ex(const char* path, const char* ma
         ps::NetworkRequest request;
         request.at = e.sim.now;
         request.base = base;
-        request.mode = preview ? "dryRun" : "publish";
+        if (construction != 0 && construction != 1) throw std::runtime_error("invalid construction mode");
+        request.mode = construction ? (preview ? "dryBuild" : "build") : (preview ? "dryRun" : "publish");
         request.path = path;
         request.mapping = mapping;
-        request.migrateOccupied = migrate != 0;
+        request.migrateOccupied = migrate != 0 || construction != 0;
         request.maxDisplacement = limit;
-        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0);
+        Preload::Draft draft;
+        if (base == e.sim.net.version) {
+            std::lock_guard<std::mutex> lock(preload.mutex);
+            draft.swap(preload.ready);
+        }
+        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get());
         *result = e.receipt.c_str();
     });
+}
+
+extern "C" const char* psim2_publish_network_ex(const char* path, const char* mapping, long long base,
+                                                int preview, int migrate, double limit, int detailed,
+                                                const char** result) noexcept {
+    return psim2_publish_network_policy(path, mapping, base, preview, migrate, limit, detailed, 0, result);
 }
 
 // Existing native clients keep the original ABI and all physical rows.
@@ -136,8 +208,11 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
                     window.xmin > window.xmax || window.ymin > window.ymax)
                 throw std::runtime_error("invalid vehicle frame bounds");
         }
-        e.preview.reset();
         auto& s = e.sim;
+        // A frame never advances the clock or sends a TraCI command.
+        // The first observation can allocate continuity counters not in
+        // the staged graph. Later full and clipped reads are read-only.
+        if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.preview.reset();
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
         s.frameSegments.resize(s.veh.size());
         const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);
@@ -183,43 +258,46 @@ extern "C" const char* psim2_network_revision(long long* result) noexcept {
 }
 
 // The arrays are borrowed only for the duration of this owner-thread call.
-extern "C" const char* psim2_lane_limits(long long base, int preview, size_t count,
-                                         const char* const* ids, const double* speeds, const char** result) noexcept {
+static const char* laneAttributes(const char* mode, long long base, size_t count, const char* const* ids,
+                                  const double* speeds, const char* const* classes, const char** result) noexcept {
     return guarded([&] {
         auto& e = episode();
-        if (!result || !ids || !speeds || e.failed) throw std::runtime_error("invalid lane limits");
         ps::NetworkRequest request;
         request.at = e.sim.now;
         request.base = base;
-        request.mode = preview ? "dryLimits" : "limits";
-        request.limits.reserve(count);
+        request.mode = mode;
+        const bool limits = request.isLimits(), access = request.isAccess();
+        if (!result || !ids || e.failed || (limits && !speeds) || (access && !classes))
+            throw std::runtime_error("invalid lane attribute arrays");
+        if (limits) request.limits.reserve(count);
+        if (access) request.permissions.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             if (!ids[i]) throw std::runtime_error("null lane ID");
-            request.limits.emplace_back(ids[i], speeds[i]);
+            if (limits) request.limits.emplace_back(ids[i], speeds[i]);
+            if (access) {
+                if (!classes[i]) throw std::runtime_error("null lane permission field");
+                request.permissions.emplace_back(ids[i], classes[i]);
+            }
         }
         e.receipt = ps::updates::publish(e.sim, request, e.preview);
         *result = e.receipt.c_str();
     });
 }
 
+extern "C" const char* psim2_lane_limits(long long base, int preview, size_t count,
+                                         const char* const* ids, const double* speeds, const char** result) noexcept {
+    return laneAttributes(preview ? "dryLimits" : "limits", base, count, ids, speeds, nullptr, result);
+}
+
 extern "C" const char* psim2_lane_permissions(long long base, int preview, size_t count,
                                               const char* const* ids, const char* const* classes,
                                               const char** result) noexcept {
-    return guarded([&] {
-        auto& e = episode();
-        if (!result || !ids || !classes || e.failed) throw std::runtime_error("invalid lane permissions");
-        ps::NetworkRequest request;
-        request.at = e.sim.now;
-        request.base = base;
-        request.mode = preview ? "dryAccess" : "access";
-        request.permissions.reserve(count);
-        for (size_t i = 0; i < count; ++i) {
-            if (!ids[i] || !classes[i]) throw std::runtime_error("null lane permission field");
-            request.permissions.emplace_back(ids[i], classes[i]);
-        }
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
-        *result = e.receipt.c_str();
-    });
+    return laneAttributes(preview ? "dryAccess" : "access", base, count, ids, nullptr, classes, result);
+}
+
+extern "C" const char* psim2_lane_rules(long long base, int preview, size_t count, const char* const* ids,
+                                       const double* speeds, const char* const* classes, const char** result) noexcept {
+    return laneAttributes(preview ? "dryRules" : "rules", base, count, ids, speeds, classes, result);
 }
 
 extern "C" const char* psim2_restore_lane_overrides(long long base, int preview, size_t count,
@@ -247,6 +325,7 @@ extern "C" const char* psim2_finish() noexcept {
         episode();
         // Drop the instance even when closing a requested output fails.
         auto done = std::move(current);
+        preload.reset();
         done->session.reset();
         if (!done->failed) done->sim.finishRun();
     });

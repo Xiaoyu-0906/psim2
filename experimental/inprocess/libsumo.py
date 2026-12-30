@@ -47,18 +47,28 @@ _lib.psim2_publish_network.argtypes = (ct.c_char_p, ct.c_char_p, ct.c_longlong, 
 _lib.psim2_publish_network.restype = ct.c_char_p
 _lib.psim2_publish_network_ex.argtypes = _lib.psim2_publish_network.argtypes[:-1] + (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_publish_network_ex.restype = ct.c_char_p
+_lib.psim2_publish_network_policy.argtypes = _lib.psim2_publish_network_ex.argtypes[:-1] + (ct.c_int, ct.POINTER(ct.c_char_p))
+_lib.psim2_publish_network_policy.restype = ct.c_char_p
 _lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_vehicle_frame.restype = ct.c_char_p
 _lib.psim2_vehicle_frame_ex.argtypes = (ct.POINTER(ct.c_double), *_lib.psim2_vehicle_frame.argtypes)
 _lib.psim2_vehicle_frame_ex.restype = ct.c_char_p
 _lib.psim2_network_revision.argtypes = (ct.POINTER(ct.c_longlong),)
 _lib.psim2_network_revision.restype = ct.c_char_p
+_lib.psim2_reserve_network.argtypes = (ct.POINTER(ct.c_uint64),)
+_lib.psim2_build_network.argtypes = (ct.c_uint64, ct.c_char_p)
+_lib.psim2_drop_network.argtypes = (ct.c_uint64,)
+for _function in (_lib.psim2_reserve_network, _lib.psim2_build_network, _lib.psim2_drop_network):
+    _function.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                   ct.POINTER(ct.c_double), ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_limits.restype = ct.c_char_p
 _lib.psim2_lane_permissions.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                        ct.POINTER(ct.c_char_p), ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_permissions.restype = ct.c_char_p
+_lib.psim2_lane_rules.argtypes = (*_lib.psim2_lane_limits.argtypes[:-1], ct.POINTER(ct.c_char_p),
+                                 ct.POINTER(ct.c_char_p))
+_lib.psim2_lane_rules.restype = ct.c_char_p
 _lib.psim2_restore_lane_overrides.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                               ct.POINTER(ct.c_char_p))
 _lib.psim2_restore_lane_overrides.restype = ct.c_char_p
@@ -255,37 +265,46 @@ def _validate_update(expectedRevision, dryRun):
         raise ValueError("dryRun must be a boolean")
 
 
+def _lane_ids(lanes):
+    if any(not isinstance(lane, str) or not lane or "\0" in lane for lane in lanes):
+        raise ValueError("Invalid lane ID")
+    return (ct.c_char_p * len(lanes))(*(lane.encode("utf-8") for lane in lanes))
+
+
+def _lane_speeds(limits):
+    if not isinstance(limits, dict) or not limits:
+        raise ValueError("limits must be a nonempty lane speed dictionary")
+    lanes, values = zip(*limits.items())
+    try:
+        if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
+            raise ValueError("Expected a finite, non-negative speed in m/s")
+    except OverflowError as exc:
+        raise ValueError("Speed outside the numeric range") from exc
+    return lanes, (ct.c_double * len(lanes))(*values)
+
+
 def setLaneSpeeds(limits, *, expectedRevision, dryRun=False):
     """Validate and apply a nonempty {lane ID: m/s} batch in one native call."""
     _validate_update(expectedRevision, dryRun)
-    if not isinstance(limits, dict) or not limits:
-        raise ValueError("limits must be a nonempty lane speed dictionary")
-    items = list(limits.items())
-    for lane, speed in items:
-        if not isinstance(lane, str) or not lane or "\0" in lane:
-            raise ValueError("Invalid lane ID")
-        if type(speed) not in (int, float) or not math.isfinite(speed) or speed < 0:
-            raise ValueError("Expected a finite, non-negative speed in m/s")
-    count = len(items)
-    ids = (ct.c_char_p * count)(*(key.encode("utf-8") for key, _ in items))
-    values = (ct.c_double * count)(*(value for _, value in items))
+    lanes, values = _lane_speeds(limits)
     result = ct.c_char_p()
-    _check(_lib.psim2_lane_limits(expectedRevision, dryRun, count, ids, values, ct.byref(result)))
+    _check(_lib.psim2_lane_limits(expectedRevision, dryRun, len(lanes), _lane_ids(lanes), values, ct.byref(result)))
     return json.loads(result.value)
 
 
-def setLanePermissions(allowed, *, expectedRevision, dryRun=False):
-    """Replace lane allow-lists together. An empty list closes a lane, ["all"] opens it."""
-    _validate_update(expectedRevision, dryRun)
+def _lane_permissions(allowed, lanes=None):
     if not isinstance(allowed, dict) or not allowed:
         raise ValueError("allowed must be a nonempty lane permission dictionary")
-    ids, masks = [], []
+    if lanes is None:
+        lanes = tuple(allowed)
+    elif len(lanes) != len(allowed) or any(lane not in allowed for lane in lanes):
+        raise ValueError("limits and allowed must name the same lanes")
+    masks = []
     # Many lanes share the same classes. Cache only within this call.
     # A caller can mutate a list and reuse it for a later transaction.
     encoded = {}
-    for lane, classes in allowed.items():
-        if not isinstance(lane, str) or not lane or "\0" in lane:
-            raise ValueError("Invalid lane ID")
+    for lane in lanes:
+        classes = allowed[lane]
         if not isinstance(classes, (list, tuple)) or not all(isinstance(item, str) for item in classes):
             raise ValueError("Expected a list of vehicle class names")
         names = tuple(classes)
@@ -293,12 +312,26 @@ def setLanePermissions(allowed, *, expectedRevision, dryRun=False):
             if any(not item or "," in item or "\0" in item or any(c.isspace() for c in item) for item in names):
                 raise ValueError("Expected a list of vehicle class names")
             encoded[names] = (",".join(names) or "none").encode("utf-8")
-        ids.append(lane.encode("utf-8"))
         masks.append(encoded[names])
-    array = ct.c_char_p * len(ids)
+    return _lane_ids(lanes), (ct.c_char_p * len(lanes))(*masks)
+
+
+def setLanePermissions(allowed, *, expectedRevision, dryRun=False):
+    """Replace lane allow-lists together. An empty list closes a lane, ["all"] opens it."""
+    _validate_update(expectedRevision, dryRun)
+    ids, masks = _lane_permissions(allowed)
     result = ct.c_char_p()
-    _check(_lib.psim2_lane_permissions(expectedRevision, dryRun, len(ids), array(*ids), array(*masks),
-                                      ct.byref(result)))
+    _check(_lib.psim2_lane_permissions(expectedRevision, dryRun, len(ids), ids, masks, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def setLaneRules(limits, allowed, *, expectedRevision, dryRun=False):
+    """Atomically change speeds and allow-lists for the same nonempty set of lanes."""
+    _validate_update(expectedRevision, dryRun)
+    lanes, values = _lane_speeds(limits)
+    ids, masks = _lane_permissions(allowed, lanes)
+    result = ct.c_char_p()
+    _check(_lib.psim2_lane_rules(expectedRevision, dryRun, len(ids), ids, values, masks, ct.byref(result)))
     return json.loads(result.value)
 
 
@@ -307,9 +340,7 @@ def restoreLaneOverrides(lanes, *, expectedRevision, dryRun=False):
     _validate_update(expectedRevision, dryRun)
     if not isinstance(lanes, (list, tuple)) or not lanes:
         raise ValueError("lanes must be a nonempty list or tuple of lane IDs")
-    if any(not isinstance(lane, str) or not lane or "\0" in lane for lane in lanes):
-        raise ValueError("Invalid lane ID")
-    ids = (ct.c_char_p * len(lanes))(*(lane.encode("utf-8") for lane in lanes))
+    ids = _lane_ids(lanes)
     result = ct.c_char_p()
     _check(_lib.psim2_restore_lane_overrides(expectedRevision, dryRun, len(ids), ids, ct.byref(result)))
     return json.loads(result.value)
@@ -329,22 +360,55 @@ def _convert_network(source, options, cache=None):
         return _candidate(xml, cache=cache, **options)
 
 
-def precompileNetwork(networkXML, *, executor):
-    """Warm the conversion cache in a caller-owned thread pool. Publish the original input separately."""
+def _preload(source, options, cache, ticket):
+    try:
+        compiled = _convert_network(source, options, cache)
+        _check(_lib.psim2_build_network(ticket, os.fsencode(compiled)))
+        return compiled
+    except BaseException:
+        _check(_lib.psim2_drop_network(ticket))
+        raise
+
+
+def precompileNetwork(networkXML, *, executor, native=False):
+    """Convert XML off-thread and optionally prepare one native graph for the next edit.
+
+    A later native request supersedes this preload. The future always returns
+    the converted path on success. Publish the original source on the owner.
+    """
     if not isLoaded():
         raise FatalTraCIError("No active psim2 session")
     _client._socket.check_owner()
     if not isinstance(executor, ThreadPoolExecutor):
         raise TypeError("Use a ThreadPoolExecutor without forking the active simulation")
+    if type(native) is not bool:
+        raise ValueError("native must be a boolean")
     source = networkXML if _inline_xml(networkXML) else Path(networkXML).absolute()
-    return executor.submit(_convert_network, source, copy.deepcopy(_client._socket.network_options),
-                           _cache_directory().resolve())
+    options = copy.deepcopy(_client._socket.network_options)
+    cache = _cache_directory().resolve()
+    if not native:
+        return executor.submit(_convert_network, source, options, cache)
+    token = ct.c_uint64()
+    _check(_lib.psim2_reserve_network(ct.byref(token)))
+    try:
+        job = executor.submit(_preload, source, options, cache, token.value)
+    except BaseException:
+        _check(_lib.psim2_drop_network(token.value))
+        raise
+
+    def cancelled(result):
+        if result.cancelled():
+            _check(_lib.psim2_drop_network(token.value))
+    job.add_done_callback(cancelled)
+    return job
 
 
 def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,
-                   maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True):
-    """Publish a SUMO network. Set includePhysicalDetails=False to return physical totals only."""
+                   maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True, construction=False):
+    """Construction permits overlapping occupied vehicles. Set includePhysicalDetails=False for totals only."""
     _validate_update(expectedRevision, dryRun)
+    if type(construction) is not bool:
+        raise ValueError("construction must be a boolean")
     if type(includePhysicalDetails) is not bool:
         raise ValueError("includePhysicalDetails must be a boolean")
     if type(migrateOccupied) is not bool:
@@ -354,8 +418,8 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
 
     def submit(path, lanes):
         result = ct.c_char_p()
-        _check(_lib.psim2_publish_network_ex(path, lanes, expectedRevision, dryRun, migrateOccupied,
-                                             maxDisplacement, includePhysicalDetails, ct.byref(result)))
+        _check(_lib.psim2_publish_network_policy(path, lanes, expectedRevision, dryRun, migrateOccupied,
+                                                 maxDisplacement, includePhysicalDetails, construction, ct.byref(result)))
         return json.loads(result.value)
 
     # Single owner: there is no step between the query and submission. Let

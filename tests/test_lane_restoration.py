@@ -26,6 +26,46 @@ def owner():
             return sim.publishNetwork(file, expectedRevision=base, migrateOccupied=True)
         def restore(lanes, rev, dry=False):
             return sim.restoreLaneOverrides(lanes, expectedRevision=rev, dryRun=dry)
+        sim.simulation.saveState("start.xml")
+        names = ["b_0", "b_1"]
+        original = list(map(values, names))
+        limits = {"b_0": 3, "b_1": 7.5}
+        access = {"b_1": ["passenger", "bus"], "b_0": []}
+        change = sim.setLaneRules
+        for bad_limits, bad_access in (({}, {}), (limits, {"b_0": []}), (limits, {"a_0": [], "b_1": []}),
+                                       ({"b_0": 10**400}, {"b_0": []}),
+                                       (dict(limits, b_0=float("inf")), access),
+                                       (dict(limits, b_1=-1), access), (limits, dict(access, b_0="bus"))):
+            with test.assertRaises(ValueError):
+                change(bad_limits, bad_access, expectedRevision=0)
+        with ThreadPoolExecutor(1) as worker:
+            with test.assertRaises(FatalTraCIError):
+                worker.submit(change, limits, access, expectedRevision=0).result(timeout=10)
+        for revision, rules in [(0, dict(access, b_1=["unknown"])), (1, access)]:
+            row = change(limits, rules, expectedRevision=revision)
+            test.assertEqual((row["status"], row["revision"]), ("rejected", 0))
+            test.assertEqual(list(map(values, names)), original)
+        trial = change(limits, access, expectedRevision=0, dryRun=True)
+        test.assertEqual((trial["status"], trial["revision"]), ("preview", 0))
+        test.assertEqual(list(map(values, names)), original)
+        row = change(limits, access, expectedRevision=0)
+        test.assertEqual((row["status"], row["revision"], row["laneLimitCount"], row["lanePermissionCount"]),
+                         ("published", 1, 2, 2))
+        both = list(map(values, names))
+        test.assertEqual(both[0][:2], (3, []))
+        test.assertGreater(len(both[0][2]), 30)
+        test.assertEqual(both[1][:2], (7.5, ["bus", "passenger"]))
+        test.assertEqual(sim.publishNetwork("extra.xml", expectedRevision=1, construction=True)["revision"], 2)
+        test.assertEqual(list(map(values, names)), both)
+        sim.simulation.saveState("both.xml.gz")
+        test.assertEqual(restore(names, 2)["revision"], 3)
+        test.assertEqual(list(map(values, names)), original)
+        sim.simulation.loadState("both.xml.gz")
+        test.assertEqual(list(map(values, names)), both)
+        test.assertEqual(restore(names[:1], 2)["revision"], 3)
+        test.assertEqual(list(map(values, names)), [original[0], both[1]])
+        sim.simulation.loadState("start.xml")
+        test.assertEqual(list(map(values, names)), original)
         test.assertEqual(graph("extra.xml", 0)["status"], "published")
         names = ["side_0", "b_0", "b_1"]
         before = list(map(values, names))
@@ -123,6 +163,35 @@ class LaneRestoration(unittest.TestCase):
             self.assertEqual(log, [e for e in events if e["timeMs"] >= when * 1000])
             self.assertEqual(tail, [item for item in frames if item[0] >= when])
             self.assertEqual(resumed, trips)
+
+    def test_rules_before_and_after_checkpoint(self):
+        args = ("--psim2.reference-random", "--psim2.ordered-parallel")
+        plan = ("1 0 dryRules b_0 2 none b_1 5 passenger,bus\n1 0 rules b_0 2 none b_1 5 passenger,bus\n"
+                "1 0 rules b_0 9 all\n3 1 build extra.xml\n12 2 restore b_0 b_1\n")
+        events, frames, trips = self.run_plan(plan, *args, "--save-state.times", "0.8,2,5",
+                                               "--save-state.files", "before.xml,active.xml.gz,built.xml")
+        self.assertEqual([e["status"] for e in events],
+                         ["preview", "published", "rejected", "published", "published"])
+        self.assertEqual([e["revision"] for e in events], [0, 1, 1, 2, 3])
+        self.assertIn("revision=12 ", (self.d / "before.xml").read_text())
+        expected = self.run_plan("1 0 limits b_0 2 b_1 5\n1 1 access b_0 none b_1 passenger,bus\n"
+                                 "3 2 build extra.xml\n12 3 restore b_0 b_1\n", *args)
+        self.assertEqual((frames, trips), expected[1:])
+        self.assertNotEqual(frames, self.run_plan("", *args)[1])
+        for t, name in ((0.8, "before.xml"), (2, "active.xml.gz"), (5, "built.xml")):
+            log, tail, resumed = self.run_plan(plan, *args, "--load-state", name, "--threads", "4")
+            self.assertEqual(log, [e for e in events if e["timeMs"] >= t * 1000])
+            self.assertEqual(tail, [f for f in frames if f[0] >= t])
+            self.assertEqual(resumed, trips)
+
+    def test_invalid_rules_are_atomic(self):
+        plan = ("1 0 rules b_0 1 none b_1 3 unknown\n1 0 rules b_0 1 none b_0 2 all\n"
+                "2 0 rules b_0 -1 bus\n2 0 rules b_0 2 bus b_missing 1 all\n2 0 restore b_0\n")
+        rows, frames, trips = self.run_plan(plan)
+        self.assertEqual([(e["status"], e["revision"]) for e in rows], [("rejected", 0)] * 5)
+        self.assertEqual((frames, trips), self.run_plan("")[1:])
+        for bad in ("b_0", "b_0 0", "b_0 5 all,", "b_0 nan bus"):
+            self.run_plan(f"2 0 rules {bad}\n", fail=True)
 
     def test_reject_empty_request(self):
         self.assertIn("lane IDs", self.run_plan("1 0 restore\n", fail=True))

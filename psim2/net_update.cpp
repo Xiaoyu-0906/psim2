@@ -58,16 +58,22 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     if (r.isLimits() || r.isAccess()) {
         std::string lane, value;
         while (in >> std::ws && !in.eof()) {
-            if (!(in >> std::quoted(lane) >> value))
-                throw std::runtime_error(r.isAccess() ? "expected LANE CLASSES pairs" : "expected LANE SPEED pairs");
-            if (r.isAccess()) r.permissions.emplace_back(lane, value);
-            else r.limits.emplace_back(lane, sceneNumber(value, "lane speed"));
+            if (!(in >> std::quoted(lane)) || lane.empty()) throw std::runtime_error("missing lane ID");
+            if (r.isLimits()) {
+                if (!(in >> value)) throw std::runtime_error("expected LANE SPEED pairs");
+                r.limits.emplace_back(lane, sceneNumber(value, "lane speed"));
+            }
+            if (r.isAccess()) {
+                if (!(in >> value)) throw std::runtime_error(r.isRules() ?
+                    "expected LANE SPEED CLASSES triples" : "expected LANE CLASSES pairs");
+                r.permissions.emplace_back(lane, value);
+            }
         }
         if (r.limits.empty() && r.permissions.empty())
             throw std::runtime_error(r.isAccess() ? "missing lane permissions" : "missing lane limits");
         return r;
     }
-    if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain")
+    if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain" && !r.construction())
         throw std::runtime_error("invalid network action " + r.mode);
     if (!(in >> std::quoted(r.path)) || r.path.empty()) throw std::runtime_error("missing network");
     r.path = (directory / r.path).string();
@@ -75,6 +81,12 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     if (!in.eof()) {
         if (!(in >> std::quoted(r.mapping))) throw std::runtime_error("invalid lane mapping path");
         r.mapping = r.mapping == "-" ? "" : (directory / r.mapping).string();
+    }
+    if (r.construction() && (in >> std::ws && !in.eof())) {
+        if (!(in >> extra)) throw std::runtime_error("missing displacement limit");
+        r.maxDisplacement = sceneNumber(extra, "maximum displacement");
+        if (!(r.maxDisplacement > 0 && r.maxDisplacement <= 100))
+            throw std::runtime_error("invalid maximum displacement");
     }
     if (r.mode == "drain") {
         while (in >> std::ws && !in.eof()) {
@@ -158,11 +170,23 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size());
     if (r.isAccess()) out << ",\"lanePermissionCount\":" << r.permissions.size();
     if (r.isRestore()) out << ",\"laneRestoreCount\":" << r.restoreLanes.size();
+    if (p && p->preloaded) out << ",\"preloaded\":true";
     out << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
         << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
-        << ",\"physicalMigration\":{\"policy\":\"lane-correspondence-relative-length\""
+        << ",\"physicalMigration\":{\"policy\":\""
+        << (r.construction() ? "construction-relative-length" : "lane-correspondence-relative-length") << '"'
         << ",\"time\":" << STEPS2TIME(s.now) << ",\"maxDisplacement\":" << r.maxDisplacement
         << ",\"speedPolicy\":\"preserve-at-publication\"";
+    if (r.construction()) {
+        const auto counts = p ? p->counts : PhysicalSummary{};
+        out << ",\"bodyOverlapCount\":" << counts.overlaps
+            << ",\"changedHeadCount\":" << counts.changedHeads
+            << ",\"changedTailOnlyCount\":" << counts.changedTailsOnly
+            << ",\"followingDeficitCount\":" << counts.deficits
+            << ",\"newWidthExcessCount\":" << counts.newWidthExcesses
+            << ",\"upstreamOverhangCount\":" << counts.overhangs
+            << ",\"constructionContactCount\":" << (p ? p->contacts.size() : 0);
+    }
     if (detailed) {
         out << ",\"vehicles\":[" << (p ? p->vehicles.str() : "")
             << "],\"followingChecks\":[" << (p ? p->gaps.str() : "") << ']';
@@ -207,12 +231,10 @@ struct Limits {
         }
     }
 
-    void commit(Sim& s, NetworkUpdates& state) noexcept {
+    void apply(Sim& s, NetworkUpdates& state) noexcept {
         // Transfer preallocated nodes. The comparator compares strings only.
         state.originalSpeed.merge(originals);
         for (const auto& [lane, speed] : changes) s.setLaneSpeed(lane, speed, true);
-        ++state.attributeBatches;
-        s.seenNetVersion = ++s.net.version;
     }
 };
 
@@ -242,17 +264,17 @@ struct RestoreOverrides {
         access.prepareRestoration(s, masks);
     }
 
-    void commit(Sim& s, NetworkUpdates& history, const NetworkRequest& r, PermissionBatch& access) noexcept {
+    void apply(Sim& s, NetworkUpdates& history, const NetworkRequest& r) noexcept {
         for (const auto& [lane, speed] : speeds) s.setLaneSpeed(lane, speed, false);
         for (const auto& id : r.restoreLanes) {
             history.originalSpeed.erase(id);
             history.originalPermissions.erase(id);
         }
-        access.commit(s, history);  // one revision, including a speed-only restoration
     }
 };
 
-static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot, bool detailed = true) {
+static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot,
+                           bool detailed = true, NetworkDraft* draft = nullptr) {
     Preview cached = std::move(slot), plan;
     Limits limits;
     PermissionBatch access;
@@ -262,10 +284,13 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (r.base != s.net.version) throw std::runtime_error("stale graph version");
         if (state.drain) throw std::runtime_error("construction already active");
         if (!s.pendingEdits.empty()) throw std::runtime_error("pending attribute edits");
-        if (r.isLimits()) {
-            limits.prepare(s, state, r);
-        } else if (r.isAccess()) {
-            access.prepare(s, state, r.permissions);
+        if (r.isLimits() || r.isAccess()) {
+            if (r.isRules() && (r.limits.size() != r.permissions.size() ||
+                    !std::equal(r.limits.begin(), r.limits.end(), r.permissions.begin(),
+                        [](const auto& a, const auto& b) { return a.first == b.first; })))
+                throw std::runtime_error("speed and access targets differ");
+            if (r.isLimits()) limits.prepare(s, state, r);
+            if (r.isAccess()) access.prepare(s, state, r.permissions);
         } else if (r.isRestore()) {
             restore.prepare(s, state, r, access);
         } else {
@@ -276,7 +301,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
             } else {
                 cached.reset();
                 plan = std::make_unique<Prepared>(s, detailed);
-                plan->prepare(s, r);
+                plan->prepare(s, r, draft);
             }
         }
         result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed);
@@ -289,12 +314,14 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (plan && plan->reusable()) slot = std::move(plan);
     } else if (plan) {
         plan->commit(s, state);
-    } else if (r.isAccess()) {
-        access.commit(s, state);
-    } else if (r.isRestore()) {
-        restore.commit(s, state, r, access);
     } else {
-        limits.commit(s, state);
+        // Only validated, non-throwing stores remain. Both attributes
+        // become visible at the same step boundary and share one revision.
+        if (r.isRestore()) restore.apply(s, state, r);
+        if (r.isLimits()) limits.apply(s, state);
+        if (r.isAccess() || r.isRestore()) access.apply(s, state);
+        ++state.attributeBatches;
+        s.seenNetVersion = ++s.net.version;
     }
     return result;
 }
@@ -443,10 +470,10 @@ void Sim::openUpdateLogs() {
     }
 }
 
-std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed) {
+std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed, NetworkDraft* draft) {
     if (request.isLimits() || request.isAccess() || request.isRestore()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
-    auto result = attempt(live, *state, request, slot, detailed);
+    auto result = attempt(live, *state, request, slot, detailed, draft);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
     return result;
 }

@@ -41,15 +41,13 @@ struct PermissionBatch {
         stage(s);
     }
 
-    void commit(Sim& s, NetworkUpdates& history) noexcept {
+    void apply(Sim& s, NetworkUpdates& history) noexcept {
         history.originalPermissions.merge(originals);
         if (!lanes.empty()) {
             exchange(s);
             // Pending insertions can have lane choices from a failed attempt.
             for (int v : s.pending) s.veh[v].bestLanes.clear();
         }
-        ++history.attributeBatches;
-        s.seenNetVersion = ++s.net.version;
     }
 
 private:

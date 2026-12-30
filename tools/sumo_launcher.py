@@ -601,7 +601,14 @@ def network_schedule(v, measurements, original_inputs=()):
             at, base, action = fields[:3]
             if not 0 <= float(at) <= 9e15 or not base.isascii() or not base.isdigit() or int(base) >= 1 << 63:
                 raise ValueError("invalid network update time or revision")
-            if action in ("dryLimits", "limits"):
+            if action in ("dryRules", "rules"):
+                if len(fields) < 6 or len(fields) % 3 or any(
+                        not item or any(c.isspace() for c in item)
+                        for classes in fields[5::3] for item in classes.split(",")):
+                    raise ValueError("expected LANE SPEED CLASSES triples")
+                if not all(math.isfinite(float(speed)) for speed in fields[4::3]):
+                    raise ValueError("invalid lane speed")
+            elif action in ("dryLimits", "limits"):
                 if len(fields) < 5 or len(fields) % 2 == 0:
                     raise ValueError("expected LANE SPEED pairs")
                 if not all(math.isfinite(float(speed)) for speed in fields[4::2]):
@@ -614,10 +621,15 @@ def network_schedule(v, measurements, original_inputs=()):
             elif action in ("dryRestore", "restore"):
                 if len(fields) < 4:
                     raise ValueError("expected one or more lane IDs to restore")
-            elif action in ("dryRun", "publish", "drain"):
+            elif action in ("dryRun", "publish", "dryBuild", "build", "drain"):
                 if action == "drain":
                     if len(fields) < 7 or not float(at) < float(fields[-1]) <= 9e15:
                         raise ValueError("drain needs source edges and a later deadline")
+                elif action in ("dryBuild", "build"):
+                    if len(fields) not in (4, 5, 6):
+                        raise ValueError("expected TIME VERSION ACTION NETWORK [LANES_OR_DASH [MAX_METRES]]")
+                    if len(fields) == 6 and not 0 < float(fields[5]) <= 100:
+                        raise ValueError("maximum displacement must be in (0, 100] metres")
                 elif len(fields) not in (4, 5):
                     raise ValueError("expected TIME VERSION ACTION NETWORK [LANES]")
                 network = schedule.parent / fields[3]
@@ -645,6 +657,9 @@ def candidate_schedule(schedule, rows, options):
     for fields in rows:
         action = fields[2]
         if action == "cancel":
+            continue
+        if action in ("rules", "dryRules"):
+            fields[3::3] = map(quoted, fields[3::3])
             continue
         if action in ("limits", "dryLimits", "access", "dryAccess"):
             fields[3::2] = map(quoted, fields[3::2])

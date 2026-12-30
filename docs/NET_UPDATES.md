@@ -8,8 +8,10 @@ Choose the operation that matches the change.
 | One lane or edge under a standard SUMO client | TraCI `lane.setMaxSpeed`, `edge.setMaxSpeed`, `setAllowed`, `setDisallowed` | Each command applies once. Read back `lane.getAllowed` and `lane.getDisallowed`. |
 | Several ordinary lane speed limits together | Scheduled `limits` or in-process `setLaneSpeeds` | One revision check and one batch. Only the requested lanes and their braking bounds change. |
 | Multiple lane allow-lists | Scheduled `access` or in-process `setLanePermissions` | Check one revision. Refresh the affected edges and their predecessors together. |
+| Speeds and allow-lists on the same lanes | Scheduled `rules` or in-process `setLaneRules` | Validate the entire batch, then publish both attributes in a single revision. |
 | Release tracked limits and permissions | Scheduled `restore` or in-process `restoreLaneOverrides` | Restore all named lanes in one revision or reject the entire request. |
 | Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
+| Construction with vehicle overlap | Scheduled `build` or `publishNetwork(..., construction=True)` | Project live traffic onto the new geometry and retain the vehicles. Report any conflicts at the boundary. |
 
 The native [edits file](ENVIRONMENT.md) also accepts timed lane speeds and
 permissions. All changes queued at the start of one step share a revision.
@@ -100,10 +102,14 @@ SECONDS EXPECTED_REVISION dryLimits LANE SPEED [LANE SPEED ...]
 SECONDS EXPECTED_REVISION limits LANE SPEED [LANE SPEED ...]
 SECONDS EXPECTED_REVISION dryAccess LANE CLASSES [LANE CLASSES ...]
 SECONDS EXPECTED_REVISION access LANE CLASSES [LANE CLASSES ...]
+SECONDS EXPECTED_REVISION dryRules LANE SPEED CLASSES [LANE SPEED CLASSES ...]
+SECONDS EXPECTED_REVISION rules LANE SPEED CLASSES [LANE SPEED CLASSES ...]
 SECONDS EXPECTED_REVISION dryRestore LANE [LANE ...]
 SECONDS EXPECTED_REVISION restore LANE [LANE ...]
 SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION publish NETWORK [LANE_MAP]
+SECONDS EXPECTED_REVISION dryBuild NETWORK [LANE_MAP_OR_DASH [MAX_METRES]]
+SECONDS EXPECTED_REVISION build NETWORK [LANE_MAP_OR_DASH [MAX_METRES]]
 SECONDS EXPECTED_REVISION drain NETWORK LANE_MAP_OR_DASH SOURCE_EDGE [SOURCE_EDGE ...] DEADLINE_SECONDS
 SECONDS EXPECTED_REVISION cancel
 ```
@@ -232,6 +238,67 @@ unresolved attribute edits, active transfers, pedestrians or rail.
 Only one construction request can be active. There is no general-purpose
 closure of an arbitrary region.
 
+## Combined lane rules
+
+Use `dryRules` and `rules` for a sequence of lane IDs, speeds in m/s
+and comma-separated class names. `none` closes the lane and `all`
+reopens it. The two dictionaries in `setLaneRules` must name exactly
+the same lanes. Their iteration orders can differ. The receipt carries
+`laneLimitCount` and `lanePermissionCount`. Invalid classes, bad speeds,
+unknown targets and conflicts with other authorities leave both attributes
+untouched. `restoreLaneOverrides` can release one lane or the whole batch.
+
+```python
+revision = sim.getNetworkRevision()
+limits = {"A1B1_0": 4.0, "B1C1_0": 7.5}
+access = {"B1C1_0": ["all"], "A1B1_0": ["passenger", "bus"]}
+trial = sim.setLaneRules(limits, access, expectedRevision=revision, dryRun=True)
+if trial["status"] == "preview":
+    result = sim.setLaneRules(limits, access, expectedRevision=revision)
+    print(result["revision"], result["status"])
+```
+
+## Construction with traffic
+
+Ordinary `publish` and `dryRun` keep the strict policy. To let a game
+rebuild an occupied road, use `dryBuild` and `build`, or opt in for each
+embedded call. With no lane map, use `-` before an explicit head
+displacement bound. The same limit applies to every affected vehicle.
+For example, `3 0 dryBuild new.net.xml - 6` previews a six-metre limit.
+
+```python
+request = dict(networkXML="work/update/new.net.xml",
+               expectedRevision=sim.getNetworkRevision(),
+               construction=True, maxDisplacement=6.0,
+               includePhysicalDetails=False)
+preview = sim.publishNetwork(**request, dryRun=True)
+if preview["status"] == "preview":
+    result = sim.publishNetwork(**request)
+    print(result["status"], result["physicalMigration"])
+```
+
+Construction implies occupied migration. Vehicles keep the same slots,
+speed and acceleration, with their front positions scaled by relative lane
+length. The policy allows width excesses, overhanging tails, short gaps
+and body overlaps without pushing the queue upstream to make it fit.
+It can also move the rear of a vehicle whose front has passed onto a
+different road. Affected vehicle frames begin a new continuous segment.
+For example, a two-lane merge into `b_0` uses a complete map
+`{"b_0": "b_0", "b_1": "b_0"}`.
+
+In `physicalMigration` inspect `bodyOverlapCount`, `followingDeficitCount`,
+`newWidthExcessCount`, `upstreamOverhangCount`, `changedHeadCount`,
+`changedTailOnlyCount` and `constructionContactCount`. Geometric pair
+checks include changed tails and use the existing two-dimensional
+outlines. Counts describe the boundary and may overlap. Only affected
+pairs receive temporary contact exceptions. Each pair returns to normal
+collision handling on separation. Other traffic keeps its configured
+collision policy. Construction can produce nonphysical poses and is
+unsuitable for measuring safety or calibrating collision rates.
+Version checks, signal commitments, subscriptions, supported road
+types and the displacement bound still apply. A stale or invalid request
+does not replace the live graph.
+
 ## In-process publication
 
 Build `make -C psim2 -j2 inprocess` and use the [local adapter](INPROCESS.md).
@@ -262,7 +329,7 @@ finally:
 
 `networkXML` accepts XML text or a file path. Optional `laneReplacements`
 accepts a dictionary or a map file. `migrateOccupied` defaults to false
-here and must be true for a real replacement with traffic. A batch
+here and must be true for a strict replacement with traffic. A batch
 request opts in to migration. The displacement bound defaults to 10 m
 and must be positive and at most 100 m. There is no editor, socket
 extension, automatic construction fallback or partial graph API.
@@ -300,7 +367,7 @@ from concurrent.futures import ThreadPoolExecutor
 candidate = "work/update/new.net.xml"
 revision = sim.getNetworkRevision()
 with ThreadPoolExecutor(max_workers=1) as workers:
-    job = sim.precompileNetwork(candidate, executor=workers)
+    job = sim.precompileNetwork(candidate, executor=workers, native=True)
     sim.simulationStep(3)
     job.result()  # Propagate conversion errors before publishing.
     receipt = sim.publishNetwork(candidate, expectedRevision=revision,
@@ -317,10 +384,23 @@ The caller owns the pool and can cancel a queued job or wait for a running
 one. No worker can step, validate traffic, reserve a revision or publish.
 Do not fork a live episode.
 
-The step boundary still includes native graph construction, migration and
-safety checks. Overlap can reduce the pause while adding contention for
-CPU and memory. A cold conversion of the same input in another worker
-is serialized using a per-key file lock.
+The default job only converts XML. `native=True` additionally parses
+the compiled file and builds the static graph in a detached instance.
+The owner records the original edge order and class set. On reuse it
+checks those values, the graph revision, the path and the compiled
+bytes. The receipt includes `preloaded: true` on a hit. A single native
+slot holds the latest request for this episode. A superseded or cancelled
+ticket cannot overwrite a later one. A miss falls back to normal parsing.
+Use `job.done()` to decide when to inspect the result in a render loop.
+Waiting for `job.result()` immediately can give up the overlap with
+simulation. A cold conversion of the same input in another worker is
+serialized using a per-key file lock.
+
+Migration, safety checks and the final decision always use current live
+state between steps. The background work trades extra memory and CPU
+contention for a shorter pause on the owner thread. The application must
+retain both the original input and the published network cache for
+checkpoint recovery.
 
 ## Consecutive requests
 
@@ -330,12 +410,16 @@ This saves a second full graph build and vehicle migration. It temporarily
 keeps the staged graph, the parsed vehicles, the diagnostics and a copy of
 the candidate bytes in memory. The engine compares the underlying network
 file byte for byte, checks the revision and requires the same migration
-settings. An explicit lane map disables this reuse. A full preview can
+settings. A lane map also has to match the bytes originally parsed,
+including when two dictionary calls use different temporary paths.
+A full preview can
 serve a summary request. Requesting details after a summary preview
 requires another validation.
 
 In batch mode the plan lives only inside that step's command loop. In
-process, querying the revision is safe between calls. Any TraCI exchange
+process, querying the revision is safe between calls. After the first
+frame of the current epoch, additional `getVehicleFrame` reads also keep
+the plan while the frame counters are already initialized. Any TraCI exchange
 (including a read, step or checkpoint load), a lane attribute batch or closing
 the session discards the plan. A different request goes through normal
 validation. Previews are never serialized into a checkpoint.
@@ -358,7 +442,7 @@ errors may fail before a request reaches the engine.
   coordinates, speeds, accelerations, upstream queue adjustments, head
   displacement and tail lanes. `followingChecks` uses net gaps in metres
   after subtracting the follower's minimum gap. A pair that already stood
-  closer than the safe distance, such as a queue at a stop line, may stay
+  closer than the safe distance in strict mode, such as a queue at a stop line, may stay
   that close but not get closer. A rejected plan may have partial
   diagnostics. Equivalent graphs and pure speed changes leave the physical
   arrays in place and have no migration rows. `laneLimitCount` counts
@@ -380,6 +464,8 @@ graph is already known to be identical. It avoids conversion, graph
 construction and the scan over the whole vehicle population.
 
 For structural changes the engine builds a separate graph in memory.
+The following physical refusal rules describe the strict mode. See
+[construction with traffic](#construction-with-traffic) for the opt-in exceptions.
 A changed junction must have no committed vehicle, occupied internal
 movement or approaching vehicle that cannot stop in time. A direct request
 is rejected on conflict. The optional `drain` operation waits for its entry

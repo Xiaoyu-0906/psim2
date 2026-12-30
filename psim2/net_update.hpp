@@ -19,10 +19,15 @@ struct NetworkRequest {
     std::vector<std::pair<std::string, double>> limits;
     std::vector<std::pair<std::string, std::string>> permissions;
     std::vector<std::string> restoreLanes;
+    bool construction() const { return mode == "build" || mode == "dryBuild"; }
     bool isRestore() const { return mode == "restore" || mode == "dryRestore"; }
-    bool isAccess() const { return mode == "access" || mode == "dryAccess"; }
-    bool isLimits() const { return mode == "limits" || mode == "dryLimits"; }
-    bool preview() const { return mode == "dryRun" || mode == "dryLimits" || mode == "dryAccess" || mode == "dryRestore"; }
+    bool isRules() const { return mode == "rules" || mode == "dryRules"; }
+    bool isAccess() const { return mode == "access" || mode == "dryAccess" || isRules(); }
+    bool isLimits() const { return mode == "limits" || mode == "dryLimits" || isRules(); }
+    bool preview() const {
+        return mode == "dryRun" || mode == "dryBuild" || mode == "dryLimits" ||
+               mode == "dryAccess" || mode == "dryRestore" || mode == "dryRules";
+    }
 };
 
 // The open receipt stream belongs to the receiving process.
@@ -42,6 +47,9 @@ struct NetworkHistory {
     long long attributeBatches = 0;
     std::map<std::string, double> originalSpeed;
     std::map<std::string, SVCPermissions> originalPermissions;
+    // Unordered pairs of stable vehicle slots already touching at a
+    // construction boundary. Retire each pair at its first separation.
+    std::set<std::pair<int, int>> constructionContacts;
 };
 
 struct NetworkUpdates : NetworkHistory {
@@ -62,8 +70,26 @@ void validatePaths(const Sim& s);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
 struct PhysicalSummary {
     size_t vehicles = 0, gaps = 0, widthExcesses = 0;
+    size_t overlaps = 0, deficits = 0, newWidthExcesses = 0, overhangs = 0;
+    size_t changedHeads = 0, changedTailsOnly = 0;
     double largestDisplacement = 0;
 };
+
+// The worker owns an isolated parser and a snapshot of the edge order.
+// No vehicle, pending trip, signal clock or reference into the live Sim
+// survives the owner-thread capture.
+struct NetworkDraft {
+    explicit NetworkDraft(const Sim& live);
+    void read(const std::string& path);
+    bool take(const Sim& live, Sim& target, const std::string& path, uint32_t& crc, std::string* snapshot);
+private:
+    const std::unordered_map<std::string, int> edgeOrder;
+    const long long revision;
+    Sim parser;
+    uint32_t checksum = 0;
+    std::string source, bytes;
+};
+
 struct Prepared {
     Prepared(const Sim& live, bool includeDetails);
     const bool detailed;
@@ -74,26 +100,30 @@ struct Prepared {
     std::map<int, Time> waiting;
     std::map<int, std::string> departureIDs;
     bool unchanged = false;
+    bool construction = false;
+    bool preloaded = false;
+    std::set<std::pair<int, int>> contacts;
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
     std::vector<int> sensorLanes;
     OrderedRandom::LaneStreams streams;
     std::ostringstream vehicles, gaps, repairs, retired;
-    void prepare(const Sim& live, const NetworkRequest& request);
+    void prepare(const Sim& live, const NetworkRequest& request, NetworkDraft* draft = nullptr);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
     bool matches(const Sim& live, const NetworkRequest& request) const;
     bool reusable() const { return !previewText.empty(); }
 private:
     // Never serialized. Retain only the source bytes the reader actually used.
-    std::string previewText;
+    std::string previewText, previewMap;
     long long previewBase = -1;
     double previewDisplacement = 0;
     bool previewOccupied = false;
 };
 
-// The owner must clear the slot before dispatching any other command.
+// Invalidate before a TraCI command or an observation that creates frame counters.
 using Preview = std::unique_ptr<Prepared>;
-std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true);
+std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
+                    NetworkDraft* draft = nullptr);
 
 enum class Repair { Valid, Repaired, Waiting };
 Repair repairRoute(Sim& s, int v);

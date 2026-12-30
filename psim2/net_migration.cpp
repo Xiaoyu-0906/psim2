@@ -26,9 +26,22 @@ Options stagingOptions(const Sim& s) {
     return o;
 }
 
-// Only network records are accepted. In particular STEP would mutate the
-// process-wide time base, and demand must never be loaded a second time.
-void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t& crc, std::string* text) {
+void reserveNetwork(Network& n, const Network& live) {
+    auto capacity = [](size_t current) { return current + current / 8 + 1; };
+    n.lanes.reserve(capacity(live.lanes.size()));
+    n.edges.reserve(capacity(live.edges.size()));
+    n.links.reserve(capacity(live.links.size()));
+    n.junctions.reserve(capacity(live.junctions.size()));
+    n.laneIdx.reserve(capacity(live.lanes.size()));
+    n.edgeIdx.reserve(capacity(live.edges.size()));
+    n.junctionIdx.reserve(capacity(live.junctions.size()));
+}
+
+// The detached parser may run concurrently with simulation steps.
+// Only records writing to its private network or signal areas are accepted.
+// In particular STEP would mutate the process-wide time base.
+void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
+                 const std::string& path, uint32_t& crc, std::string* text) {
     static const std::unordered_set<std::string> tags = {
         "NETVERSION", "LEFTHAND", "NOINTERNAL", "EDGE", "ETYPE", "LANE", "LIMIT", "LANEZ",
         "LBIDI", "JUNC", "REQ", "CONN", "TLS", "TLPROGRAM", "PHASE", "ALTPHASE", "ROUNDABOUT",
@@ -36,14 +49,6 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
     std::ifstream in(path, std::ios::binary);
     require(bool(in), "cannot open candidate network ", path);
     Network& n = s.net;
-    // The candidate usually retains most of the live graph. Leave room
-    // for additions without doubling the largest tables on the first
-    // extra lane. These are allocation hints, never size limits.
-    auto capacity = [](size_t current) { return current + current / 8 + 1; };
-    n.lanes.reserve(capacity(live.lanes.size()));
-    n.edges.reserve(capacity(live.edges.size()));
-    n.links.reserve(capacity(live.links.size()));
-    n.junctions.reserve(capacity(live.junctions.size()));
     // computeEdgeLevels breaks cycles and ties by numeric edge order. Load
     // surviving road blocks in their LIVE relative order, then append new
     // IDs in lexical order. An unrelated edit must not reschedule traffic
@@ -85,9 +90,9 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
             require(!done && fields.size() >= 2, "invalid candidate edge section");
             inEdges = true;
             const auto& id = fields[1];
-            const auto it = live.edgeIdx.find(id);
-            const bool known = it != live.edgeIdx.end();
-            const auto rank = known ? size_t(it->second) : live.edges.size();
+            const auto it = edgeOrder.find(id);
+            const bool known = it != edgeOrder.end();
+            const auto rank = known ? size_t(it->second) : edgeOrder.size();
             if (rank < next || (!pending.empty() && pending.count({rank, id})))
                 throw std::runtime_error("duplicate candidate edge " + id);
             if (known && rank == next) {
@@ -104,7 +109,7 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
         else s.loadRecord(fields, number);
     }
     if (inEdges) flush();
-    require(in.eof() && !n.edges.empty(), "incomplete candidate network");
+    require(in.eof() && !in.bad() && !n.edges.empty(), "incomplete candidate network");
     require(n.lanes.size() == n.laneIdx.size() && n.edges.size() == n.edgeIdx.size()
             && n.junctions.size() == n.junctionIdx.size() && n.tls.size() == n.tlsIdx.size(),
             "duplicate candidate ID");
@@ -229,12 +234,16 @@ struct Correspondence {
             }
         }
     }
-    void explicitLanes(const std::string& mapping) {
+    void explicitLanes(const std::string& mapping, std::string* snapshot) {
         if (mapping.empty()) return;
-        std::ifstream in(mapping);
+        std::ifstream in(mapping, std::ios::binary);
         require(bool(in), "cannot open lane mapping");
         std::set<int> seen, touched;
         for (std::string line; std::getline(in, line);) {
+            if (snapshot) {
+                snapshot->append(line);
+                if (!in.eof()) snapshot->push_back('\n');
+            }
             std::istringstream row(line);
             std::string a, b, extra;
             if (!(row >> a) || a[0] == '#') continue;
@@ -252,12 +261,12 @@ struct Correspondence {
             }
             lanes[i] = j;
         }
-        require(in.eof() && !seen.empty(), "empty or unreadable lane mapping");
+        require(in.eof() && !in.bad() && !seen.empty(), "empty or unreadable lane mapping");
         for (int e : touched)
             for (int l : old.edges[e].lanes) require(seen.count(l), "incomplete lane mapping on ", old.edges[e].id);
     }
 
-    Correspondence(const Sim& live, Network& n, const std::string& mapping)
+    Correspondence(const Sim& live, Network& n, const std::string& mapping, std::string* snapshot)
         : old(live.net), net(n), links(old.links.size(), -1), movements(old.links.size(), -1),
           stable(old.edges.size(), true) {
         require(old.lefthand == net.lefthand && old.usingInternalLanes == net.usingInternalLanes &&
@@ -364,7 +373,7 @@ struct Correspondence {
             }
         }
         signals(live);
-        explicitLanes(mapping);
+        explicitLanes(mapping, snapshot);
         identical = identical && changed.empty();
         for (size_t i = 0; i < old.edges.size(); ++i) {
             const auto& e = old.edges[i];
@@ -792,16 +801,33 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     k.lane = m.lane(k.lane);
     const Lane& after = m.net.lanes[k.lane];
     require(after.allows(x.vclass), "occupied lane excludes ", x.id);
+    bool updateTail = false;
     if (!k.further.empty()) {
-        require(sameGeometry(before, after) && before.id == after.id, "moving a cross-boundary tail: ", x.id);
+        updateTail = !sameGeometry(before, after) || before.id != after.id;
+        require(!updateTail || plan.construction, "moving a cross-boundary tail: ", x.id);
         for (int& l : k.further) {
             const int dest = m.lane(l);
-            require(m.old.lanes[l].id == m.net.lanes[dest].id && sameGeometry(m.old.lanes[l], m.net.lanes[dest]),
-                    "changed tail lane ", x.id);
+            const bool changed = m.old.lanes[l].id != m.net.lanes[dest].id ||
+                                 !sameGeometry(m.old.lanes[l], m.net.lanes[dest]);
+            require(!changed || plan.construction, "changed tail lane ", x.id);
+            updateTail |= changed;
             l = dest;
         }
     }
     if (before.length != after.length) k.pos *= after.length / before.length;
+    if (updateTail || (plan.construction && k.pos < s.vt(v).length && x.routeIdx > 0 &&
+                       !sameGeometry(before, after))) {
+        // computeFurtherLanes treats a new insertion as having no
+        // reminders on its tail. A surviving tail may already be passing
+        // a detector. Keep its reminder until the rear actually leaves.
+        const auto previous = std::move(k.further);
+        const auto excluded = std::move(x.noRem);
+        s.computeFurtherLanes(v);
+        x.noRem.erase(std::remove_if(x.noRem.begin(), x.noRem.end(), [&](int lane) {
+            return std::find(previous.begin(), previous.end(), lane) != previous.end() &&
+                   std::find(excluded.begin(), excluded.end(), lane) == excluded.end();
+        }), x.noRem.end());
+    }
     if (m.changed.count(junction(m.net, k.lane)) && s.routeEdge(v, 1) >= 0)
         require(after.length - k.pos >= s.cfBrakeGap(v, k.speed), "cannot brake after projection ", x.id);
     s.lanes[k.lane].vehs.push_back(v);
@@ -864,10 +890,23 @@ double requiredGap(const Sim& s, int v, int leader, const Following& prior) {
     return prior.leader == leader ? std::min(gap, prior.gap) : gap;
 }
 
-bool migrated(const Sim& live, const Sim& next, int v) {
+bool headChanged(const Sim& live, const Sim& next, int v) {
     const auto& a = live.net.lanes[live.kin[v].lane];
     const auto& b = next.net.lanes[next.kin[v].lane];
     return a.id != b.id || !sameGeometry(a, b) || live.kin[v].pos != next.kin[v].pos;
+}
+
+bool migrated(const Sim& live, const Sim& next, int v) {
+    if (headChanged(live, next, v)) return true;
+    const auto& was = live.kin[v].further;
+    const auto& now = next.kin[v].further;
+    if (was.size() != now.size()) return true;
+    for (size_t i = 0; i < was.size(); ++i) {
+        const auto& before = live.net.lanes[was[i]];
+        const auto& after = next.net.lanes[now[i]];
+        if (before.id != after.id || !sameGeometry(before, after)) return true;
+    }
+    return false;
 }
 
 // Preserve the original 17 significant digits without repeatedly entering
@@ -898,7 +937,7 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             const auto& a = live.net.lanes[before.lane];
             const auto& b = s.net.lanes[l];
             const double projected = k.pos;
-            if (leader >= 0) {
+            if (!p.construction && leader >= 0) {
                 const double bound = s.kin[leader].pos - s.vt(leader).length - s.vt(v).minGap
                                      - requiredGap(s, v, leader, prior[v]);
                 if (k.pos > bound + NUMERICAL_EPS) {
@@ -910,7 +949,7 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             require(k.pos >= 0 && k.pos <= b.length + POSITION_EPS, "insufficient queue space ", s.veh[v].id);
             if (k.further.empty()) {
                 k.backPos = k.pos - s.vt(v).length;
-                require(k.backPos >= 0 || (k.pos == before.pos && a.id == b.id && sameGeometry(a, b)),
+                require(p.construction || k.backPos >= 0 || (k.pos == before.pos && a.id == b.id && sameGeometry(a, b)),
                         "unmapped upstream tail ", s.veh[v].id);
             }
             const Front from(live, v), to(s, v);
@@ -919,19 +958,25 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
             // In the discrete model SUMO can already have a car wider than
             // its lane. Keep it only if its full pose and geometry survived.
             const double widthExcess = 2 * std::abs(k.posLat) + s.vt(v).width - b.width;
-            require(widthExcess <= NUMERICAL_EPS ||
-                    (a.id == b.id && sameGeometry(a, b) && before.pos == k.pos &&
-                     before.posLat == k.posLat && d <= NUMERICAL_EPS),
-                    "vehicle too wide: ", s.veh[v].id);
+            const bool newExcess = widthExcess > NUMERICAL_EPS &&
+                !(a.id == b.id && sameGeometry(a, b) && before.pos == k.pos &&
+                  before.posLat == k.posLat && d <= NUMERICAL_EPS);
+            require(!newExcess || p.construction, "vehicle too wide: ", s.veh[v].id);
             s.veh[v].routeLength += before.pos - k.pos;
             // Validate a whole row before emitting its first character.
             // A rejection can still return all earlier rows as valid JSON.
             if (!std::isfinite(widthExcess) || !std::isfinite(before.pos) || !std::isfinite(projected) ||
                     !std::isfinite(k.speed) || !std::isfinite(k.accel))
                 throw std::runtime_error("non-finite vehicle state: " + s.veh[v].id);
-            if (!s.frameSegments.empty() && migrated(live, s, v)) s.breakVehicleFrame(v);
+            if (migrated(live, s, v)) {
+                if (!s.frameSegments.empty()) s.breakVehicleFrame(v);
+                if (headChanged(live, s, v)) ++p.counts.changedHeads;
+                else ++p.counts.changedTailsOnly;
+                if (k.backPos < 0) ++p.counts.overhangs;
+            }
             ++p.counts.vehicles;
-            p.counts.widthExcesses += widthExcess > NUMERICAL_EPS;
+            p.counts.widthExcesses += !newExcess && widthExcess > NUMERICAL_EPS;
+            p.counts.newWidthExcesses += newExcess;
             p.counts.largestDisplacement = std::max(p.counts.largestDisplacement, d);
             if (p.detailed) {
                 if (p.counts.vehicles > 1) p.vehicles << ',';
@@ -943,7 +988,8 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
                            << ",\"queueAdjustment\":" << PhysicalValue{k.pos - projected} << ",\"displacement\":" << PhysicalValue{d}
                            << ",\"speedBefore\":" << PhysicalValue{before.speed} << ",\"speedAfter\":" << PhysicalValue{k.speed}
                            << ",\"accelerationBefore\":" << PhysicalValue{before.accel} << ",\"accelerationAfter\":" << PhysicalValue{k.accel};
-                if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << PhysicalValue{widthExcess};
+                if (newExcess) p.vehicles << ",\"newWidthExcess\":" << PhysicalValue{widthExcess};
+                else if (widthExcess > NUMERICAL_EPS) p.vehicles << ",\"existingWidthExcess\":" << PhysicalValue{widthExcess};
                 p.vehicles << ",\"furtherLanes\":[";
                 for (size_t j = 0; j < k.further.size(); ++j)
                     p.vehicles << (j ? "," : "") << json(s.net.lanes[k.further[j]].id);
@@ -977,14 +1023,19 @@ void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior
                    << ",\"crossLane\":" << (f.crossLane ? "true" : "false")
                    << ",\"gap\":" << PhysicalValue{f.gap} << ",\"requiredGap\":" << PhysicalValue{needed} << '}';
         }
-        require(f.gap + 1e-6 >= needed, "unsafe following distance: ", s.veh[v].id);
+        if (f.gap + 1e-6 < needed) {
+            require(p.construction, "unsafe following distance: ", s.veh[v].id);
+            ++p.counts.deficits;
+            if (f.gap < -NUMERICAL_EPS) p.contacts.emplace(std::min<int>(v, f.leader), std::max<int>(v, f.leader));
+        }
     }
 }
 
 // Sweep the wider axis of the actual vehicle outlines. The bounding boxes
 // only discard separated pairs. Keep the original polygon intersection
 // predicate, including its conservative treatment of grade separation.
-void checkBodies(const Sim& live, const Sim& s) {
+void checkBodies(const Sim& live, Prepared& plan) {
+    const auto& s = plan.next;
     if (s.running.size() < 2 || std::none_of(s.running.begin(), s.running.end(),
             [&](int v) { return migrated(live, s, v); })) return;
     struct Body {
@@ -1027,8 +1078,11 @@ void checkBodies(const Sim& live, const Sim& s) {
             const bool first = a.moved && (!b.moved || a.v < b.v);
             const Body& x = first ? a : b;
             const Body& y = first ? b : a;
-            if (Sim::bodiesOverlap(x.outline, y.outline))
+            if (!Sim::bodiesOverlap(x.outline, y.outline)) continue;
+            if (!plan.construction)
                 throw std::runtime_error("vehicle body overlap: " + s.veh[x.v].id + "/" + s.veh[y.v].id);
+            ++plan.counts.overlaps;
+            plan.contacts.emplace(std::min(x.v, y.v), std::max(x.v, y.v));
         }
     }
 }
@@ -1193,39 +1247,79 @@ Prepared::Prepared(const Sim& live, bool includeDetails)
 
 // A timestamp, size or checkpoint CRC alone cannot establish equality.
 // A miss simply runs the normal validation path, including error reporting.
-bool Prepared::matches(const Sim& live, const NetworkRequest& r) const {
-    if (next.now != live.now || next.step != live.step || previewBase != r.base ||
-            previewOccupied != r.migrateOccupied || previewDisplacement != r.maxDisplacement ||
-            !r.mapping.empty() || sourcePath != std::filesystem::absolute(r.path).string()) return false;
+static bool unchangedFile(const std::string& path, const std::string& bytes) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(sourcePath, ec)) return false;
-    std::ifstream file(sourcePath, std::ios::binary);
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    std::ifstream file(path, std::ios::binary);
     if (!file) return false;
     std::array<char, 32768> buf;
     size_t at = 0;
-    while (at < previewText.size()) {
-        const size_t n = std::min(buf.size(), previewText.size() - at);
-        if (!file.read(buf.data(), n) || previewText.compare(at, n, buf.data(), n) != 0) return false;
+    while (at < bytes.size()) {
+        const size_t n = std::min(buf.size(), bytes.size() - at);
+        if (!file.read(buf.data(), n) || bytes.compare(at, n, buf.data(), n) != 0) return false;
         at += n;
     }
     return file.peek() == std::char_traits<char>::eof() && file.eof() && !file.bad();
 }
 
-void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
+bool Prepared::matches(const Sim& live, const NetworkRequest& r) const {
+    if (next.now != live.now || next.step != live.step || previewBase != r.base || construction != r.construction() ||
+            previewOccupied != r.migrateOccupied || previewDisplacement != r.maxDisplacement ||
+            r.mapping.empty() != previewMap.empty() || sourcePath != std::filesystem::absolute(r.path).string()) return false;
+    // Dictionary-based callers can use a different temporary path for
+    // every call. Only the validated bytes of the mapping are significant.
+    return (r.mapping.empty() || unchangedFile(r.mapping, previewMap)) && unchangedFile(sourcePath, previewText);
+}
+
+NetworkDraft::NetworkDraft(const Sim& live)
+    : edgeOrder(live.net.edgeIdx), revision(live.net.version), parser(stagingOptions(live)) {
+    parser.net.usedClasses = live.net.usedClasses;
+    parser.net.usedIgnoring = live.net.usedIgnoring;
+    reserveNetwork(parser.net, live.net);
+}
+
+void NetworkDraft::read(const std::string& path) {
+    source = std::filesystem::absolute(path).string();
+    require(std::filesystem::is_regular_file(source), "network preload expects a regular file");
+    readNetwork(parser, edgeOrder, source, checksum, &bytes);
+}
+
+bool NetworkDraft::take(const Sim& live, Sim& target, const std::string& path, uint32_t& crc, std::string* snapshot) {
+    // Rewinding can restore the same numeric version with a different
+    // layout. A freshly built allowed-lane table also depends on demand.
+    if (source != path || revision != live.net.version || edgeOrder != live.net.edgeIdx ||
+            parser.net.usedClasses != live.net.usedClasses || parser.net.usedIgnoring != live.net.usedIgnoring ||
+            bytes.empty() || !unchangedFile(path, bytes)) return false;
+    target.net = std::move(parser.net);
+    target.signalAreas = std::move(parser.signalAreas);
+    crc = checksum;
+    if (snapshot) *snapshot = std::move(bytes);
+    return true;
+}
+
+void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDraft* draft) {
     Sim& s = next;
+    construction = request.construction();
+    if (live.netUpdates) contacts = live.netUpdates->constructionContacts;
     s.now = live.now;
     s.step = live.step;
     s.net.usedClasses = live.net.usedClasses;
     s.net.usedIgnoring = live.net.usedIgnoring;
     sourcePath = std::filesystem::absolute(request.path).string();
     std::error_code ec;
-    const bool keep = request.preview() && request.mapping.empty() && std::filesystem::is_regular_file(sourcePath, ec);
+    const bool keep = request.preview() && std::filesystem::is_regular_file(sourcePath, ec) &&
+                      (request.mapping.empty() || std::filesystem::is_regular_file(request.mapping, ec));
     if (keep) {
         previewBase = request.base;
         previewOccupied = request.migrateOccupied;
         previewDisplacement = request.maxDisplacement;
     }
-    readNetwork(s, live.net, sourcePath, sourceCRC, keep ? &previewText : nullptr);
+    auto* snapshot = keep ? &previewText : nullptr;
+    preloaded = draft && draft->take(live, s, sourcePath, sourceCRC, snapshot);
+    if (!preloaded) {
+        reserveNetwork(s.net, live.net);
+        readNetwork(s, live.net.edgeIdx, sourcePath, sourceCRC, snapshot);
+    }
     // initTLS normalizes implicit next phases and places actuated loops. Run
     // it on the candidate only. The live clock is copied after validation.
     for (const auto& tls : s.net.tls)
@@ -1233,7 +1327,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
                 "unsupported signal ", tls.id);
     s.initTLS();
     carryLaneOverrides(live, s, request);
-    Correspondence m(live, s.net, request.mapping);
+    Correspondence m(live, s.net, request.mapping, keep ? &previewMap : nullptr);
     preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
     if (unchanged) return;
@@ -1287,7 +1381,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     placeQueues(live, *this, prior, request.maxDisplacement);
     restoreLaneOccupancy(live, s, m);
     checkGaps(live, *this, prior, request.maxDisplacement);
-    checkBodies(live, s);
+    checkBodies(live, *this);
 }
 
 void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
@@ -1331,6 +1425,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.amActive, next.amActive);
         swap(s.laneActive, next.laneActive);
         swap(s.partialLanes, next.partialLanes);
+        s.nFurtherOverflow += next.nFurtherOverflow;
         swap(s.laneLock, next.laneLock);
         swap(s.laneTouched, next.laneTouched);
         swap(s.approaching, next.approaching);
@@ -1381,6 +1476,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(state.departureIDs, departureIDs);
     }
     swap(state.sourcePath, sourcePath);
+    state.constructionContacts.swap(contacts);
     state.sourceCRC = sourceCRC;
     state.attributeBatches = 0;
     state.published = s.seenNetVersion = s.net.version = version;
