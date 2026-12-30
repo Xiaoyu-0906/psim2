@@ -1070,6 +1070,7 @@ struct CriticalFollowerDistanceInfo;
 class Sim {
 public:
     explicit Sim(const Options& o) : opt(o), started(o), pool(o.threads, !o.embedded) {}
+    ~Sim();
     void load(const std::string& file);
     void loadRecord(const std::vector<std::string>& tok, size_t line);
     void run();

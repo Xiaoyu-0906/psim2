@@ -7,6 +7,15 @@
 #include <string>
 
 namespace ps {
+// A successful buffered write can still fail during the final flush.
+// Clear the owning slot even on error: fclose has consumed the stream.
+inline void finishNativeOutput(FILE*& stream, const char* name) {
+    const bool failed = std::ferror(stream) != 0;
+    const int result = std::fclose(stream);
+    stream = nullptr;
+    if (failed || result != 0) throw std::runtime_error(std::string("cannot finish ") + name);
+}
+
 // Keep the legacy whole-second spelling without collapsing adjacent ticks.
 inline int reportTimePrecision(Time ms) {
     return ms % 10 != 0 ? 3 : (ms % 1000 != 0 ? 2 : 0);

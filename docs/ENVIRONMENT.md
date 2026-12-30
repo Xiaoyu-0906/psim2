@@ -73,6 +73,10 @@ Do not infer a physical path through the time the vehicle was off the road.
 Ordinary parking does not create teleport events. The original five CSV
 columns and the optional sublane column stay in their usual order.
 
+Check the native exit code before using a run. psim2 reports failures
+at the final flush of native CSV, text and rail reports. Earlier
+records may be present even if the last write failed.
+
 ## A streaming vehicle reader
 
 Use native `--fcd-stdout` to send the vehicle CSV to standard output.

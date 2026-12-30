@@ -46,7 +46,7 @@ def include_path(path, element, parents):
     return child
 
 
-def flatten(path, parents):
+def flatten(path, parents, inputs=None):
     # Preserve document order, and resolve file paths at the declaring document.
     with scene.open_xml(str(path)) as f:
         root = ET.parse(f).getroot()
@@ -56,7 +56,9 @@ def flatten(path, parents):
     for el in root:
         if el.tag == "include":
             child = include_path(path, el, parents)
-            elements.extend(flatten(child, (*parents, child)))
+            if inputs is not None:
+                inputs.append(child)
+            elements.extend(flatten(child, (*parents, child), inputs))
             continue
         for item in el.iter():
             if item.tag == "include":
@@ -69,7 +71,7 @@ def flatten(path, parents):
 
 
 @contextmanager
-def expanded_additional(files):
+def expanded_additional(files, inputs=None):
     """Only materialize additional files containing includes. The cache hashes expanded XML."""
     if not files:
         yield ""
@@ -91,7 +93,7 @@ def expanded_additional(files):
             if has_include:
                 source = Path(name).resolve()
                 root = ET.Element("additional")
-                root.extend(flatten(source, (source,)))
+                root.extend(flatten(source, (source,), inputs))
                 target = Path(tmp) / f"expanded-{i}.xml"
                 ET.ElementTree(root).write(target, encoding="utf-8")
                 name = str(target)
@@ -102,6 +104,7 @@ def expanded_additional(files):
 class Report:
     def __init__(self):
         self.issues = Counter()
+        self.inputs = set()
         self.edges = set()
         self.signals = {}
         self.program_sources = []
@@ -145,6 +148,7 @@ class Report:
 
     def scan(self, name, role, launcher, parents=()):
         path = Path(name).resolve()
+        self.inputs.add(path)
         chain = (*parents, path)
         stack = []
         try:
@@ -274,6 +278,11 @@ class Report:
             self.add("measurement", "outputs", origin, str(exc))
         if "psim2.net-updates" in v:
             try:
-                launcher.network_schedule(v, self.measurements)
+                launcher.network_schedule(v, self.measurements, self.inputs)
             except (ValueError, OSError) as exc:
                 self.add("network schedule", "psim2.net-updates", origin, str(exc))
+        else:
+            try:
+                launcher.validate_output_paths(v, self.measurements, self.inputs)
+            except (ValueError, OSError) as exc:
+                self.add("output", "paths", origin, str(exc))

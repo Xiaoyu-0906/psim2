@@ -535,6 +535,31 @@ def _path_keys(paths):
         yield info.st_dev, info.st_ino
 
 
+def validate_output_paths(v, measurements, original_inputs=(), receipt=None):
+    """Resolve aliases before conversion or opening any requested writer."""
+    protected = list(original_inputs)
+    for name in ("net-file", "route-files", "additional-files", "weight-files", "load-state", "configuration-file"):
+        protected.extend(v.get(name, "").split(",") if name in FILE_LISTS else [v.get(name)])
+    outputs = [v[name] for name in XML_OUTPUTS if v.get(name) and not special_file(name, v[name])]
+    for definition in measurements:
+        dest = dict(item.split("=", 1) for item in definition.split("\t"))["file"]
+        if dest not in ("stdout", "stderr", "NUL", "nul"):
+            outputs.append(dest)
+    outputs.extend(v.get("save-state.files", "").split(","))
+    if receipt is not None:
+        if receipt.is_symlink() or str(receipt) in outputs:
+            raise ValueError(f"Network update receipt conflict for {receipt}")
+        outputs.append(receipt)
+    # Several measurements may intentionally use one destination. Two
+    # different names for one inode would open it for writing twice.
+    seen = set(_path_keys(protected))
+    for output in dict.fromkeys(outputs):
+        keys = set(_path_keys([output]))
+        if keys.intersection(seen):
+            raise ValueError(f"Output conflict with input or another output: {output}")
+        seen.update(keys)
+
+
 def network_schedule(v, measurements, original_inputs=()):
     """Check the original paths before conversion replaces them with cache keys."""
     import shlex
@@ -545,8 +570,6 @@ def network_schedule(v, measurements, original_inputs=()):
     receipt = Path(str(schedule) + ".jsonl")
     rows = []
     protected = [schedule, *original_inputs]
-    for name in ("net-file", "route-files", "additional-files", "weight-files", "load-state", "configuration-file"):
-        protected.extend(v.get(name, "").split(",") if name in FILE_LISTS else [v.get(name)])
     for i, line in enumerate(schedule.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -584,14 +607,7 @@ def network_schedule(v, measurements, original_inputs=()):
         except ValueError as exc:
             raise ValueError(f"{schedule}:{i}: {exc}") from exc
         rows.append(fields)
-    outputs = [v.get(k) for k in XML_OUTPUTS] + v.get("save-state.files", "").split(",")
-    for definition in measurements:
-        outputs.append(dict(item.split("=", 1) for item in definition.split("\t"))["file"])
-    output_keys = set(_path_keys(outputs))
-    receipt_keys = set(_path_keys([receipt]))
-    if (receipt.is_symlink() or output_keys.intersection(receipt_keys) or
-            output_keys.union(receipt_keys).intersection(_path_keys(protected))):
-        raise ValueError(f"Network update input, output or receipt conflict for {schedule}")
+    validate_output_paths(v, measurements, protected, receipt)
     return schedule, receipt, rows
 
 
@@ -699,7 +715,7 @@ def prepare(argv, resources=None, *, embedded=False, network_options=None):
     if embedded and "psim2.net-updates" in v:
         raise ValueError("Scheduled network updates require batch mode. Use publishNetwork in process.")
     originals = v.get("additional-files", "").split(",")
-    with sumo_check.expanded_additional(v.get("additional-files")) as files:
+    with sumo_check.expanded_additional(v.get("additional-files"), originals) as files:
         v["additional-files"] = files
         result = prepare_scene(v, prefix, engine, flags, resources, conversion, originals, embedded=embedded)
     if network_options is not None:
@@ -720,7 +736,11 @@ def prepare_scene(v, prefix, engine, flags, resources, conversion, originals, *,
     definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
                                          v.get("no-warnings") == "true", prefix)
     occupied = add_default_measurements(v, definitions)
-    plan = network_schedule(v, definitions, originals) if "psim2.net-updates" in v else None
+    if "psim2.net-updates" in v:
+        plan = network_schedule(v, definitions, originals)
+    else:
+        validate_output_paths(v, definitions, originals)
+        plan = None
     engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:

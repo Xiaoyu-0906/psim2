@@ -17,6 +17,7 @@ struct XmlOutput {
     void close();
     FILE* file = nullptr;
 private:
+    bool seal(bool partial) noexcept;
     std::string path, root;
 };
 }  // namespace ps

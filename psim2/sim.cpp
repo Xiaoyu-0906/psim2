@@ -1947,9 +1947,19 @@ void Sim::writeUnfinishedTrips() {
     }
 }
 
+Sim::~Sim() {
+    // Normal completion checks every stream. On a failed beginRun or
+    // simulation step, join the writer before releasing any borrowed FILE.
+    fcdQueue.reset();
+    if (fcdFile && !opt.fcdStdout) std::fclose(fcdFile);
+    for (FILE* f : {pfcdFile, edFile, sumFile, lcFile}) {
+        if (f) std::fclose(f);
+    }
+}
+
 void Sim::beginRun() {
     // The plan may still need an input many steps after outputs are opened.
-    if (netUpdates || opt.fcdEvents) updates::validatePaths(*this);
+    updates::validatePaths(*this);
     sensors.open(*this);
     xmlTrip.open(opt.xmlTripPath, "tripinfos", "tripinfo_file.xsd");
     xmlFcd.open(opt.xmlFcdPath, "fcd-export", "fcd_file.xsd");
@@ -2071,7 +2081,7 @@ void Sim::finishRun() {
         if (failed || closed) throw std::runtime_error(opt.fcdStdout ? "cannot finish FCD on stdout" : "cannot finish fcd.csv");
     }
     if (pfcdFile != nullptr) {
-        std::fclose(pfcdFile);
+        finishNativeOutput(pfcdFile, "personfcd.csv");
     }
     if (edFile != nullptr) {
         // MSMeanData at the end of the simulation: the last interval ends with the period or --end
@@ -2082,10 +2092,10 @@ void Sim::finishRun() {
             }
             writeEdgeData(STEPS2TIME(edLastEnd), STEPS2TIME(end));
         }
-        std::fclose(edFile);
+        finishNativeOutput(edFile, "edgedata.csv");
     }
     if (sumFile != nullptr) {
-        std::fclose(sumFile);
+        finishNativeOutput(sumFile, "summary.csv");
     }
     if ((xmlTrip.file || tripStatsEnabled()) && opt.sumoMode) {
         // MSNet closes unfinished persons with their routes, then writes
@@ -2135,7 +2145,7 @@ void Sim::finishRun() {
                          st.serialCalls, st.wall, st.busy, st.wall * pool.size() - st.busy);
         }
     }
-    std::fclose(f);
+    finishNativeOutput(f, "summary.txt");
 }
 
 void Sim::writeOutputs() {
@@ -2152,7 +2162,7 @@ void Sim::writeOutputs() {
             std::fputs(r.c_str(), dl);
         }
         std::fprintf(dl, "</additional>\n");
-        std::fclose(dl);
+        finishNativeOutput(dl, "deadlocks.xml");
     }
     if (opt.stopOutput) {
         FILE* so = openOutput("stopinfo.csv");
@@ -2164,7 +2174,7 @@ void Sim::writeOutputs() {
                              sumoPrecision(), STEPS2TIME(r.started), sumoPrecision(), STEPS2TIME(r.ended));
             }
         }
-        std::fclose(so);
+        finishNativeOutput(so, "stopinfo.csv");
     }
     if (!persons.empty()) {
         // persons still walking at the end (MSTransportableControl::eraseAll with tripinfo-output.write-unfinished)
@@ -2175,7 +2185,7 @@ void Sim::writeOutputs() {
         for (const std::string& r : prow) {
             std::fputs(r.c_str(), pf);
         }
-        std::fclose(pf);
+        finishNativeOutput(pf, "personinfo.csv");
     }
     writeUnfinishedTrips();
     FILE* f = openOutput("tripinfo.csv");
@@ -2184,19 +2194,18 @@ void Sim::writeOutputs() {
     for (const std::string& r : tripRows) {
         std::fputs(r.c_str(), f);
     }
-    std::fclose(f);
+    finishNativeOutput(f, "tripinfo.csv");
     {
         FILE* c = openOutput("collisions.csv");
         std::fprintf(c, "time,stage,lane,collider,victim,gap\n");
         for (const std::string& r : collisionRows) {
             std::fputs(r.c_str(), c);
         }
-        std::fclose(c);
+        finishNativeOutput(c, "collisions.csv");
     }
     if (lcFile != nullptr) {
         flushLaneChanges();
-        std::fclose(lcFile);
-        lcFile = nullptr;
+        finishNativeOutput(lcFile, "lanechange.csv");
     }
 }
 

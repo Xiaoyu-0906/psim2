@@ -31,7 +31,9 @@ std::string xmlEscape(const std::string& text) {
 }
 
 XmlOutput::~XmlOutput() {
-    if (file) std::fclose(file);
+    // Keep completed records readable after a simulation error. Never
+    // synthesize missing steps or replace the original exception.
+    if (file) seal(true);
 }
 
 void XmlOutput::open(const std::string& destination, const char* rootName, const char* schema) {
@@ -55,12 +57,17 @@ void XmlOutput::open(const std::string& destination, const char* rootName, const
                  "xsi:noNamespaceSchemaLocation=\"http://sumo.dlr.de/xsd/%s\">\n", rootName, schema);
 }
 
-void XmlOutput::close() {
-    if (!file) return;
+bool XmlOutput::seal(bool partial) noexcept {
+    if (partial && !std::ferror(file))
+        std::fputs("    <!-- psim2: partial output, run interrupted -->\n", file);
     const bool failed = std::fprintf(file, "</%s>\n", root.c_str()) < 0 || std::ferror(file);
     const int result = std::fclose(file);
     file = nullptr;
-    if (failed || result != 0) throw std::runtime_error("cannot finish XML output " + path);
+    return !failed && result == 0;
+}
+
+void XmlOutput::close() {
+    if (file && !seal(false)) throw std::runtime_error("cannot finish XML output " + path);
 }
 
 void Sim::writeXmlFcd() {

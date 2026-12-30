@@ -15,6 +15,7 @@
 
 #include "model.hpp"
 #include "railtypes.hpp"
+#include "native_csv.hpp"
 
 namespace ps {
 
@@ -2863,7 +2864,7 @@ void Sim::writeRailSignalBlocks(bool vehicles) const {
         std::fprintf(f, "    </departJunction>\n");
     }
     std::fprintf(f, "</%s>\n", root);
-    std::fclose(f);
+    finishNativeOutput(f, vehicles ? "railsignal_vehicles.xml" : "railsignal_blocks.xml");
 }
 
 }  // namespace ps

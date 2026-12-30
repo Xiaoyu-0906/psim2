@@ -1,5 +1,15 @@
 # Checking a SUMO scenario and recording results
 
+When a simulation error occurs between completed records, psim2 marks open
+XML outputs with a `partial output` comment and closes the root element.
+The process still fails. Always check the exit status before treating
+the file as a completed run. A failed storage device, a broken pipe or
+an interrupted write can leave an incomplete record or a damaged file.
+Output conflicts with source XML, including expanded additional-file
+inputs, are checked before launching the writers. Use distinct paths
+even if two spellings refer to the same file. Measurement definitions
+that deliberately share an output continue to use one stream.
+
 Build with `make -C psim2 -j4` in the repository root. The static checker needs
 only Python and the converter files. Use the same options as for a normal run.
 
