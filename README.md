@@ -243,6 +243,11 @@ Three checks look at individual vehicles:
 
 ## Performance
 
+To [measure worker scaling](docs/ENVIRONMENT.md#measuring-the-parallel-phases)
+on a native input use `python3 tools/threadbench.py SCENE --end SECONDS`.
+It checks work counts and CSV content for every seed before reporting
+throughput, speedup and parallel efficiency.
+
 The timings in this section come from one shared Apple M4 Mac with 4 performance and 6 efficiency cores (macOS 27.2, Apple Clang 21, `-O2`). They include process startup and gzipped tripinfo and summary output, with a warm conversion cache for psim2. SUMO 1.28.0 ran on one thread. Both engines used one-second steps and stochastic driving.
 
 **Idle machine.** Median wall time of seeds 42–44, with the engines in rotating order and a one-minute load average below 4 at every start:

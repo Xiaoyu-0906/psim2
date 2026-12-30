@@ -27,6 +27,38 @@ At a step boundary the engine applies pending attribute edits first.
 
 ## Measuring the parallel phases
 
+Run a native scene at several worker counts with the same seeds.
+Use a new path for the optional report on each run.
+
+```sh
+mkdir -p work
+python3 tools/threadbench.py examples/grid3x3/scene.psim2 --end 120 \
+    --workers 1,2,4 --seeds 1,42 --fcd --json work/grid-threads.json
+```
+
+This small example checks the measurement harness. For throughput use
+a larger scene and omit `--fcd` to exclude trajectory writes. Keep 1
+in the worker list. `--force-workers` disables the small-step shortcut.
+`--mode ordered` compares the one-thread reference sweep to the ordered
+worker implementation. `--mode reference` also enables the supported
+reference draws. Use `--teleport 90` to set a 90-second timeout for
+gridlock and `--timeout` to bound each benchmark process in real seconds.
+
+`--compare PATH` runs a second compatible executable. Across builds,
+worker counts and repeats, each seed must yield identical work counters
+and CSV hashes. Mismatches stop the comparison. `--repeat N` repeats
+the seed list. Successive trials reverse execution order. Use the same
+compiled scene and output switches for speed comparisons.
+
+The report contains the input SHA-256 digests, simulator wall seconds,
+vehicle steps per second and separate end-to-end process wall and CPU
+times. Speedup is the sum of one-worker simulator times divided by the
+sum at the tested worker count. Efficiency divides speedup by worker
+count. P50, P95 and P99 describe whole runs, so report the sample count
+and avoid interpreting the largest of a few observations as a stable
+tail estimate. Process CPU includes initialization and output completion.
+Load from other applications can affect every timing.
+
 `summary.txt` reports elapsed seconds inside the simulator. `tInsert`
 includes admission, collision checks and post-insertion work. The three
 components are `tAdmission`, `tInsertionCheck` and `tAfterInsertion`.
