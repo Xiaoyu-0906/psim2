@@ -19,6 +19,8 @@ adapter. `setLaneSpeeds` applies a group of limits in one call. Experimental
 a revisioned receipt. Compatible subscriptions and detector histories can
 continue across a publication. A controller can request totals with
 `includePhysicalDetails=False` while keeping every validation check.
+Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
+to convert a proposed XML file while the original episode keeps running.
 [Native FCD](docs/ENVIRONMENT.md#recording-trajectories) supports a
 recording window and a separate log of discontinuities. The optional
 [streaming output](docs/ENVIRONMENT.md#a-streaming-vehicle-reader)

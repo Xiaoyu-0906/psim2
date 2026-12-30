@@ -18,6 +18,7 @@
 - Add `vehicle.getNextLinks`, `lane.getLinkNumber` and `lane.getLinks`. Honor explicit runner paths in a relocated SUMO test suite. Use `--expect-count` to detect missing tests.
 - Track actual header dependencies in the native, shared and ThreadSanitizer builds.
 - Read road blocks in live order and buffer only out-of-order or new entries. Stop obsolete in-process requests before converting candidate XML.
+- Let an embedded client precompile a road file in its own thread pool. Only the owner thread can preview or publish a change. Recheck the input at publication.
 - Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
 - Retain variable subscriptions to surviving objects, E1 passages on unchanged roads and signal program recordings. Reject the removal of a subscribed target and validate the loop index when restoring a checkpoint.
 - Resume scheduled road updates after regenerating the launcher cache in a different directory. Rebind only known input keys from a matching plan and check the published and pending file contents again.

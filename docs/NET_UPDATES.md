@@ -199,7 +199,43 @@ gaps and body checks. In `physicalMigration` the `vehicles` and
 rejection. Route repairs, retired routes and reasons remain available.
 The default and scheduled receipts still include the two arrays.
 
-### Consecutive requests
+### Preparing XML while the simulation runs
+
+To reduce the pause at a planned change, the owner can submit XML
+conversion to an existing Python `ThreadPoolExecutor`. For example, insert
+this code after `sim.start` in the preceding example, in place of the
+original step and publication. Keep the candidate available through
+publication.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+candidate = "work/update/new.net.xml"
+revision = sim.getNetworkRevision()
+with ThreadPoolExecutor(max_workers=1) as workers:
+    job = sim.precompileNetwork(candidate, executor=workers)
+    sim.simulationStep(3)
+    job.result()  # Propagate conversion errors before publishing.
+    receipt = sim.publishNetwork(candidate, expectedRevision=revision,
+                                 migrateOccupied=True, includePhysicalDetails=False)
+    print(receipt["status"], receipt["revision"], receipt["reason"])
+```
+
+The returned future resolves to the path in the conversion cache. Give
+`publishNetwork` the **original XML input**. The publisher reads the input
+again, so editing it after conversion can require another conversion.
+The worker uses the absolute input path or inline XML and a copy of the
+episode's additional rules. It can finish after a rewind or a close.
+The caller owns the pool and can cancel a queued job or wait for a running
+one. No worker can step, validate traffic, reserve a revision or publish.
+Do not fork a live episode.
+
+The step boundary still includes native graph construction, migration and
+safety checks. Overlap can reduce the pause while adding contention for
+CPU and memory. A cold conversion of the same input in another worker
+is serialized using a per-key file lock.
+
+## Consecutive requests
 
 A preview leaves the live simulation unchanged. The controller can retain
 one validated plan for another preview or a publication at the same step.

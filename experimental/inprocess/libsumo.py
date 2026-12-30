@@ -4,6 +4,8 @@ Connection setup adapted from Eclipse SUMO tools/traci/connection.py
 Copyright (C) 2008-2026 DLR and others. SPDX-License-Identifier: EPL-2.0
 """
 import atexit
+from concurrent.futures import ThreadPoolExecutor
+import copy
 import ctypes as ct
 import json
 import math
@@ -27,7 +29,7 @@ _root = Path(__file__).resolve().parents[2]
 _path = sys.path[:]
 try:
     sys.path.insert(0, str(_root / "tools"))
-    from sumo_launcher import prepare as _prepare, candidate_network as _candidate
+    from sumo_launcher import cache_directory as _cache_directory, candidate_network as _candidate, prepare as _prepare
 except ImportError as exc:
     raise RuntimeError("Cannot load the psim2 launcher") from exc
 finally:
@@ -192,6 +194,32 @@ def setLaneSpeeds(limits, *, expectedRevision, dryRun=False):
     return json.loads(result.value)
 
 
+def _inline_xml(source):
+    return isinstance(source, str) and source.lstrip().startswith("<")
+
+
+def _convert_network(source, options, cache=None):
+    # Also runs on a worker. No connection, native calls or live state.
+    if not _inline_xml(source):
+        return _candidate(source, cache=cache, **options)
+    with tempfile.TemporaryDirectory() as tmp:
+        xml = Path(tmp) / "candidate.net.xml"
+        xml.write_text(source, encoding="utf-8")
+        return _candidate(xml, cache=cache, **options)
+
+
+def precompileNetwork(networkXML, *, executor):
+    """Warm the conversion cache in a caller-owned thread pool. Publish the original input separately."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    if not isinstance(executor, ThreadPoolExecutor):
+        raise TypeError("Use a ThreadPoolExecutor without forking the active simulation")
+    source = networkXML if _inline_xml(networkXML) else Path(networkXML).absolute()
+    return executor.submit(_convert_network, source, copy.deepcopy(_client._socket.network_options),
+                           _cache_directory().resolve())
+
+
 def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,
                    maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True):
     """Publish a SUMO network. Set includePhysicalDetails=False to return physical totals only."""
@@ -214,13 +242,13 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
     # files. The same guard still runs after a successful conversion.
     if expectedRevision != getNetworkRevision():
         return submit(b"", b"")
-    with tempfile.TemporaryDirectory() as tmp:
-        if isinstance(networkXML, str) and networkXML.lstrip().startswith("<"):
-            xml = Path(tmp) / "candidate.net.xml"
-            xml.write_text(networkXML, encoding="utf-8")
-            networkXML = xml
-        path = os.fsencode(_candidate(networkXML, **_client._socket.network_options))
-        if isinstance(laneReplacements, dict):
+    path = os.fsencode(_convert_network(networkXML, _client._socket.network_options))
+    if b"\0" in path:
+        raise ValueError("Null byte in network path")
+    if isinstance(laneReplacements, dict):
+        if not laneReplacements:
+            return submit(path, b"")
+        with tempfile.TemporaryDirectory() as tmp:
             mapping = Path(tmp) / "lanes"
             with mapping.open("w", encoding="utf-8") as out:
                 for source, target in laneReplacements.items():
@@ -228,11 +256,11 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
                            for x in (source, target)):
                         raise ValueError("Invalid lane ID")
                     out.write(f"{source} {target}\n")
-            laneReplacements = mapping if laneReplacements else None
-        lanes = os.fsencode(laneReplacements) if laneReplacements is not None else b""
-        if b"\0" in path or b"\0" in lanes:
-            raise ValueError("Null byte in network path")
-        return submit(path, lanes)
+            return submit(path, os.fsencode(mapping))
+    lanes = os.fsencode(laneReplacements) if laneReplacements is not None else b""
+    if b"\0" in lanes:
+        raise ValueError("Null byte in network path")
+    return submit(path, lanes)
 
 
 def simulationStep(step=0.):

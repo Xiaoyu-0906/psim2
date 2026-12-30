@@ -12,6 +12,10 @@ adapter exposes these extensions through `import libsumo`. Standard TraCI
 lane and edge setters work through either transport. The revision check
 also applies after a checkpoint rewind.
 
+[precompileNetwork](NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
+can move XML conversion off the owner thread. The worker receives a copy of
+the episode's conversion settings and never calls the simulation.
+
 The controller checks the current revision before reading a candidate file.
 An already stale request returns a rejection even if its temporary XML is
 gone. A current request still validates its source, and the engine checks

@@ -492,13 +492,22 @@ def apply_output_prefix(v, prefix):
         raise ValueError("Each SUMO XML output must have its own filename.")
 
 
-def candidate_network(path, *, no_internal=False, begin=0, network_context=None):
+def candidate_network(path, *, no_internal=False, begin=0, network_context=None, cache=None):
     """Compile only the network section, never substitute the original demand."""
     files = [("converter", HERE / "psim2net.py"), ("network", Path(path))]
     flags = [no_internal, begin, network_context]
     key = digest(files, flags)
-    output = cache_directory() / (key + ".network")
-    if not output.is_file():
+    output = (cache if cache is not None else cache_directory()) / (key + ".network")
+    if output.is_file():
+        return output.resolve()
+    # A controller can be compiling this key in the background. Only
+    # the winning writer converts. No lock is needed for a cache hit.
+    with output.with_suffix(".network.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if output.is_file():
+            if digest(files, flags) != key:
+                raise ValueError("Candidate changed while waiting for conversion")
+            return output.resolve()
         with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
             target = Path(tmp) / "network"
             try:
