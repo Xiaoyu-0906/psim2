@@ -286,11 +286,23 @@ void validate(Sim& x, const Sim& s, Time time) {
     for (size_t i = 0; i < m.means.size(); ++i) {
         const auto& a = m.means[i];
         const auto& b = s.sensors.means[i];
-        require(a.id == b.id && a.edges == b.edges && a.period == b.period && a.lanes == b.lanes
+        require(a.id == b.id && a.edges.size() == b.edges.size() && a.period == b.period && a.lanes == b.lanes
                 && a.types == b.types && a.attributes == b.attributes && a.end == b.end
                 && a.threshold == b.threshold && a.relative == b.relative && a.minimum == b.minimum
                 && a.cap == b.cap && a.defaults == b.defaults && a.exclude == b.exclude,
                 "interval definition differs");
+        require(a.modified == b.modified && a.sums.size() == x.net.lanes.size(), "invalid interval counters");
+        for (size_t j = 0; j < a.edges.size(); ++j) {
+            const auto& saved = x.net.edges.at(a.edges[j]);
+            const auto& current = s.net.edges.at(b.edges[j]);
+            require(saved.id == current.id && saved.lanes.size() == current.lanes.size(), "interval edges differ");
+            for (size_t k = 0; k < saved.lanes.size(); ++k) {
+                const auto& left = x.net.lanes.at(saved.lanes[k]);
+                const auto& right = s.net.lanes.at(current.lanes[k]);
+                require(left.id == right.id && left.index == right.index &&
+                        updates::sameGeometry(left, right), "interval lanes differ");
+            }
+        }
     }
 }
 

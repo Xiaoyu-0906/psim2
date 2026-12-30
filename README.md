@@ -16,8 +16,9 @@ For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
 edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
 adapter. `setLaneSpeeds` applies a group of limits in one call. Experimental
 `publishNetwork` stages a replacement road graph between steps and returns
-a revisioned receipt. Compatible subscriptions and detector histories can
-continue across a publication. A controller can request totals with
+a revisioned receipt. Compatible subscriptions, detector histories and
+open lane or edge intervals can continue across a publication.
+A controller can request totals with
 `includePhysicalDetails=False` while keeping every validation check.
 Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
 to convert a proposed XML file while the original episode keeps running.

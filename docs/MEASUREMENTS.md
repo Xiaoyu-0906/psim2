@@ -1,5 +1,9 @@
 # Network statistics
 
+[Runtime road replacements](NET_UPDATES.md#keeping-observations-across-a-publication)
+preserve edge and lane intervals on unchanged roads. Their selection is
+fixed at episode start, including when no explicit list is given.
+
 The SUMO launcher writes traffic measures using the movement of both ends of each
 vehicle. Edge travel time uses front time and distance. Speed and sampled seconds
 include the time the back of the vehicle remains on the lane. A vehicle can

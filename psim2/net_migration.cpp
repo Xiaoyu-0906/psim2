@@ -350,7 +350,7 @@ void checkScope(const Sim& s, const Network& net) {
     for (int v : s.transfer)
         require(s.veh.at(v).status == VehStatus::TELEPORTING && !s.veh[v].jumping,
                 "parking or jump in progress: " + s.veh[v].id);
-    require(s.sensors.means.empty() && !s.edFile, "edge or lane interval measurements");
+    require(!s.edFile, "native edge interval measurements");
     require(!s.rtActive && !s.rtAdapt && !s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty()
             && s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "routing devices, weights, zones or signs");
     // Flow templates are expanded into pending vehicles at load (generateFlows)
@@ -373,6 +373,22 @@ void checkScope(const Sim& s, const Network& net) {
 // both its counters and the live file handle. Stage just the new indices.
 // SaveTLSProgram uses the same signal slots checked by Correspondence::signals.
 void preserveMeasurements(const Sim& live, Prepared& plan, const Correspondence& m) {
+    // Output membership is fixed when the episode opens, even for the
+    // default selection. Keep ordered duplicates but never count a lane
+    // twice. Only the two index-based vectors are exchanged at commit.
+    auto& pending = plan.next.sensors.means;
+    pending.reserve(live.sensors.means.size());
+    for (const auto& report : live.sensors.means) {
+        auto& staged = pending.emplace_back();
+        staged.edges.reserve(report.edges.size());
+        staged.sums.resize(m.net.lanes.size());
+        for (int edge : report.edges) {
+            require(m.stable.at(edge), "changed interval measurements on edge " + m.old.edges.at(edge).id);
+            staged.edges.push_back(m.edges[edge]);
+            for (int lane : m.old.edges[edge].lanes)
+                staged.sums.at(m.lanes[lane]) = report.sums.at(lane);
+        }
+    }
     if (live.sensors.loops.empty()) return;
     auto& reverse = plan.next.sensors.loopsByLane;
     reverse.resize(m.net.lanes.size());
@@ -1197,6 +1213,10 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.loops, next.loops);
         for (size_t i = 0; i < sensorLanes.size(); ++i) s.sensors.loops[i].lane = sensorLanes[i];
         swap(s.sensors.loopsByLane, next.sensors.loopsByLane);
+        for (size_t i = 0; i < s.sensors.means.size(); ++i) {
+            swap(s.sensors.means[i].edges, next.sensors.means[i].edges);
+            swap(s.sensors.means[i].sums, next.sensors.means[i].sums);
+        }
         s.sensors.moves.clear();
         swap(s.busStops, next.busStops);
         swap(s.scheduledEdits, next.scheduledEdits);

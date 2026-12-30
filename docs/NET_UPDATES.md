@@ -347,7 +347,7 @@ The structural path rejects networks or live states that require unsupported
 migration, including persons, rail, parking, complex stops, active collision stops, triggered
 departures, explicit jumps, continuous lane changes, long action steps,
 active vehicle control, inactive actuated programs, routing devices, shared
-stop templates, per-edge or per-lane interval measurements and traffic
+stop templates, the native `edgedata.csv` reporter and traffic
 on bidirectional lanes. The checks are conservative and may reject an
 edit far from the affected feature.
 
@@ -368,6 +368,16 @@ The loop must remain on an unchanged lane, road and junction pair.
 Vehicles already crossing it retain their entry times. The simulator
 rebinds the loop by lane ID even if other roads changed its numeric index.
 Keep the same detector definitions when loading a checkpoint.
+
+XML `edgeData` and `laneData` reports keep the original interval start,
+accumulated samples, counts, file and selection order. A repeated edge
+in a selection stays repeated. The default selection covers all matching
+roads **when the episode opens**. Added roads do not join that selection.
+An explicit `edges` list lets you remove unrelated roads. The selected
+roads, their lanes and both junctions must remain compatible. Deleting an
+observed road, changing its geometry or merging its lanes rejects the edit.
+A speed-only update still works. The native `edgedata.csv` output uses a
+different accumulator and continues to block structural replacements.
 
 ## Attribute edits across graph changes
 
