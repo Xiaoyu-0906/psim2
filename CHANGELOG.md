@@ -7,6 +7,7 @@
 - Add [network update plans](docs/NET_UPDATES.md) and the in-process calls `getNetworkRevision`, `setLaneSpeeds` and `publishNetwork`. Stage replacements before committing. Preserve compatible actuated signals, ongoing transfers and timed stops. Checkpoint pending updates, including holds at multiple entry roads, separately from ordinary format-3 saves.
 - Keep all 33 vehicle-class bits when planning continuations and checking lane changes. The previous 32-bit local variables caused `custom1` and `custom2` to miss a required lane change.
 - Keep an existing width deficit only for an unchanged vehicle pose and lane. Report it in the migration receipt. Flush transfer events before a sampled FCD frame reaches a FIFO reader.
+- Preserve lane choices, queue lengths and blocked-vehicle state on untouched roads. An unrelated network edit could redraw an earlier choice or forget a queue inside an intersection.
 - Add TraCI lane permission queries, lane and edge permission setters and edge speed changes. Refresh affected road permissions and predecessor lane choices without rebuilding the parallel schedule. Recompute braking bounds only on lanes whose speed changes.
 - Make `tools/editcheck.py` restore the actual lane speed and full permission list reported by SUMO, and verify each command by reading it back.
 - Resolve edits after restoring the graph. Preserve repeated values in a same-time batch and keep variable speed sign ownership after the input is expanded.

@@ -156,6 +156,7 @@ struct Correspondence {
     // strict (unchanged junctions only); this map only checks signal indices.
     std::vector<int> movements;
     std::set<std::string> changed;
+    std::vector<char> stable;  // old road and both incident junctions survived
     bool identical = true;  // except for the ordinary speed changes below
     std::vector<std::pair<int, double>> speeds;
 
@@ -225,7 +226,8 @@ struct Correspondence {
     }
 
     Correspondence(const Sim& live, Network& n, const std::string& mapping)
-        : old(live.net), net(n), links(old.links.size(), -1), movements(old.links.size(), -1) {
+        : old(live.net), net(n), links(old.links.size(), -1), movements(old.links.size(), -1),
+          stable(old.edges.size(), true) {
         require(old.lefthand == net.lefthand && old.usingInternalLanes == net.usingInternalLanes &&
                 old.netVersion == net.netVersion, "incompatible network settings");
         identical = old.edges.size() == net.edges.size() && old.links.size() == net.links.size()
@@ -251,7 +253,10 @@ struct Correspondence {
                 changed.insert(a.to);
             }
             if ((a.routingType < 0) != (b.routingType < 0) ||
-                (a.routingType >= 0 && old.routingTypes[a.routingType] != net.routingTypes[b.routingType])) identical = false;
+                (a.routingType >= 0 && old.routingTypes[a.routingType] != net.routingTypes[b.routingType])) {
+                stable[i] = false;
+                identical = false;
+            }
         }
         for (const auto& b : net.edges) if (!old.edgeIdx.count(b.id)) {
             changed.insert(b.from);
@@ -264,6 +269,7 @@ struct Correspondence {
             const Edge& e = old.edges[a.edge];
             require(a.internal || edges[a.edge] == b.edge, "lane ID moved between roads: " + a.id);
             if (a.speed != b.speed) {
+                stable[a.edge] = false;
                 if (a.isNormal() && !isRailway(a.permissions)) speeds.emplace_back(int(i), b.speed);
                 else identical = false;
             }
@@ -271,7 +277,10 @@ struct Correspondence {
                 a.stopOffsetClasses != b.stopOffsetClasses || a.changeLeft != b.changeLeft ||
                 a.changeRight != b.changeRight || (a.speedLimits < 0) != (b.speedLimits < 0) ||
                 (a.speedLimits >= 0 && old.speedLimits[a.speedLimits] != net.speedLimits[b.speedLimits]) ||
-                (a.bidi < 0 ? -1 : lanes[a.bidi]) != b.bidi) identical = false;
+                (a.bidi < 0 ? -1 : lanes[a.bidi]) != b.bidi) {
+                stable[a.edge] = false;
+                identical = false;
+            }
             // The lane can be the receiving end of an already granted turn.
             if (a.permissions != b.permissions || a.index != b.index) changed.insert(e.from);
             if (a.permissions != b.permissions || a.index != b.index || a.links.size() != b.links.size()
@@ -325,6 +334,10 @@ struct Correspondence {
         signals();
         explicitLanes(mapping);
         identical = identical && changed.empty();
+        for (size_t i = 0; i < old.edges.size(); ++i) {
+            const auto& e = old.edges[i];
+            if (edges[i] < 0 || changed.count(e.from) || changed.count(e.to)) stable[i] = false;
+        }
     }
 };
 
@@ -505,7 +518,33 @@ void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
     }
 }
 
-void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
+// A lane preference is simulation state. Recomputing it mid-edge can
+// redraw a tie or forget the queue visible on entering an internal lane.
+// Rebind only when the full remaining route and the complete saved view
+// still refer to unchanged roads. A route repair invalidates it again.
+bool rebindLaneChoices(const Sim& live, const Correspondence& m, int v, Veh& x) {
+    if (x.bestLanes.empty() || x.status != VehStatus::RUNNING) return false;
+    const auto& route = live.routes.at(x.route);
+    for (size_t i = x.routeIdx; i < route.size(); ++i) if (!m.stable.at(route[i])) return false;
+    auto stableLane = [&](int l) {
+        return l < 0 || (m.lanes.at(l) >= 0 && m.stable.at(m.old.lanes[l].edge));
+    };
+    if (!stableLane(live.kin[v].lane) || !stableLane(x.lastBestLanesInternalLane) ||
+            (x.lastBestLanesEdge >= 0 && !m.stable.at(x.lastBestLanesEdge))) return false;
+    for (const auto& level : x.bestLanes) for (const auto& q : level) {
+        if (!stableLane(q.lane) || !std::all_of(q.bestContinuations.begin(), q.bestContinuations.end(), stableLane))
+            return false;
+    }
+    if (x.lastBestLanesEdge >= 0) x.lastBestLanesEdge = m.edges[x.lastBestLanesEdge];
+    if (x.lastBestLanesInternalLane >= 0) x.lastBestLanesInternalLane = m.lanes[x.lastBestLanesInternalLane];
+    for (auto& level : x.bestLanes) for (auto& q : level) {
+        if (q.lane >= 0) q.lane = m.lanes[q.lane];
+        for (int& l : q.bestContinuations) if (l >= 0) l = m.lanes[l];
+    }
+    return true;
+}
+
+void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int v) {
     Sim& s = plan.next;
     Veh& x = s.veh[v];
     Kin& k = s.kin[v];
@@ -547,9 +586,11 @@ void remapVehicle(Prepared& plan, const Correspondence& m, int v) {
     x.enteredNormal.clear();
     x.lf.clear();
     x.nextDriveItem = 0;
-    x.bestLanes.clear();
-    x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
-    x.currentLaneInBestLanes = 0;
+    if (!rebindLaneChoices(live, m, v, x)) {
+        x.bestLanes.clear();
+        x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
+        x.currentLaneInBestLanes = 0;
+    }
     x.haveStoppedFor = x.haveStoppedFor < 0 ? -1 : m.links.at(x.haveStoppedFor);
     x.actionHaveStoppedFor = x.haveStoppedFor;
     // A teleport can re-enter on a sibling lane and keep the detector
@@ -905,8 +946,10 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.lanes.resize(nl);
     s.edgesRT.resize(ne);
     s.edgeDelayed.resize(ne);
-    for (size_t i = 0; i < m.edges.size(); ++i)
+    for (size_t i = 0; i < m.edges.size(); ++i) {
         if (m.edges[i] >= 0) s.edgeDelayed[m.edges[i]] = live.edgeDelayed.at(i);
+        if (m.stable[i]) s.edgesRT[m.edges[i]] = live.edgesRT.at(i);
+    }
     s.edgePersons.resize(ne);
     s.laneParkingAreas.resize(nl);
     // An empty outer vector is the hasRerouters() sentinel.
@@ -939,7 +982,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.computeEdgeLevels();
     s.buildRoutingGraph();
     for (int v = 0; v < int(s.veh.size()); ++v) {
-        remapVehicle(*this, m, v);
+        remapVehicle(live, *this, m, v);
         const auto& x = s.veh[v];
         if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
         auto result = repairRoute(s, v);
@@ -977,7 +1020,23 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
         }
         for (int v : s.running) s.changedState.push_back(s.kin[v].lane);
     }
-    for (int v : s.running) s.updateBestLanes(v, true);
+    // Preserve the accumulated lengths exactly when the same vehicles
+    // occupy an unchanged lane. Seed a real occupancy snapshot for the
+    // choices that do require replanning, including internal continuations.
+    for (size_t i = 0; i < m.lanes.size(); ++i) {
+        if (m.lanes[i] < 0 || !m.stable[live.net.lanes[i].edge]) continue;
+        auto& lane = s.lanes[m.lanes[i]];
+        if (live.lanes[i].vehs == lane.vehs) {
+            lane.brutto = live.lanes[i].brutto;
+            lane.netto = live.lanes[i].netto;
+        }
+    }
+    for (size_t i = 0; i < s.lanes.size(); ++i) {
+        if (s.lanes[i].vehs.empty()) continue;
+        s.bruttoSnap[i] = s.lanes[i].brutto;
+        s.markBruttoSnap(int(i));
+    }
+    for (int v : s.running) if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
     checkGaps(live, *this, prior, request.maxDisplacement);
     checkBodies(live, s);
 }
@@ -1027,7 +1086,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.lcSnapStage, next.lcSnapStage);
         swap(s.bruttoSnap, next.bruttoSnap);
         swap(s.bruttoSnapMark, next.bruttoSnapMark);
-        s.bruttoSnapLanes.clear();
+        swap(s.bruttoSnapLanes, next.bruttoSnapLanes);
         swap(s.lcMessages, next.lcMessages);
         swap(s.lcApproaches, next.lcApproaches);
         swap(s.lcEventsPerEdge, next.lcEventsPerEdge);

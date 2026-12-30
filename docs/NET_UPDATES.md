@@ -212,6 +212,14 @@ or moving such a vehicle still fails. The engine filters distant pairs by the bo
 actual outlines before testing body overlap in two dimensions. A bridge can
 therefore lead to a conservative refusal.
 
+The engine preserves the current lane choice when the rest of the route,
+its junctions and all the stored continuations survive unchanged. This
+includes which of two equally good lanes a driver previously selected.
+It rebinds lane references by ID even if the internal indices have changed.
+A rebuilt route or an affected road triggers a new choice using the
+occupancy of the staged queues. An unrelated change must leave later
+trajectories intact, even when no car moved at the instant of publication.
+
 Each fixed, actuated or delay-based signal must retain its ID, program, alternatives,
 rules and controlled movements. Each signal index must still control the
 same approach, target and turn. For actuated signals the candidate must

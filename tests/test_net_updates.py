@@ -35,6 +35,20 @@ def add_side_road(xml):
     return xml.replace('<edge ', edge + '<edge ', 1).replace('</net>', nodes + '</net>')
 
 
+def split_road():
+    """Two equally good continuations from the same lane."""
+    xml = ET.fromstring(road())
+    out = xml.find("edge[@id='b']")
+    ET.SubElement(out, "lane", id="b_1", index="1", speed="10", length="40", shape="100,3 140,3")
+    xml.find("junction[@id='z']").set("incLanes", "b_0 b_1")
+    crossing = xml.find("junction[@id='y']")
+    crossing.find("request").attrib.update(response="00", foes="00")
+    ET.SubElement(crossing, "request", index="1", response="00", foes="00", cont="0")
+    ET.SubElement(xml, "connection", {"from": "a", "to": "b", "fromLane": "0",
+                                     "toLane": "1", "dir": "s", "state": "M"})
+    return ET.tostring(xml, encoding="unicode")
+
+
 def signal(rows=("00", "01"), states=("O", "o"), phases=(("Gr", 10), ("yr", 3), ("rG", 10), ("ry", 3)), indices=(0, 1)):
     """A fixed-time merge. Swapping rows and states mimics netconvert re-deriving priority."""
     program = "".join(f'<phase duration="{d}" state="{s}"/>' for s, d in phases)
@@ -122,6 +136,40 @@ class NetworkUpdates(unittest.TestCase):
         receipts, files = self.launch('1 0 publish "candidate network.xml"\n2 1 publish initial.xml\n')
         self.assertEqual([x["revision"] for x in receipts], [1, 2])
         self.assertEqual(files, baseline)
+
+    def test_unrelated_edit_keeps_a_chosen_continuation(self):
+        # At departure, lcContRight chooses b_1. Dropping an earlier edge
+        # renumbers the entire route. Drawing again at t=1 picks b_0 instead.
+        split = split_road()
+        (self.root / "initial.xml").write_text(add_side_road(split))
+        self.net.write_text(split)
+        self.demand.write_text('<routes><vType id="car" speedDev="0" sigma="0" '
+                               'lcContRight="0.5" lcKeepRight="0"/>' + car("one", "a b", 10, 3) + '</routes>')
+        baseline = self.launch("", "--seed", "42")[1]
+
+        def entry_lane(files):
+            return next(v.get("lane") for v in ET.fromstring(files[0]).iter("vehicle")
+                        if v.get("lane").startswith("b_"))
+
+        self.assertEqual(entry_lane(baseline), "b_1")
+        plan = '1 0 publish "candidate network.xml"\n3 1 publish initial.xml\n'
+        rows, files = self.launch(plan, "--seed", "42")
+        self.assertEqual([r["status"] for r in rows], ["published", "published"], rows)
+        self.assertEqual(entry_lane(files), entry_lane(baseline))
+        self.assertEqual(files, baseline)
+
+        self.net.write_text(road())
+        # A promised turn protects the junction. A rejected edit must not
+        # change the continuation either.
+        rows, files = self.launch('1 0 publish "candidate network.xml"', "--seed", "42")
+        self.assertIn("committed junction y", rows[0]["reason"])
+        self.assertEqual(files, baseline)
+        # Immediately after insertion (before that commitment), removing
+        # the selected lane must invalidate the cached choice.
+        rows, files = self.launch('0.2 0 publish "candidate network.xml"', "--seed", "42")
+        self.assertEqual(rows[0]["status"], "published", rows)
+        self.assertEqual(entry_lane(files), "b_0")
+        self.assertEqual(len(ET.fromstring(files[1]).findall("tripinfo")), 1)
 
     def test_queue_compression_and_rollback(self):
         self.traffic(car("lead", "b", 26), car("rear", "b", 17))
