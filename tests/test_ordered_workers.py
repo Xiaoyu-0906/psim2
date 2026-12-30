@@ -7,6 +7,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from test_net_updates import ROOT, LAUNCH, add_side_road
+from test_long_lane_recovery import long_tail_scene
 
 
 class OrderedWorkers(unittest.TestCase):
@@ -57,6 +58,28 @@ class OrderedWorkers(unittest.TestCase):
         tail, again = launch("--psim2.ordered-parallel", "--load-state", "state.xml")
         self.assertEqual(tail, [r for r in frames if r[0] >= 10])
         self.assertEqual(again, trips)
+
+    def test_movement_ranges_with_shared_random_streams(self):
+        # More lanes than driving generators. One blocked road generates
+        # a teleport inside the ordered sweep. Its neighbours can move
+        # concurrently while the withdrawal remains in its original slot.
+        self.d.joinpath("many").write_text(long_tail_scene(independent=150).replace("sigma=0", "sigma=0.6"))
+        self.d.joinpath("edits").write_text("1 LANE_SPEED b60_0 0.01\n1 LANE_SPEED b60_1 0.01\n")
+
+        def run(mode, threads, *extra):
+            self.run_process(self.binary, "many", "--threads", threads, mode, "--end", 23, "--time-to-teleport", 2,
+                             "--parallel-min-vehicles", 0, "--edits", "edits", "--reference-random",
+                             "--sumo-seed", 42, "--seed", 42, "--fcd", "--fcd-events", "--out", "./", *extra)
+            if threads > 1:
+                self.assertRegex((self.d / "summary.txt").read_text(), r"pool\.exec calls=[1-9]")
+            return {x.name: x.read_bytes() for x in self.d.iterdir() if x.suffix in (".csv", ".jsonl")}
+
+        ref = run("--sumo-order", 1, "--save-state.times", 8, "--save-state.files", "eight.xml")
+        self.assertTrue(ref["fcd-events.jsonl"])
+        for n in (4, 6, 8):
+            self.assertEqual(run("--ordered-parallel", n), ref)
+        suffix = run("--ordered-parallel", 6, "--load-state", "eight.xml")
+        self.assertTrue(ref["fcd.csv"].endswith(suffix["fcd.csv"].split(b"\n", 1)[1]))
 
     def test_conflicting_schedules(self):
         for other in ("--sumo-order", "--lc-color", "--lc-single", "--lc-levels", "--lc-dyncolor"):

@@ -116,7 +116,7 @@ struct Prepared {
     // Staging only. A sole route owner can lose unvisited, optional
     // intermediate edges if a connected detour is validated now.
     std::map<int, std::vector<int>> removedAhead;
-    void prepare(const Sim& live, const NetworkRequest& request, NetworkDraft* draft = nullptr);
+    void prepare(const Sim& live, const NetworkRequest& request, ThreadPool& workers, NetworkDraft* draft = nullptr);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
     bool matches(const Sim& live, const NetworkRequest& request) const;
     bool reusable() const { return !previewText.empty(); }
@@ -131,7 +131,7 @@ private:
 // Invalidate before a TraCI command or an observation that creates frame counters.
 using Preview = std::unique_ptr<Prepared>;
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
-                    NetworkDraft* draft = nullptr);
+                    NetworkDraft* draft = nullptr, Preview* retired = nullptr);
 
 enum class Repair { Valid, Repaired, Waiting };
 Repair repairRoute(Sim& s, int v, bool replacePrivateRoute = false);

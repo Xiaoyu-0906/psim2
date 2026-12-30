@@ -940,9 +940,11 @@ struct Following {
 
 // Snapshot leaders independently on the old and proposed graphs. Never
 // update the live best-lane cache during a preview.
-std::vector<Following> leaders(const Sim& s, double limit) {
+std::vector<Following> leaders(const Sim& s, double limit, ThreadPool& workers) {
     std::vector<Following> seen(s.veh.size());
-    for (size_t l = 0; l < s.lanes.size(); ++l) {
+    // Every running vehicle has exactly one front lane. Other lanes
+    // can read its tail, but only its front lane writes seen[v].
+    workers.parallel_for(int(s.lanes.size()), [&](int l) {
         const auto& q = s.lanes[l].vehs;
         for (size_t i = 0; i < q.size(); ++i) {
             int v = q[i], cur = int(l), view = 1;
@@ -962,7 +964,7 @@ std::vector<Following> leaders(const Sim& s, double limit) {
             if (leader >= 0 && leader != v)
                 seen[v] = {leader, offset + s.backPositionOnLane(leader, cur) - s.vt(v).minGap, cur != int(l)};
         }
-    }
+    }, 64);
     return seen;
 }
 
@@ -1094,9 +1096,9 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
 }
 
 // Checks include unchanged upstream lanes. A different turn is not a leader.
-void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit) {
+void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior, double limit, ThreadPool& workers) {
     const Sim& s = p.next;
-    const auto after = leaders(s, limit);
+    const auto after = leaders(s, limit, workers);
     for (size_t v = 0; v < after.size(); ++v) {
         const auto& f = after[v];
         if (f.leader < 0) continue;
@@ -1122,7 +1124,7 @@ void checkGaps(const Sim& live, Prepared& p, const std::vector<Following>& prior
 // Sweep the wider axis of the actual vehicle outlines. The bounding boxes
 // only discard separated pairs. Keep the original polygon intersection
 // predicate, including its conservative treatment of grade separation.
-void checkBodies(const Sim& live, Prepared& plan) {
+void checkBodies(const Sim& live, Prepared& plan, ThreadPool& workers) {
     const auto& s = plan.next;
     if (s.running.size() < 2 || std::none_of(s.running.begin(), s.running.end(),
             [&](int v) { return migrated(live, s, v); })) return;
@@ -1132,11 +1134,15 @@ void checkBodies(const Sim& live, Prepared& plan) {
         Shape outline;
         Pos lo, hi;
     };
-    std::vector<Body> bodies;
-    bodies.reserve(s.running.size());
+    std::vector<Body> bodies(s.running.size());
+    workers.parallel_for(int(s.running.size()), [&](int i) {
+        const int v = s.running[i];
+        bodies[i] = {v, migrated(live, s, v), s.vehBoundingPoly(v, 0), {DMAX, DMAX}, {-DMAX, -DMAX}};
+    }, 32);
+    // Validate in the same order on every worker count.
     Pos low{DMAX, DMAX}, high{-DMAX, -DMAX};
-    for (int v : s.running) {
-        Body b{v, migrated(live, s, v), s.vehBoundingPoly(v, 0), {DMAX, DMAX}, {-DMAX, -DMAX}};
+    for (Body& b : bodies) {
+        const int v = b.v;
         require(!b.outline.empty(), "missing vehicle outline: ", s.veh[v].id);
         for (const auto& p : b.outline) {
             require(std::isfinite(p.x) && std::isfinite(p.y), "invalid vehicle outline: ", s.veh[v].id);
@@ -1149,7 +1155,6 @@ void checkBodies(const Sim& live, Prepared& plan) {
         low.y = std::min(low.y, b.lo.y);
         high.x = std::max(high.x, b.hi.x);
         high.y = std::max(high.y, b.hi.y);
-        bodies.push_back(std::move(b));
     }
     const auto axis = high.x - low.x >= high.y - low.y ? &Pos::x : &Pos::y;
     const auto other = axis == &Pos::x ? &Pos::y : &Pos::x;
@@ -1229,7 +1234,19 @@ void preserveApproaches(const Sim& live, Sim& s, const Correspondence& m) {
     }
 }
 
-void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m) {
+void swapLaneSchedule(Sim& a, Sim& b) noexcept {
+    using std::swap;
+    swap(a.edgeLevel, b.edgeLevel);
+    swap(a.edgesByLevel, b.edgesByLevel);
+    swap(a.edgesByColor, b.edgesByColor);
+    swap(a.lcEdges, b.lcEdges);
+    swap(a.lcCheckOpened, b.lcCheckOpened);
+    swap(a.lcEdgeColor, b.lcEdgeColor);
+    swap(a.lcColorRank, b.lcColorRank);
+    swap(a.lcNbr, b.lcNbr);
+}
+
+void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool preloaded) {
     const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
     s.lanes.resize(nl);
     s.edgesRT.resize(ne);
@@ -1262,7 +1279,9 @@ void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m) {
     s.maxMinGap = live.maxMinGap;
     s.minDecel = live.minDecel;
     s.updateMaxBrakeDist();
-    s.computeEdgeLevels();
+    if (!preloaded) s.computeEdgeLevels();
+    else if (live.netUpdates && !live.netUpdates->originalPermissions.empty())
+        s.refreshLaneChangeChecks(s.lcEdges);
     s.buildRoutingGraph();
 }
 
@@ -1311,7 +1330,7 @@ void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m) {
     }
 }
 
-void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m) {
+void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m, ThreadPool& workers) {
     // Keep previously active lanes in relative order within each class.
     // Newly split lanes enter through the usual changedState path.
     if (live.trackActiveList) {
@@ -1341,7 +1360,10 @@ void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m) {
         s.bruttoSnap[i] = s.lanes[i].brutto;
         s.markBruttoSnap(int(i));
     }
-    for (int v : s.running) if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
+    workers.parallel_for(int(s.running.size()), [&](int i) {
+        const int v = s.running[i];
+        if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
+    }, 32);
 }
 
 }  // namespace
@@ -1386,6 +1408,9 @@ void NetworkDraft::read(const std::string& path) {
     source = std::filesystem::absolute(path).string();
     require(std::filesystem::is_regular_file(source), "network preload expects a regular file");
     readNetwork(parser, edgeOrder, source, checksum, &bytes);
+    // The conflict graph and edge schedule depend on topology alone.
+    // Recheck permissions on the owner if it applies a live overlay.
+    parser.computeEdgeLevels();
 }
 
 bool NetworkDraft::take(const Sim& live, Sim& target, const std::string& path, uint32_t& crc, std::string* snapshot) {
@@ -1396,12 +1421,13 @@ bool NetworkDraft::take(const Sim& live, Sim& target, const std::string& path, u
             bytes.empty() || !unchangedFile(path, bytes)) return false;
     target.net = std::move(parser.net);
     target.signalAreas = std::move(parser.signalAreas);
+    swapLaneSchedule(parser, target);
     crc = checksum;
     if (snapshot) *snapshot = std::move(bytes);
     return true;
 }
 
-void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDraft* draft) {
+void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPool& workers, NetworkDraft* draft) {
     Sim& s = next;
     construction = request.construction();
     if (live.netUpdates) contacts = live.netUpdates->constructionContacts;
@@ -1479,17 +1505,18 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDr
     s.running = live.running;
     remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
-    prepareRoadTables(live, s, m);
+    prepareRoadTables(live, s, m, preloaded);
     migrateJourneys(live, *this, m);
-    const auto prior = leaders(live, request.maxDisplacement);
+    workers.setTag(ThreadPool::T_OTHER);
+    const auto prior = leaders(live, request.maxDisplacement, workers);
     placeQueues(live, *this, prior, request.maxDisplacement);
-    restoreLaneOccupancy(live, s, m);
+    restoreLaneOccupancy(live, s, m, workers);
     // Several publications can occur before the next step. Separation
     // on an intermediate graph ends an exception even without motion.
     // Edit only the staged copy, never the live set during a preview.
     if (!contacts.empty()) retireConstructionContacts(s, contacts);
-    checkGaps(live, *this, prior, request.maxDisplacement);
-    checkBodies(live, *this);
+    checkGaps(live, *this, prior, request.maxDisplacement, workers);
+    checkBodies(live, *this, workers);
 }
 
 void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
@@ -1553,14 +1580,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.lcApproaches, next.lcApproaches);
         swap(s.lcEventsPerEdge, next.lcEventsPerEdge);
         swap(s.lcShadowPerEdge, next.lcShadowPerEdge);
-        swap(s.edgeLevel, next.edgeLevel);
-        swap(s.edgesByLevel, next.edgesByLevel);
-        swap(s.edgesByColor, next.edgesByColor);
-        swap(s.lcEdges, next.lcEdges);
-        swap(s.lcCheckOpened, next.lcCheckOpened);
-        swap(s.lcEdgeColor, next.lcEdgeColor);
-        swap(s.lcColorRank, next.lcColorRank);
-        swap(s.lcNbr, next.lcNbr);
+        swapLaneSchedule(s, next);
         s.executionSlot.clear();
         s.executionOrder.clear();
         s.lcSchedPos.clear();

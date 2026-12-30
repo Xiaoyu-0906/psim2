@@ -12,9 +12,8 @@
 
 namespace ps {
 struct OrderedRandom {
-    // SUMO's default --thread-rngs. One worker owns a whole group in the
-    // planning phase. All other accesses occur in the ordered sweep or
-    // outside the worker regions.
+    // SUMO's default --thread-rngs. In each parallel planning or
+    // execution range, one task owns all lanes using a given generator.
     static constexpr int streamCount = 64;
     struct LaneStreams {
         std::vector<uint8_t> byLane;
@@ -26,7 +25,7 @@ struct OrderedRandom {
     } streams;
     std::mt19937 parser, global;
     std::array<std::mt19937, streamCount> driving;
-    std::array<std::vector<int>, streamCount> planning;  // transient lane indices
+    std::array<std::vector<int>, streamCount> groups;  // transient task indices
     struct Sample {
         int type = -1;
         double speed = -1;

@@ -759,6 +759,21 @@ void Sim::load(const std::string& file) {
 // ---------------------------------------------------------------------------
 // phases
 // ---------------------------------------------------------------------------
+// A group is consumed in its original order. The caller supplies only
+// independent lane tasks. Planning has joined before execution reuses
+// the same scratch space.
+template<class LaneAt, class Run>
+static void byRandomStream(Sim& s, int first, int end, LaneAt laneAt, Run run) {
+    auto& groups = s.replay->groups;
+    for (auto& group : groups) group.clear();
+    for (int i = first; i < end; ++i) {
+        groups[s.replay->streams.byLane.at(laneAt(i))].push_back(i);
+    }
+    s.pool.parallel_for(int(groups.size()), [&](int g) {
+        for (int i : groups[g]) run(i);
+    }, 1);
+}
+
 void Sim::planMovements() {
     const auto& planningOrder = replay ? activeList : activeLanes;
     // vehicles that may board persons are planned afterwards, serially in lane order (boarding changes
@@ -820,16 +835,10 @@ void Sim::planMovements() {
             leader = v;
         }
     };
-    if (replay && pool.size() > 1) {
+    if (replay && pool.parallelEnabled()) {
         // Conflict decisions draw from the current lane's stream. Preserve
         // active-list order within each stream even if workers finish out of order.
-        auto& groups = replay->planning;
-        for (auto& group : groups) group.clear();
-        for (int i = 0; i < (int)planningOrder.size(); ++i)
-            groups[replay->streams.byLane.at(planningOrder[i])].push_back(i);
-        pool.parallel_for((int)groups.size(), [&](int group) {
-            for (int i : groups[group]) plan(i);
-        }, 1);
+        byRandomStream(*this, 0, int(planningOrder.size()), [&](int i) { return planningOrder[i]; }, plan);
     } else {
         pool.parallel_for((int)planningOrder.size(), plan, 4);
     }
@@ -985,6 +994,73 @@ void Sim::setJunctionApproaches() {
     }, 1);
 }
 
+static Time teleportLimit(const Sim& s, int v) {
+    const double specific = v >= 0 ? s.vt(v).timeToTeleport : -DMAX;
+    return TIME2STEPS(specific != -DMAX ? specific : s.opt.timeToTeleport);
+}
+
+// Determine barriers before any lane moves. The common road path only
+// consults immutable approach registrations. A zipper, opposing traffic
+// or a red continuation can instead read a foe's just-updated state.
+static bool orderedBarrier(const Sim& s, int lane) {
+    if (s.net.lanes[lane].bidi >= 0) return true;
+    for (int v : s.lanes[lane].vehs) {
+        const auto& x = s.veh[v];
+        const Time limit = teleportLimit(s, v);
+        // Waiting can advance by one step or reset, and a teleport
+        // withdraws registrations that later lanes must no longer see.
+        if (limit > 0 && x.waitingTime > limit - DELTA_T) return true;
+        for (const auto& d : x.lf) {
+            if (d.link < 0) continue;
+            const auto& link = s.net.links[d.link];
+            if (link.state == LS_ZIPPER || s.net.lanes[link.lane].bidi >= 0 ||
+                    s.net.lastWasContState(d.link, LS_RED)) return true;
+        }
+    }
+    return false;
+}
+
+template<class Execute>
+static void executeOrdered(Sim& s, const std::vector<int>& order, Execute& execute) {
+    const auto serial = [&](int i) {
+        execute(i);
+        const int v = s.lanes[s.activeLanes[i]].teleportVeh;
+        if (s.opt.sumoOrder && v >= 0) s.removeApproaches(v);
+    };
+    constexpr int minParallelLanes = 16;
+    if (!s.pool.parallelEnabled() || order.size() < minParallelLanes || s.haveJoinSplit || s.railActive || s.sublane ||
+            s.opt.disconnectedTimeout >= 0 || s.hasParkingAreas() || s.hasRerouters() ||
+            s.rtActive || !s.persons.empty()) {
+        for (int i : order) serial(i);
+        return;
+    }
+    const int count = int(order.size());
+    std::vector<char> barrier(count);
+    s.pool.setTag(ThreadPool::T_OTHER);
+    s.pool.parallel_for(count, [&](int i) {
+        barrier[i] = orderedBarrier(s, s.activeLanes[order[i]]);
+    }, 32);
+    s.pool.setTag(ThreadPool::T_EXEC);
+    auto run = [&](int first, int end) {
+        if (end - first < minParallelLanes) {
+            for (int j = first; j < end; ++j) serial(order[j]);
+        } else if (s.replay) {
+            byRandomStream(s, first, end, [&](int j) { return s.activeLanes[order[j]]; },
+                           [&](int j) { execute(order[j]); });
+        } else {
+            s.pool.parallel_for(end - first, [&](int j) { execute(order[first + j]); }, 2);
+        }
+    };
+    int first = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!barrier[i]) continue;
+        run(first, i);
+        serial(order[i]);
+        first = i + 1;
+    }
+    run(first, count);
+}
+
 void Sim::executeMovements() {
     snapshotBrutto(activeLanes);
     const int n = (int)activeLanes.size();
@@ -1074,9 +1150,8 @@ void Sim::executeMovements() {
         std::reverse(L.stay.begin(), L.stay.end());
         // teleport check (MSLane::executeMovements)
         // (a type may have its own limits: SUMOVTypeParameter::getTimeToTeleport)
-        const double typeLimit = firstNotStopped >= 0 ? vt(firstNotStopped).timeToTeleport : -DMAX;
         const double typeLimitBidi = firstNotStopped >= 0 ? vt(firstNotStopped).timeToTeleportBidi : -DMAX;
-        const Time ttt = TIME2STEPS(typeLimit != -DMAX ? typeLimit : opt.timeToTeleport);
+        const Time ttt = teleportLimit(*this, firstNotStopped);
         const Time tttb = TIME2STEPS(typeLimitBidi != -DMAX ? typeLimitBidi : opt.timeToTeleportBidi);
         // MSLane::executeMovements checks all lanes on the route edge.
         // A disconnected successor replaces the normal timeout, even when
@@ -1109,17 +1184,11 @@ void Sim::executeMovements() {
             L.teleportBlocked = L.stay.back() != v;
             L.teleportLimit = r3 ? 'd' : r4 ? 'b' : r5 ? 'r' : 0;
             L.teleportReason = wrongLane ? 'w' : (minorLink ? 'y' : 'j');
-            if (opt.sumoOrder) {
-                // MSVehicle::onRemovalFromNet: lanes moved later in this step no longer see it approaching. Without SUMO's
-                // order it stays registered until the end of the phase, whatever thread moves the other lanes.
-                removeApproaches(v);
-            }
         }
     };
     if (haveJoinSplit || (opt.sumoOrder && trackActiveList)) {
-        // trains splitting or joining change the other train part: serially, in SUMO's lane order
-        // (MSEdgeControl::myActiveLanes) when it is tracked. With --sumo-order always: vehicles of lanes that
-        // are moved later see the new speed of a foe (zipper merging)
+        // SUMO's active-lane order is required for shared movement
+        // decisions, including zipper merges and train joins or splits.
         auto& order = executionOrder;
         order.clear();
         order.reserve(n);
@@ -1144,9 +1213,7 @@ void Sim::executeMovements() {
                 order.push_back(i);
             }
         }
-        for (int i : order) {
-            execLane(i);
-        }
+        executeOrdered(*this, order, execLane);
     } else {
         pool.parallel_for(n, execLane, 2);
     }

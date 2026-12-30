@@ -21,6 +21,8 @@ can move XML conversion off the owner thread. Add `native=True` to build
 the static graph there too. Each worker uses an isolated copy of the
 conversion settings and edge order. The owner checks live traffic, handles
 subscriptions and makes the publication decision.
+With native preloading enabled, the episode can hold one old graph during
+background cleanup. Close the session on the owner thread to join cleanup.
 
 The controller checks the current revision before reading a candidate file.
 An already stale request returns a rejection even if its temporary XML is

@@ -208,11 +208,10 @@ bool Sim::blockedAtTime(int link, Time arrivalTime, Time lt, double arrivalSpeed
         // SUMO reads the foe's current speed, which during the (sequential) move
         // phase may already be updated; in parallel the speed of the registration
         // keeps the result independent of the processing order
-        const double foeSpeed = opt.sumoOrder ? kin[a.veh].speed : a.speed;
         if (a.veh != ego
                 && respects(a.speed, (uint64_t)a.veh)
                 && !jmIgnoresFoe(ego, a.veh)
-                && (!lastWasContRed || foeSpeed > HALTING_SPEED)
+                && (!lastWasContRed || (opt.sumoOrder ? kin[a.veh].speed : a.speed) > HALTING_SPEED)
                 && blockedByFoe(link, a, arrivalTime, lt, arrivalSpeed, leaveSpeed, sameTargetLane, imp, decel, waitingTime, et)) {
             if (collectFoes == nullptr) {
                 return true;

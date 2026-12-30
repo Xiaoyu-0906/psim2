@@ -293,8 +293,8 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
         const bool workers = supplied("--ordered-parallel");
         if (o.lcColor || (workers && (supplied("--sumo-order") || o.lcSingle || o.lcLevels || o.lcDynColor)))
             throw std::runtime_error("conflicting lane change schedules");
-        // Both modes serialize execution and lane decisions in active-lane
-        // order. Only the new mode dispatches the independent phases.
+        // Both modes preserve dependency order. Only the worker mode
+        // dispatches independent phases and ranges of lane movements.
         if (!workers) o.threads = 1;
     }
     if (o.sumoMode) {

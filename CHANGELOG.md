@@ -4,6 +4,7 @@
 
 ### Parallel phases and reference comparisons
 
+- Execute independent movement ranges in the ordered worker mode, with serial barriers for priority conflicts and withdrawals. Keep shared random streams in lane order.
 - Collect partial lane occupants in worker-private buffers and merge in running order for deterministic checkpoints. Reenable parallel lane changes when an oversized footprint clears. Narrow collision scans after independent discrete lane changes.
 - Prepare eligible departure routes and best-lane choices on workers, with ordered admission and error reporting. Reuse lane scan buffers and check the lanes affected by new arrivals after a clean road collision scan.
 - Add `--psim2.ordered-parallel` and optional `--psim2.reference-random`. Preserve lane stream assignments across graph edits and checkpoints. Add stepwise signal comparisons to `tools/sumotest.py`.
@@ -15,6 +16,7 @@
 
 ### Runtime road edits and trajectory output
 
+- Preload lane-change schedules, parallelize independent migration queries and release one retired graph in the background after opting into native preloading.
 - Add explicit `build` and `dryBuild` construction policies. Track physical overlap by vehicle pair and retain observation breaks for moved tails. Read frames between previews after the first observation in an epoch.
 - Support `precompileNetwork(..., native=True)` for detached native graph preparation. Validate source bytes, edge order, demand classes, revision and current traffic on the owner.
 - Apply speed and access in one revision using `rules` or `setLaneRules`. Retain queued commands and construction contacts in native checkpoint revision 12.

@@ -414,7 +414,9 @@ one. No worker can step, validate traffic, reserve a revision or publish.
 Do not fork a live episode.
 
 The default job only converts XML. `native=True` additionally parses
-the compiled file and builds the static graph in a detached instance.
+the compiled file and builds the static graph and lane-change schedule
+in a detached instance. The owner refreshes permission-dependent checks
+after applying any overlays.
 The owner records the original edge order and class set. On reuse it
 checks those values, the graph revision, the path and the compiled
 bytes. The receipt includes `preloaded: true` on a hit. A single native
@@ -426,7 +428,15 @@ simulation. A cold conversion of the same input in another worker is
 serialized using a per-key file lock.
 
 Migration, safety checks and the final decision always use current live
-state between steps. The background work trades extra memory and CPU
+state between steps. Independent leader queries, body outlines and
+replacement lane choices can use the existing worker pool. Reports and
+validation order stay deterministic.
+
+The first native preload enables one cleanup thread for the episode.
+After a successful graph exchange, it can free one old graph while the
+owner continues. When the slot is busy, disposal runs synchronously.
+Closing joins the thread. No cleanup task can touch the client or
+advance a simulation. The background work trades extra memory and CPU
 contention for a shorter pause on the owner thread. The application must
 retain both the original input and the published network cache for
 checkpoint recovery.

@@ -155,11 +155,18 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 |---|---|
 | Default | Parallel planning, movement and staged lane changing with per-vehicle random draws. |
 | `--psim2.sumo-order` | Single worker in the active-lane order used by the reference sweep. |
-| `--psim2.ordered-parallel --threads 6` | Same ordered movement and lane changes. Independent phases such as planning, link registration, integration and collision detection can use the worker pool. |
+| `--psim2.ordered-parallel --threads 6` | Preserve order-sensitive decisions and the sequential lane-change sweep. Share independent planning, registration, movement, integration and collision tasks. |
 
 Choose one schedule. Ordered movement can be useful when different
 orders at a junction lead to different trajectories. Small steps can
 still execute serially. For native scenes, omit the `psim2.` prefix.
+
+The ordered worker mode splits the active-lane list into independent
+movement ranges. It executes a possible withdrawal of a junction request
+or a read of a live foe's motion at its position in the original sweep.
+Trains, pedestrians, active rerouting, parking, continuous lane changes
+and disconnection-specific timeouts retain serial movement. Other phases
+can still use the pool.
 
 An optional mode aligns selected random draws with SUMO 1.28.0.
 Run from the project root with a built engine and the SUMO Python tools.
@@ -174,8 +181,8 @@ tools/psim2-sumo -c examples/signal/scene.sumocfg --seed 42 \
 `--psim2.reference-random` requires one of the ordered schedules. It
 tracks type and speed-factor sampling for eligible fixed demand, random
 departure lanes, positions and speeds, Krauss and KraussPS dawdling,
-all-way-stop ties and selected junction conflict draws. Planning groups
-lanes sharing one of 64 random streams. Surviving lane IDs keep their
+all-way-stop ties and selected junction conflict draws. Planning and
+movement group lanes sharing one of 64 random streams. Surviving lane IDs keep their
 stream after a graph replacement. Other draws, including those of
 other car-following models, can still follow psim2's own sequences.
 Reconvert the original XML for this mode. The converter can emit
@@ -261,7 +268,7 @@ More threads help when enough lanes are active at the same time to offset synchr
 
 ## How it works
 
-Each time step runs as a sequence of phases separated by barriers: movement planning, junction approach registration, movement, merging, lane changes and insertion. Independent work within a phase runs in parallel, and results are merged in a fixed order. Random draws come from a counter-based hash instead of a shared stream, so the scheduling of worker threads cannot change the result.
+Each step plans movements, registers junction approaches, moves and merges vehicles, changes lanes and admits departures. Workers join before the next phase. The default sampler uses a counter-based hash. In reference mode, a single task consumes each shared stream in the original lane order.
 
 ## Testing
 

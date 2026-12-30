@@ -5,6 +5,7 @@
 #include "net_update.hpp"
 #include "traci.hpp"
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -13,6 +14,53 @@
 #include <unistd.h>
 
 namespace {
+// An opt-in embedded preloader also has a single retirement slot.
+// A retired plan owns the old data after the no-throw graph exchange.
+// It never owns the episode's output streams or its worker pool.
+class RoadCleanup {
+public:
+    RoadCleanup() : worker([this] { run(); }) {}
+    ~RoadCleanup() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            closing = true;
+        }
+        changed.notify_one();
+        worker.join();
+    }
+
+    // No allocation or waiting after the commit. On contention the
+    // owner destroys this plan normally. Never queue another graph.
+    void offer(ps::updates::Preview& plan) noexcept {
+        if (!plan || !mutex.try_lock()) return;
+        std::lock_guard<std::mutex> lock(mutex, std::adopt_lock);
+        if (busy) return;
+        busy = true;
+        pending.swap(plan);
+        changed.notify_one();
+    }
+
+private:
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        while (true) {
+            changed.wait(lock, [&] { return closing || pending; });
+            if (!pending) return;
+            auto old = std::move(pending);
+            lock.unlock();
+            old.reset();
+            lock.lock();
+            busy = false;
+        }
+    }
+    std::mutex mutex;
+    std::condition_variable changed;
+    ps::updates::Preview pending;
+    bool busy = false;
+    bool closing = false;
+    std::thread worker;
+};
+
 struct Episode {
     explicit Episode(const ps::Options& options) : sim(options) {}
     ps::Sim sim;
@@ -20,6 +68,11 @@ struct Episode {
     ps::wire::Writer reply;
     std::string receipt;
     ps::updates::Preview preview;
+    std::unique_ptr<RoadCleanup> cleanup;
+    void clearPreview() {
+        if (cleanup) cleanup->offer(preview);
+        preview.reset();
+    }
     const std::thread::id owner = std::this_thread::get_id();
     const pid_t pid = getpid();
     bool failed = false;
@@ -107,7 +160,7 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         e.failed = true;
         // A command can change vehicle state, load a checkpoint at the
         // very same time and revision, or step. Invalidate before dispatch.
-        e.preview.reset();
+        e.clearPreview();
         e.reply = e.session->dispatch(ps::wire::Reader(data, length));
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
@@ -121,6 +174,7 @@ extern "C" const char* psim2_reserve_network(uint64_t* ticket) noexcept {
     return guarded([&] {
         auto& e = episode();
         if (!ticket || e.failed) throw std::runtime_error("invalid network preload");
+        if (!e.cleanup) e.cleanup = std::make_unique<RoadCleanup>();
         auto request = std::make_unique<ps::updates::NetworkDraft>(e.sim);
         preload.reset();
         std::lock_guard<std::mutex> lock(preload.mutex);
@@ -174,7 +228,9 @@ extern "C" const char* psim2_publish_network_policy(const char* path, const char
             std::lock_guard<std::mutex> lock(preload.mutex);
             draft.swap(preload.ready);
         }
-        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get());
+        ps::updates::Preview retired;
+        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get(), &retired);
+        if (e.cleanup) e.cleanup->offer(retired);
         *result = e.receipt.c_str();
     });
 }
@@ -212,7 +268,7 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
         // A frame never advances the clock or sends a TraCI command.
         // The first observation can allocate continuity counters not in
         // the staged graph. Later full and clipped reads are read-only.
-        if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.preview.reset();
+        if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.clearPreview();
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
         s.frameSegments.resize(s.veh.size());
         const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);

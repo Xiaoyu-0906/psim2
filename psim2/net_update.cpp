@@ -285,7 +285,7 @@ struct RestoreOverrides {
 };
 
 static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot,
-                           bool detailed = true, NetworkDraft* draft = nullptr) {
+                           bool detailed = true, NetworkDraft* draft = nullptr, Preview* retired = nullptr) {
     Preview cached = std::move(slot), plan;
     Limits limits;
     PermissionBatch access;
@@ -312,7 +312,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
             } else {
                 cached.reset();
                 plan = std::make_unique<Prepared>(s, detailed);
-                plan->prepare(s, r, draft);
+                plan->prepare(s, r, s.pool, draft);
             }
         }
         result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed);
@@ -325,6 +325,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (plan && plan->reusable()) slot = std::move(plan);
     } else if (plan) {
         plan->commit(s, state);
+        if (retired) *retired = std::move(plan);
     } else {
         // Only validated, non-throwing stores remain. Both attributes
         // become visible at the same step boundary and share one revision.
@@ -481,10 +482,11 @@ void Sim::openUpdateLogs() {
     }
 }
 
-std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed, NetworkDraft* draft) {
+std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed,
+                             NetworkDraft* draft, Preview* retired) {
     if (request.isLimits() || request.isAccess() || request.isRestore()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
-    auto result = attempt(live, *state, request, slot, detailed, draft);
+    auto result = attempt(live, *state, request, slot, detailed, draft, retired);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
     return result;
 }
