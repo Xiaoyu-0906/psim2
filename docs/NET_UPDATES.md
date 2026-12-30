@@ -629,15 +629,15 @@ the candidate bytes in memory. The engine compares the underlying network
 file byte for byte, checks the revision and requires the same migration
 settings. A lane map also has to match the bytes originally parsed,
 including when two dictionary calls use different temporary paths.
-A full preview can
-serve a summary request. Requesting details after a summary preview
-requires another validation.
+A full preview can serve a summary request. Requesting details after a
+summary preview requires another validation.
 
 In batch mode the plan lives only inside that step's command loop. In
 process, querying the revision, reading vehicle frames or inspecting the
 [committed map](INPROCESS.md#reading-the-live-map) preserves a plan.
 The first vehicle frame also initializes continuity for any new slots
-on the staged graph. The listed scalar view queries keep the preview.
+on the staged graph. Only packets made up entirely of the
+[listed view queries](INPROCESS.md#reading-the-live-map) keep the preview.
 Any other TraCI exchange, a local edit batch or closing the session
 discards the plan. This includes advancing
 time or loading state in the same packet as a shape query. A different

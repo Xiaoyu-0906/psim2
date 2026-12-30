@@ -61,9 +61,11 @@ For a local visualization or controller, `sim.getVehicleFrame()` returns
 one immutable snapshot in a single native call. The caller copies the
 bytes before decoding them. A later step, rewind or close leaves an older
 frame valid. Take the snapshot on the same thread as `simulationStep`.
-The first frame of an epoch initializes continuity counters and discards
-an older road preview. Subsequent full or clipped frame reads can retain
-the preview while the counters and simulation state remain unchanged.
+The first frame of an epoch initializes continuity counters. Full and
+clipped reads both preserve a pending road preview, even on the first
+read. If a new vehicle slot needs a counter, the engine also records
+its projected movement in the staged graph. See [which view queries
+can share a preview](#reading-the-live-map).
 
 ```python
 import libsumo as sim
@@ -202,14 +204,13 @@ local edit, query that lane again on restoration to recover its original
 points. The local set alone cannot describe a structural replacement.
 A map query never advances the simulation.
 
-These queries keep any prepared preview, vehicle reply and position
-cache. This includes the first vehicle observation after a rewind.
-For that first frame, the engine also records the projected change of
-each newly observed vehicle in the draft, including slots outside the
-selected view. Existing segment counters retain their values.
+Map queries preserve a prepared preview, the vehicle reply and cached
+positions. A rewind discards the old preview. A new preview created
+after the rewind survives the first vehicle observation, including
+when the view excludes a vehicle affected by the proposal.
 
 An embedded TraCI packet keeps the preview and frame caches when
-**every** command is a scalar query below, without extra arguments.
+**every** command is a view query below, without extra arguments.
 
 | Domain | View queries |
 |---|---|

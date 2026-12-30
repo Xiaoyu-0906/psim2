@@ -37,7 +37,7 @@
 - Allow a bounded rigid translation of a compatible lane during construction even if a vehicle still references it after a teleport. Preserve separate detector and insertion lanes.
 - Carry unrelated speed and access overrides through a construction lane map. Protect both the source and target of a remapping.
 - Preload lane-change schedules, parallelize independent migration queries and release one retired graph in the background after opting into native preloading.
-- Add explicit `build` and `dryBuild` construction policies. Track physical overlap by vehicle pair and retain observation breaks for moved tails. Read frames between previews after the first observation in an epoch.
+- Add explicit `build` and `dryBuild` construction policies. Track physical overlap by vehicle pair and retain observation breaks for moved tails.
 - Support `precompileNetwork(..., native=True)` for detached native graph preparation. Validate source bytes, edge order, demand classes, revision and current traffic on the owner.
 - Apply speed and access in one revision using `rules` or `setLaneRules`. Retain queued commands and construction contacts in native checkpoint revision 12.
 - Allow a complete lane map for a newly named replacement road under construction. Find a detour before removing an optional future road on a private route, including for a pending departure. Recheck temporary contacts after each publication.
@@ -73,7 +73,7 @@
 - Size replacement tables from the current graph and build validation messages only when a check fails.
 - Read road blocks in live order and buffer only out-of-order or new entries. Stop obsolete in-process requests before converting candidate XML.
 - Let an embedded client precompile a road file in its own thread pool. Only the owner thread can preview or publish a change. Recheck the input at publication.
-- Reuse a successful preview for an adjacent request at the same simulation boundary. Compare the source bytes and discard the plan before a TraCI exchange, including a checkpoint load.
+- Reuse a successful preview at the same simulation boundary after comparing the source bytes and settings. A checkpoint load, a step or a TraCI command outside the [view query list](docs/INPROCESS.md#reading-the-live-map) discards the plan.
 - Preserve the open XML reporting interval for selected unchanged lanes and edges across renumbering and checkpoint restore.
 - Retain variable subscriptions to surviving objects, E1 passages on unchanged roads and signal program recordings. Reject the removal of a subscribed target and validate the loop index when restoring a checkpoint.
 - Count visible vehicle IDs without sorting the loaded population. Filter by current state before sorting the ID list.
