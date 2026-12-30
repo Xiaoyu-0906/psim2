@@ -144,7 +144,42 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 
 ## Agreement with SUMO
 
-For fixed vehicle demand, `--psim2.sumo-order` also follows SUMO 1.28's
+### Scheduling and random draws
+
+| Launcher mode | Execution |
+|---|---|
+| Default | Parallel planning, movement and staged lane changing with per-vehicle random draws. |
+| `--psim2.sumo-order` | Single worker in the active-lane order used by the reference sweep. |
+| `--psim2.ordered-parallel --threads 6` | Same ordered movement and lane changes. Independent phases such as planning, link registration, integration and collision detection can use the worker pool. |
+
+Choose one schedule. Ordered movement can be useful when different
+orders at a junction lead to different trajectories. Small steps can
+still execute serially. For native scenes, omit the `psim2.` prefix.
+
+An optional mode aligns selected random draws with SUMO 1.28.0.
+Run from the project root with a built engine and the SUMO Python tools.
+
+```sh
+mkdir -p work
+tools/psim2-sumo -c examples/signal/scene.sumocfg --seed 42 \
+    --psim2.ordered-parallel --threads 6 --psim2.reference-random \
+    --fcd-output work/ordered.xml
+```
+
+`--psim2.reference-random` requires one of the ordered schedules. It
+tracks type and speed-factor sampling for eligible fixed demand, random
+departure lanes, positions and speeds, Krauss and KraussPS dawdling,
+all-way-stop ties and selected junction conflict draws. Planning groups
+lanes sharing one of 64 random streams. Surviving lane IDs keep their
+stream after a graph replacement. Other draws, including those of
+other car-following models, can still follow psim2's own sequences.
+Reconvert the original XML for this mode. The converter can emit
+`DEMANDDRAW` records that preserve the ordering of type and speed draws.
+Runtime-generated flows, scaled demand, route distributions and triggered
+departures can prevent reconstruction of the parsing sequence.
+[Native checkpoints](docs/STATE.md) retain the generator states.
+
+For fixed vehicle demand, the two ordered schedules also follow SUMO 1.28's
 order of vehicle-type draws. The converter records when routes are read,
 including look-ahead into independent files and flow definitions that
 consume a draw before any vehicle leaves. New scenes store the ordering
@@ -152,13 +187,18 @@ in `TYPEORDER` rows. The engine uses the run's seed, so a cached scene can
 be used with different seeds. Native users select `--sumo-order` and
 `--sumo-seed` (default 23423).
 
-This path requires fixed speed factors, unscaled demand, explicit vehicles
+The `TYPEORDER` path requires fixed speed factors, unscaled demand, explicit vehicles
 or pre-expanded fixed flows, with no person demand, triggered vehicles or
 route distributions. The ordinary parallel mode and scenes without this
 ordering retain the per-vehicle sampler. Reconvert XML to obtain the new
 metadata. Keep the original scene for existing checkpoint fingerprints.
 Use `probabilities` on `vTypeDistribution`. The previous `probs` spelling
 is accepted if the SUMO attribute is absent.
+
+For stepwise comparisons, `tools/sumotest.py --ordered-parallel N`
+forces worker regions even on small inputs. Add `--reference-random` for
+the supported draws or `--check-signals` to require nonempty matching
+signal transitions. Keep these separate from statistical sampling.
 
 The stochastic comparisons measure distributions across runs. Fixed-demand comparisons also check individual vehicles. Equal seed numbers do not synchronize the two random generators, so each run counts as one sample and the two engines are compared as independent groups. [statcheck](tools/statcheck/README.md) reports psim2 minus SUMO with a Welch 95% interval. A measure counts as equivalent when its 90% interval lies strictly inside ±max(one SUMO sample standard deviation, 1% of the absolute SUMO mean), with the margin estimated from the observed runs. Constants that are identical in both engines are counted separately.
 

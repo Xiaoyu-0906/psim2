@@ -48,6 +48,8 @@ def registry():
     options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", "false", "psim2"),
                 Option("psim2.net-updates", "FILE", "", "launcher", "", "psim2"),
                 Option("psim2.lc-color", "BOOL", "", "engine", "false", "psim2", "lc-color"),
+                Option("psim2.ordered-parallel", "BOOL", "", "engine", "false", "psim2", "ordered-parallel"),
+                Option("psim2.reference-random", "BOOL", "", "both", "false", "psim2", "reference-random"),
                 Option("psim2.sumo-order", "BOOL", "", "engine", "false", "psim2", "sumo-order")]
     return {alias: opt for opt in options for alias in [opt.name] + opt.aliases.split()}
 
@@ -466,8 +468,11 @@ def option_errors(v):
         yield "--end must be at least --begin or -1 for an open-ended run."
     if float(v.get("device.rerouting.adaptation-interval", 0)) < 0:
         yield "Negative value for device.rerouting.adaptation-interval!"
-    if v.get("psim2.lc-color") == v.get("psim2.sumo-order") == "true":
-        yield "conflicting lane change schedules: choose either --psim2.lc-color or --psim2.sumo-order."
+    schedules = ("psim2.lc-color", "psim2.sumo-order", "psim2.ordered-parallel")
+    if sum(v.get(name) == "true" for name in schedules) > 1:
+        yield "conflicting lane change schedules: choose one of " + ", ".join("--" + name for name in schedules)
+    if v.get("psim2.reference-random") == "true" and not any(v.get(name) == "true" for name in schedules[1:]):
+        yield "--psim2.reference-random requires --psim2.sumo-order or --psim2.ordered-parallel"
     if not 0 <= int(v.get("remote-port", 0)) <= 65535:
         yield "--remote-port outside [0, 65535]"
     sublanes = float(v.get("lateral-resolution", -1)) > 0

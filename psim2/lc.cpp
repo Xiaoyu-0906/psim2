@@ -475,13 +475,19 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
     }
     std::vector<int>& schedPos = lcSchedPos;
     std::vector<std::vector<int>>& sched = lcSched;
-    for (const std::vector<int>& todo : sched) {
+    const bool sweep = opt.sumoOrder ||
+        (opt.sumoMode && !opt.lcColor && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor);
+    for (auto& todo : sched) {
         for (int e : todo) {
             schedPos[e] = -1;
         }
+        if (sweep) todo.clear();
     }
-    sched.clear();
-    if (opt.sumoOrder || (opt.sumoMode && !opt.lcColor && !opt.lcLevels && !opt.lcSingle && !opt.lcDynColor)) {
+    if (!sweep) sched.clear();
+    if (sweep) {
+        // Reuse each stage's storage. In SUMO order each occupied edge
+        // would otherwise allocate a new one-element vector on every step.
+        int stages = 0;
         // SUMO 1.28 MSEdgeControl::changeLanes visits newly activated lanes
         // first. Preserve this order among neighbouring edges, even in
         // parallel: a lane changer may move a leader's rear on another edge.
@@ -491,7 +497,7 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
                 break;
             }
             if (schedPos[e] < 0) {
-                int stage = (int)sched.size();
+                int stage = stages;
                 if (!opt.sumoOrder) {
                     stage = 0;
                     for (int g : lcNbr[e]) {
@@ -499,10 +505,12 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
                     }
                 }
                 if (stage == (int)sched.size()) sched.emplace_back();
+                stages = std::max(stages, stage + 1);
                 schedPos[e] = stage;
                 sched[stage].push_back(e);
             }
         }
+        sched.resize(stages);
     } else if (!opt.lcLevels && !opt.lcSingle) {
         // stages by color: each stage reads the edges of earlier stages as published,
         // the others as they were before the phase. The edges with vehicles come from
@@ -769,9 +777,7 @@ void Sim::changeLanes(const std::vector<int>* occupied) {
         lcStageEdges += (long long)todo.size();
     }
     kview = nullptr;
-    for (int l : lcToAdd) {
-        activeList.insert(activeList.begin(), l);
-    }
+    activeList.insert(activeList.begin(), lcToAdd.rbegin(), lcToAdd.rend());
     lcToAdd.clear();
 }
 

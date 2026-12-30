@@ -1,6 +1,7 @@
 """Run SUMO's official texttest cases (sumo-src/tests/sumo/...) with SUMO and psim2.
 
-Usage: sumotest.py TESTDIR [TESTDIR ...] [--keep-sigma] [--parallel] [--derandomize] [--stats N]
+Usage: sumotest.py TESTDIR [TESTDIR ...] [--keep-sigma] [--parallel | --ordered-parallel N]
+                   [--derandomize] [--reference-random] [--check-signals] [--stats N]
 
 TESTDIR is relative to sumo-src/tests/sumo (e.g. junction_model/junction_type/zipper/3links)
 or a directory containing tests (all leaf tests below it are run). Like texttest, the
@@ -23,6 +24,7 @@ removed (PSIM2_KEEP=1 keeps them), the other large outputs of differing tests co
 import argparse
 import csv
 import gzip
+import itertools
 import math
 import os
 import re
@@ -261,7 +263,7 @@ class Prepared:
 EXTRA_OPTIONS = []
 
 
-def prepare(test, work, keep_sigma=True, derand=False):
+def prepare(test, work, keep_sigma=True, derand=False, reference_random=False):
     """copy the inputs into work and translate the options; returns Prepared or an error string"""
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
@@ -509,6 +511,8 @@ def prepare(test, work, keep_sigma=True, derand=False):
             "--full-net"] + p.conv
     if "add" in p.files:
         conv += ["--additional", p.files["add"]]
+    if reference_random:
+        conv.append("--reference-random")
     r = subprocess.run(conv, cwd=work, capture_output=True, text=True)
     if r.returncode != 0:
         diagnostic = (r.stderr.strip() or r.stdout.strip()).splitlines()
@@ -546,17 +550,76 @@ def last_line(r):
 SKIP_TESTS = {"extended/stops/stress": "load test (output too large)"}
 
 
-def run_test(test, keep_sigma, parallel, derand):
+def record_switches(work, command):
+    # Keep the additional file at the same depth as the other inputs.
+    filename = "psim2-observe-switches.add.xml"
+    with open(os.path.join(work, filename), "x", encoding="utf-8") as f:
+        f.write('<additional><timedEvent type="SaveTLSSwitchStates" dest="S/observed-tls.xml"/></additional>\n')
+    for flag in ("-a", "--additional-files", "--additional"):
+        if flag in command:
+            command[command.index(flag) + 1] += "," + filename
+            break
+    else:
+        command.extend(["-a", filename])
+
+
+def signal_steps(stream):
+    """Group by step. Controllers changing at the same time can be written in any order."""
+    elements = ET.iterparse(stream, events=("start", "end"))
+    _, root = next(elements)
+    if root.tag != "tlsStates":
+        raise ValueError("expected a tlsStates document")
+    when, rows = None, {}
+    for event, el in elements:
+        if event != "end" or el is root:
+            continue
+        if el.tag != "tlsState" or not {"time", "id", "phase", "state", "programID"} <= el.attrib.keys():
+            raise ValueError("missing signal attributes or unexpected tag")
+        t = float(el.get("time"))
+        if not math.isfinite(t) or (when is not None and t < when):
+            raise ValueError("invalid switch time")
+        if rows and t != when:
+            yield when, rows
+            rows = {}
+        when = t
+        name = el.get("id")
+        if name in rows:
+            raise ValueError(f"duplicate switch for {name} at {when}")
+        rows[name] = {k: v for k, v in el.attrib.items() if k != "time"}
+        root.clear()
+    if rows:
+        yield when, rows
+
+
+def compare_switches(work):
+    files = [os.path.join(work, part, "observed-tls.xml") for part in ("S", "P")]
+    count = 0
+    with open(files[0], "rb") as left, open(files[1], "rb") as right:
+        for a, b in itertools.zip_longest(signal_steps(left), signal_steps(right)):
+            if a is None or b is None or a[0] != b[0]:
+                raise ValueError(f"different event times {a and a[0]} and {b and b[0]}")
+            if a[1] != b[1]:
+                key = next(k for k in sorted(a[1].keys() | b[1].keys()) if a[1].get(k) != b[1].get(k))
+                raise ValueError(f"signal {key} at {a[0]}: {a[1].get(key)} vs {b[1].get(key)}")
+            count += len(a[1])
+    if not count:
+        raise ValueError("no signal states observed")
+    return count
+
+
+def run_test(test, keep_sigma, parallel, derand, *, reference_random=False, ordered_workers=None, check_signals=False):
     rel = os.path.relpath(test, TESTS)
     if rel in SKIP_TESTS:
         return rel, "SKIP " + SKIP_TESTS[rel]
     work = os.path.join(WORK, rel)
-    p = prepare(test, work, keep_sigma, derand)
+    p = prepare(test, work, keep_sigma, derand, reference_random)
     if isinstance(p, str):
         return rel, p
     note = (" [unhandled: %s]" % " ".join(p.unhandled)) if p.unhandled else ""
     os.makedirs(os.path.join(work, "S"))
     os.makedirs(os.path.join(work, "P"))
+    if check_signals:
+        record_switches(work, p.sumo)
     fcd_opts = ["--fcd-output", "S/fcd.xml.gz", "--no-warnings", "true"]
     if "--lateral-resolution" in p.psim or "--lanechange.duration" in p.psim:
         fcd_opts += ["--fcd-output.attributes", "location,posLat"]  # (the lateral positions are compared as well)
@@ -576,8 +639,14 @@ def run_test(test, keep_sigma, parallel, derand):
     sumo_failed = r.returncode != 0
     sumo_error = first_error(r) if sumo_failed else None
     ps = [PSIM2_BIN, "scenario.psim2", "--fcd", "--gzip", "--out", "P/"] + p.psim
-    if not parallel:
+    if ordered_workers is not None:
+        ps += ["--ordered-parallel", "--threads", str(ordered_workers), "--parallel-min-vehicles", "0"]
+    elif not parallel:
         ps.append("--sumo-order")
+    if reference_random:
+        ps.append("--reference-random")
+    if check_signals:
+        ps.extend(["--measurement", "kind=SaveTLSSwitchStates\tid=\tfile=P/observed-tls.xml"])
     if p.blocks:
         ps.append("--railsignal-block-output")
     if p.deadlocks:
@@ -617,6 +686,13 @@ def run_test(test, keep_sigma, parallel, derand):
         diff = compare_xml(work, name, root) if flag else ""
         if diff:
             result = result.replace("differing steps reported: 0", "fcd steps differing: 0") + " | %s differ: %s" % (what, diff)
+    if check_signals:
+        try:
+            count = compare_switches(work)
+            result += f" | {count} signal states matched"
+        except (OSError, ValueError, ET.ParseError) as exc:
+            result = result.replace("differing steps reported: 0", "fcd steps differing: 0")
+            result += f" | signal comparison failed: {exc}"
     tidy_outputs(work, "differing steps reported: 0" in result)
     return rel, result
 
@@ -757,7 +833,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tests", nargs="+")
     ap.add_argument("--keep-sigma", action="store_true")
-    ap.add_argument("--parallel", action="store_true")
+    schedules = ap.add_mutually_exclusive_group()
+    schedules.add_argument("--parallel", action="store_true")
+    schedules.add_argument("--ordered-parallel", type=int, metavar="N", help="ordered movement and N workers")
+    ap.add_argument("--reference-random", action="store_true", help="reproduce supported SUMO simulation draws")
+    ap.add_argument("--check-signals", action="store_true", help="require matching nonempty road signal transitions")
     ap.add_argument("--derandomize", action="store_true")
     ap.add_argument("--stats", type=int, default=0, help="randomness on: compare N SUMO seeds with N psim2 seeds")
     ap.add_argument("--add-options", default="", help="SUMO options appended to every test (e.g. '--step-method.ballistic')")
@@ -765,6 +845,12 @@ def main():
                     help="root of the SUMO v1_28_0 tests/sumo tree")
     ap.add_argument("--expect-count", type=int, help="require exactly this many unique cases")
     a = ap.parse_args()
+    if a.ordered_parallel is not None and a.ordered_parallel < 1:
+        ap.error("--ordered-parallel requires a positive worker count")
+    if a.reference_random and a.parallel:
+        ap.error("--reference-random needs ordered movement")
+    if a.stats and (a.ordered_parallel is not None or a.reference_random or a.check_signals):
+        ap.error("stepwise switches, ordered workers and reference draws require a stepwise comparison")
     TESTS = os.path.realpath(a.sumo_tests)
     EXTRA_OPTIONS.extend(shlex.split(a.add_options))
     tests = []
@@ -789,7 +875,8 @@ def main():
         if a.stats:
             rel, result = run_stats(t, a.stats)
         else:
-            rel, result = run_test(t, a.keep_sigma, a.parallel, a.derandomize)
+            rel, result = run_test(t, a.keep_sigma, a.parallel, a.derandomize, reference_random=a.reference_random,
+                                   ordered_workers=a.ordered_parallel, check_signals=a.check_signals)
         print("%-70s %s" % (rel, result), flush=True)
         matched = result.startswith("expected error matched:")
         exact = result.startswith("compared ") and "differing steps reported: 0" in result

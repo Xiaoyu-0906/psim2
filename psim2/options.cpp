@@ -122,7 +122,8 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--gzip") o.gzip = true;
         else if (a == "--deterministic-speedfactor") o.deterministicSpeedFactor = true;
         else if (a == "--trace") o.trace = next();
-        else if (a == "--sumo-order") o.sumoOrder = true;
+        else if (a == "--sumo-order" || a == "--ordered-parallel") o.sumoOrder = true;
+        else if (a == "--reference-random") o.referenceRandom = true;
         else if (a == "--step-method.ballistic") {
             ps::BALLISTIC = true;
             if (i + 1 < argc) {
@@ -283,9 +284,18 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
     if (o.adaptInterval < 0) {
         throw std::runtime_error("Negative value for device.rerouting.adaptation-interval!");
     }
+    if (o.referenceRandom && !o.sumoOrder)
+        throw std::runtime_error("--reference-random requires --sumo-order or --ordered-parallel");
     if (o.sumoOrder) {
-        if (o.lcColor) throw std::runtime_error("conflicting lane change schedules");
-        o.threads = 1;  // validation mode: SUMO's sequential processing order
+        const auto supplied = [&](const char* name) {
+            return std::any_of(o.given.begin(), o.given.end(), [name](const auto& arg) { return arg.front() == name; });
+        };
+        const bool workers = supplied("--ordered-parallel");
+        if (o.lcColor || (workers && (supplied("--sumo-order") || o.lcSingle || o.lcLevels || o.lcDynColor)))
+            throw std::runtime_error("conflicting lane change schedules");
+        // Both modes serialize execution and lane decisions in active-lane
+        // order. Only the new mode dispatches the independent phases.
+        if (!workers) o.threads = 1;
     }
     if (o.sumoMode) {
         o.lcOutput = !o.xmlChangePath.empty();

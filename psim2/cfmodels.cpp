@@ -1253,11 +1253,14 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
         case CFM::KRAUSS_PS: {
             const double sigma = t.cfp[K_SIGMA_MINOR] != t.sigma && passingMinor(v) ? t.cfp[K_SIGMA_MINOR] : t.sigma;
             const Time dawdleStep = (Time)t.cfp[K_DAWDLE_STEP];
-            const double rnd = rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
+            const auto random = [&]() {
+                if (replay) return BALLISTIC && vMax < 0 ? 0. : replay->lane(k.lane);
+                return rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
+            };
             if (dawdleStep > DELTA_T) {
                 CFVars* vars = cfv(v);
                 if (now % dawdleStep == vars->updateOffset) {
-                    const double vD = std::max(vMin, cf::dawdle2(t, vMax, sigma, rnd));
+                    const double vD = std::max(vMin, cf::dawdle2(t, vMax, sigma, random()));
                     const double a1 = SPEED2ACCEL(vMax - oldV);
                     const double a2 = SPEED2ACCEL(vD - vMax);
                     const double accelMax = (laneVehMaxSpeed(k.lane, v) - oldV) / STEPS2TIME(dawdleStep);
@@ -1268,7 +1271,7 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
                     vNext = std::max(vMin, std::min(vMax, oldV + ACCEL2SPEED(accel)));
                 }
             } else {
-                vNext = std::max(vMin, cf::dawdle2(t, vMax, sigma, rnd));
+                vNext = std::max(vMin, cf::dawdle2(t, vMax, sigma, random()));
             }
             break;
         }

@@ -7,6 +7,8 @@
 #include "traci.hpp"
 #include "native_csv.hpp"
 #include <filesystem>
+#include <locale>
+#include <sstream>
 #include <set>
 #include <utility>
 #include <zlib.h>
@@ -27,8 +29,10 @@ constexpr uint32_t combinedRevision = 7;
 constexpr uint32_t signalObservationRevision = 8;
 constexpr uint32_t permissionRevision = 9;
 constexpr uint32_t controlRevision = 10;
+constexpr uint32_t randomRevision = 11;
 
 uint32_t revision(const Sim& s) {
+    if (s.replay) return randomRevision;
     if (!s.programSchedules.empty() || !s.sensors.switches.empty()) return controlRevision;
     for (const auto& r : s.tlsRT) if (r.switchAdjustment) return controlRevision;
     for (const auto& entry : s.client.inactivePrograms)
@@ -140,6 +144,36 @@ void history(Codec& a, Sim& s, const Sim* live) {
     require(sources == expected, "future network or mapping has changed");
 }
 
+void referenceState(Codec& a, Sim& s) {
+    if (a.loading()) s.replay = std::make_unique<OrderedRandom>(s.opt.sumoSeed);
+    auto& rng = *s.replay;
+    a(rng.streams.byLane, rng.streams.next);
+    require(rng.streams.byLane.size() == s.net.lanes.size() && rng.streams.next < rng.streamCount,
+            "invalid lane stream table");
+    for (auto group : rng.streams.byLane) require(group < rng.streamCount, "invalid random stream");
+    // Persist standard generator text, never implementation-specific
+    // object memory. Worker scratch and thread count are local to the run.
+    auto transfer = [&](std::mt19937& engine) {
+        std::string data;
+        if (!a.loading()) {
+            std::ostringstream buffer;
+            buffer.imbue(std::locale::classic());
+            require(bool(buffer << engine), "could not save random stream");
+            data = buffer.str();
+        }
+        a(data);
+        if (a.loading()) {
+            std::istringstream buffer(data);
+            buffer.imbue(std::locale::classic());
+            require(bool(buffer >> engine), "invalid random stream");
+            require((buffer >> std::ws).eof(), "trailing random stream data");
+        }
+    };
+    transfer(rng.parser);
+    transfer(rng.global);
+    for (auto& engine : rng.driving) transfer(engine);
+}
+
 void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t magic = 0x5053494d, version = revision(s);
     static_assert(sizeof(int) == 4 && sizeof(size_t) == 8 && sizeof(Time) == 8 && sizeof(double) == 8);
@@ -148,11 +182,12 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > controlRevision) {
+    if (version < sceneRevision || version > randomRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(controlRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(randomRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
+    require((version == randomRevision) == s.opt.referenceRandom, "reference random mode differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
     visitOptions([&](auto member) { a(s.opt.*member); });
     visitSim([&](auto member) { a(s.*member); }, &a);
@@ -238,6 +273,10 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
         if (a.loading()) s.refreshProgramEvent();
     }
     if (hasNetwork) history(a, s, live);
+    if (version == randomRevision) {
+        require(s.opt.sumoOrder, "reference random mode needs ordered movement");
+        referenceState(a, s);
+    }
     require(version != controlRevision || revision(s) == controlRevision, "missing schedule or switch state");
     require(version != permissionRevision || (hasNetwork && revision(s) == permissionRevision),
             "missing scheduled permission change");
@@ -378,6 +417,11 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
     for (const auto& option : run.given) given.insert(option.front());
     const uint64_t seed = saved.seed;
     const int sumoSeed = saved.sumoSeed;
+    if (x.replay) {
+        require((!given.count("--seed") || run.seed == seed) &&
+                (!given.count("--sumo-seed") || run.sumoSeed == sumoSeed),
+                "reference random seed differs from saved run");
+    }
     auto take = [&](const char* name, auto member) {
         if (given.count(name)) saved.*member = run.*member;
     };
@@ -507,6 +551,7 @@ void commit(Sim& s, Sim& x) noexcept {
     auto& m = s.sensors;
     m.signals.swap(x.sensors.signals);
     s.programSchedules.swap(x.programSchedules);
+    s.replay.swap(x.replay);
     exchangeValue(s.nextProgramEvent, x.nextProgramEvent);
     m.switches.swap(x.sensors.switches);
     m.means.swap(x.sensors.means);
@@ -521,6 +566,8 @@ void commit(Sim& s, Sim& x) noexcept {
     // changeLanes sizes the pending queues when rebuilding its edge index.
     // A reset to step zero may have no queues yet, even on the same graph.
     s.lcSched.clear();
+    s.executionSlot.clear();
+    s.executionOrder.clear();
     s.lcSchedPos.clear();
     s.lcEdgeMark.clear();
     s.lcWork.clear();

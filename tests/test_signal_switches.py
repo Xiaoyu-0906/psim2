@@ -57,6 +57,16 @@ class SwitchOutput(unittest.TestCase):
                       self.run_cmd([LAUNCHER, "-n", "net.xml", "-a", self.extra, "-e", 104, "--step-length", 0.5,
                                     "--load-state", "cut.xml"], fail=True))
 
+    def test_native_empty_demand_with_explicit_horizon(self):
+        import sys
+        self.run_cmd([sys.executable, ROOT / "tools/psim2scen.py", "net.xml", "", "scene.psim2", "--full-net"])
+        basic = [ROOT / "psim2/psim2", "scene.psim2", "--end", "65", "--out", "./"]
+        self.run_cmd(basic)
+        self.assertIn("steps 1\n", (self.d / "summary.txt").read_text())
+        self.run_cmd([*basic, "--measurement", "kind=SaveTLSSwitchStates\tid=B1\tfile=states.xml"])
+        self.assertIn("steps 65\n", (self.d / "summary.txt").read_text())
+        self.assertEqual([float(r[1]["time"]) for r in rows(self.d / "states.xml")][:3], [0, 3, 6])
+
     def test_escape_names(self):
         net = ET.parse(self.d / "net.xml")
         net.find("tlLogic/phase").set("name", 'A & "B"')

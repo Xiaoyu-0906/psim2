@@ -77,6 +77,7 @@ struct Prepared {
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
     std::vector<int> sensorLanes;
+    OrderedRandom::LaneStreams streams;
     std::ostringstream vehicles, gaps, repairs, retired;
     void prepare(const Sim& live, const NetworkRequest& request);
     void commit(Sim& live, NetworkUpdates& state) noexcept;

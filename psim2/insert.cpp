@@ -833,7 +833,7 @@ bool Sim::tryInsert(int v) {
         // RandHelper::getRandomFrom(allowedLanes(vclass)), drawn per insertion attempt
         const std::vector<int> allowed = net.allowedLanesOf(e, x.vclass);
         if (!allowed.empty()) {
-            lane = allowed[(size_t)(rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEPARTLANE) * allowed.size())];
+            lane = allowed[replay ? replay->pick(allowed.size()) : (size_t)(rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEPARTLANE) * allowed.size())];
         }
     } else if (x.departLane == DL_ALLOWED) {
         // ALLOWED_FREE: the free lane among those that lead to the next route edge
@@ -920,7 +920,8 @@ bool Sim::tryInsert(int v) {
             patchSpeed = false;
             break;
         case DS_RANDOM:
-            speed = std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEPARTSPEED) * vMax * 100.) / 100.;
+            speed = replay ? std::round(replay->departure() * vMax * 10000.) / 10000. :
+                    std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEPARTSPEED) * vMax * 100.) / 100.;
             patchSpeed = true;
             break;
         case DS_MAX:
@@ -961,12 +962,14 @@ bool Sim::tryInsert(int v) {
             pos = x.departPos < 0 ? x.departPos + laneLength : x.departPos;
             break;
         case DP_RANDOM:
-            pos = std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16, RP_DEPARTPOS) * laneLength * 100.) / 100.;
+            pos = replay ? std::round(replay->departure() * laneLength * 10000.) / 10000. :
+                  std::round(rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16, RP_DEPARTPOS) * laneLength * 100.) / 100.;
             break;
         case DP_RANDOM_FREE:
             // a few random positions, then the free position
             for (int i = 0; i < 10 && !ok; ++i) {
-                const double rpos = rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16 + i, RP_DEPARTPOS) * laneLength;
+                const double rpos = (replay ? replay->departure() :
+                    rand01(opt.seed, (uint64_t)v, (uint64_t)step * 16 + i, RP_DEPARTPOS)) * laneLength;
                 insertionPosLat = departPosLatOf(v, lane, i + 1);  // (could be random as well)
                 ok = isInsertionSuccess(v, lane, speed, rpos, patchSpeed, false);
             }

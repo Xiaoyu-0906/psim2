@@ -357,6 +357,7 @@ void readXml(Sim& s, const std::string& data, const std::string& path) {
         return;
     }
     check(s.delaySignals.empty(), "a SUMO snapshot lacks delay detector history");
+    check(!s.replay, "reference random mode requires a native checkpoint");
     check(!s.netUpdates, "cannot bind a foreign snapshot to network updates");
     Options options = s.opt;
     options.threads = 1;

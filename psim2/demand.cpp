@@ -151,6 +151,11 @@ void Sim::addVehicle(Veh x, int type, const std::string& speedFactor) {
         x.speedFactor = sceneNumber(speedFactor);
     } else if (opt.deterministicSpeedFactor) {
         x.speedFactor = types[type].speedFactorMean;
+    } else if (replay && !replay->samples.empty()) {
+        x.speedFactor = replay->samples.at(v).speed;
+    } else if (replay) {
+        const auto& t = types[type];
+        x.speedFactor = replay->speedFactor(t.speedFactorMean, t.speedFactorDev, t.speedFactorMin, t.speedFactorMax);
     } else {
         x.speedFactor = sampleSpeedFactor(types[type], opt.seed, v, RP_SPEEDFACTOR);
     }
@@ -194,11 +199,44 @@ int Sim::resolveRoute(const std::string& id, uint64_t a, uint64_t b) const {
     return drawFrom(it->second, rand01(opt.seed, a, b, RP_ROUTEDIST));
 }
 
+void Sim::prepareDemandDraw(const std::vector<std::string>& row, size_t count) {
+    if (row.size() != 4 || (row[3] != "0" && row[3] != "1"))
+        throw std::runtime_error("expected a vehicle slot, type and speed draw flag");
+    if (replay->samples.empty()) replay->samples.resize(count);
+    // Parsing the definition of a flow already samples a distributed
+    // type. A vehicle samples that type first, then its own speed factor.
+    const auto found = typeIdx.find(row[2]);
+    const int type = found == typeIdx.end()
+        ? drawFrom(sceneId(typeDists, row[2], "type distribution"), OrderedRandom::draw(replay->parser))
+        : found->second;
+    const auto& t = types.at(type);
+    const double speed = row[3] == "0" ? -1 :
+        replay->speedFactor(t.speedFactorMean, t.speedFactorDev, t.speedFactorMin, t.speedFactorMax);
+    if (row[1] == "-") return;  // flow registration or a preloaded future vehicle
+    const size_t slot = sceneInteger<size_t>(row[1], "vehicle slot");
+    if (slot >= count || replay->samples[slot].type >= 0)
+        throw std::runtime_error("invalid or duplicate demand draw slot");
+    replay->samples[slot] = {type, speed};
+}
+
 void Sim::parseVehicleLine(const std::vector<std::string>& tok, double typeDraw) {
     Veh x;
     x.id = tok[1];
-    const int type = typeDraw < 0 ? resolveType(tok[2], veh.size(), 0)
-        : drawFrom(sceneId(typeDists, tok[2], "type distribution"), typeDraw);
+    int type;
+    if (replay && !replay->samples.empty()) {
+        const auto& sample = replay->samples.at(veh.size());
+        type = sample.type;
+        const auto group = typeDists.find(tok[2]);
+        if (type < 0 || (types.at(type).id != tok[2] &&
+                (group == typeDists.end() || std::none_of(group->second.begin(), group->second.end(),
+                [type](const auto& member) { return member.first == type && member.second > 0; }))))
+            throw std::runtime_error("inconsistent demand draw type");
+        if ((tok.size() > 9 && tok[9] != "-") != (sample.speed < 0))
+            throw std::runtime_error("inconsistent speed factor draw");
+    } else {
+        type = typeDraw < 0 ? resolveType(tok[2], veh.size(), 0)
+            : drawFrom(sceneId(typeDists, tok[2], "type distribution"), typeDraw);
+    }
     x.route = resolveRoute(tok[3], veh.size(), 0);
     if (tok[4] == "triggered" || tok[4] == "split") {
         x.departSplit = tok[4] == "split";

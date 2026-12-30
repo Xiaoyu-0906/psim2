@@ -11,7 +11,7 @@
 //    drive items in vehicle order instead of being written into shared maps
 //  * cross-edge side effects of lane changing are sent as messages and
 //    applied in a fixed order
-//  * random numbers are counter based (see common.hpp)
+//  * random numbers are counter based by default (see common.hpp)
 #pragma once
 
 #include <array>
@@ -25,6 +25,7 @@
 #include <unordered_map>
 
 #include "cf.hpp"
+#include "ordered_random.hpp"
 #include "traci_constants.hpp"
 #include "vehicle_control.hpp"
 #include "net.hpp"
@@ -854,6 +855,7 @@ struct Options {
     bool deadlockOutput = false;         // deadlocks.xml (SUMO deadlock-output)
     bool railsignalVehicleOutput = false;  // railsignal_vehicles.xml (SUMO railsignal-vehicle-output)
     bool sumoOrder = false;
+    bool referenceRandom = false;
     bool lcColor = false;  // use the native static coloring in SUMO mode
     bool lcLevels = false;  // lane changing in stages by edge level (downstream first)
     bool lcSingle = false;  // lane changing in one stage (fastest, neighbouring edges may act on stale partial occupants)
@@ -1129,6 +1131,7 @@ public:
     void observeWaiting();
 
     Options opt;
+    std::unique_ptr<OrderedRandom> replay;
     const Options started;  // as given to this run (opt also holds the settings of a loaded state)
     Network net;
     std::vector<VType> types;
@@ -1153,6 +1156,7 @@ public:
     std::unordered_map<std::string, std::vector<std::pair<int, double>>> routeDists;
     int resolveRoute(const std::string& id, uint64_t a, uint64_t b) const;
     int resolveType(const std::string& id, uint64_t a, uint64_t b) const;
+    void prepareDemandDraw(const std::vector<std::string>& row, size_t count);
     void parseVehicleLine(const std::vector<std::string>& tok, double typeDraw);
     void parseFlowLine(const std::vector<std::string>& tok);
     void parseStopLine(const std::vector<std::string>& tok);
@@ -1244,6 +1248,9 @@ public:
     std::vector<int> insertFailedLanes;
     std::vector<int> insertFailedOnEdge;  // failed lanes per edge (current step)
     std::vector<int> activeLanes;    // lanes with vehicles (sorted)
+    // Scratch for the SUMO movement sweep. Every populated slot is
+    // consumed once and cleared before executing any lane.
+    std::vector<int> executionSlot, executionOrder;
     std::vector<char> laneActive;
     std::vector<std::vector<int>> scanChunks;
     void collectOccupiedLanes(std::vector<int>& out);

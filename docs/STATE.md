@@ -128,6 +128,15 @@ repeated assignments such as 2, 8, 2 m/s.
   Extend state_fields.inc and bump the archive revision when changing the
   persisted schema. Include a cross-process cut in the regression tests.
 
+## Reference random streams
+
+With `--psim2.reference-random`, native checkpoints store the parsing,
+departure and 64 driving generators plus the lane-to-stream assignments.
+The extension starts at archive revision 11. Use the same reference
+random setting, seed and converted demand when loading. Both ordered
+schedules can resume a cut with a different worker count. A plain SUMO
+state lacks the native stream assignments and cannot initialize this mode.
+
 ## SUMO interchange
 
 SUMO can read the public micro snapshot in the same file. For the reverse

@@ -493,4 +493,6 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--psim2.allow-unsupported` |  | BOOL | Launcher |
 | `--psim2.net-updates` |  | FILE | Launcher |
 | `--psim2.lc-color` |  | BOOL | Engine |
+| `--psim2.ordered-parallel` |  | BOOL | Engine |
+| `--psim2.reference-random` |  | BOOL | Engine and converter |
 | `--psim2.sumo-order` |  | BOOL | Engine |

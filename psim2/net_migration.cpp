@@ -1260,6 +1260,19 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
         edit.target = target;
     }
     guardCommitments(live, m);
+    if (live.replay) {
+        // A new lane can shift the numeric indices of unrelated roads.
+        // Retain stream ownership by stable lane ID and stage the entire
+        // replacement index without consuming any random numbers.
+        const auto& oldStreams = live.replay->streams;
+        streams.next = oldStreams.next;
+        streams.byLane.reserve(s.net.lanes.size());
+        for (const auto& lane : s.net.lanes) {
+            auto it = live.net.laneIdx.find(lane.id);
+            if (it == live.net.laneIdx.end()) streams.append();
+            else streams.byLane.push_back(oldStreams.byLane.at(it->second));
+        }
+    }
     if (live.netUpdates) departureIDs = live.netUpdates->departureIDs;
     s.types = live.types;
     s.veh = live.veh;
@@ -1286,6 +1299,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         for (const auto& [lane, limit] : speedChanges) s.setLaneSpeed(lane, limit, false);
     } else if (!unchanged) {
         swap(s.net, next.net);
+        if (s.replay) swap(s.replay->streams, streams);
         swap(s.tlsRT, next.tlsRT);
         swap(s.delaySignals, next.delaySignals);
         swap(s.signalAreas, next.signalAreas);
@@ -1345,6 +1359,8 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.lcEdgeColor, next.lcEdgeColor);
         swap(s.lcColorRank, next.lcColorRank);
         swap(s.lcNbr, next.lcNbr);
+        s.executionSlot.clear();
+        s.executionOrder.clear();
         s.lcSchedPos.clear();
         s.lcSched.clear();
         s.lcPending.clear();

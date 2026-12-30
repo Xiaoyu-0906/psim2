@@ -464,6 +464,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double ty
 }
 
 void Sim::load(const std::string& file) {
+    if (opt.referenceRandom) replay = std::make_unique<OrderedRandom>(opt.sumoSeed);
     stateScene = file;
     trackAccumulatedWaiting |= opt.state.scheduled() || opt.interactive();
     const bool identify = opt.interactive() || opt.state.scheduled() || !opt.state.load.empty();
@@ -496,8 +497,14 @@ void Sim::load(const std::string& file) {
             continue;
         }
         try {
+            if (tok[0] == "DEMANDDRAW") {
+                if (!veh.empty() || typeStream) throw std::runtime_error("expected a single demand draw schedule before vehicles");
+                if (replay) prepareDemandDraw(tok, nVeh);
+                continue;
+            }
             if (tok[0] == "TYPEORDER") {
                 if (!opt.sumoOrder) continue;
+                if (replay && !replay->samples.empty()) throw std::runtime_error("conflicting type draw schedules");
                 if (!veh.empty() || tok.size() == 1) throw std::runtime_error("expected type draws before vehicles");
                 if (!typeStream) {
                     typeStream.emplace(opt.sumoSeed);
@@ -520,6 +527,7 @@ void Sim::load(const std::string& file) {
         }
     }
     std::vector<double>().swap(typeDraws);
+    if (replay) std::vector<OrderedRandom::Sample>().swap(replay->samples);
     if (net.edges.empty()) {
         throw std::runtime_error(file + ":" + std::to_string(std::max<size_t>(1, lineNumber)) + ": missing network EDGE records");
     }
@@ -533,6 +541,10 @@ void Sim::load(const std::string& file) {
         throw std::runtime_error(file + ":" + std::to_string(lineNumber) + ": " + e.what());
     }
     generateFlows();
+    if (replay) {
+        replay->streams.byLane.reserve(net.lanes.size());
+        for (size_t i = 0; i < net.lanes.size(); ++i) replay->streams.append();
+    }
     // Append explicit vehicles in read order, then due repetitions in flow
     // registration order. A flow can expand here or in the scene converter.
     std::vector<int> order(veh.size());
@@ -748,15 +760,16 @@ void Sim::load(const std::string& file) {
 // phases
 // ---------------------------------------------------------------------------
 void Sim::planMovements() {
+    const auto& planningOrder = replay ? activeList : activeLanes;
     // vehicles that may board persons are planned afterwards, serially in lane order (boarding changes
     // persons and the waiting lists)
     const bool boarding = !waiting4Vehicle.empty();
-    if (boarding && planDeferred.size() < activeLanes.size()) {
-        planDeferred.resize(activeLanes.size());
+    if (boarding && planDeferred.size() < planningOrder.size()) {
+        planDeferred.resize(planningOrder.size());
     }
     pool.setTag(ThreadPool::T_PLAN);
-    pool.parallel_for((int)activeLanes.size(), [&](int i) {
-        const int lane = activeLanes[i];
+    auto plan = [&](int i) {
+        const int lane = planningOrder[i];
         const LaneRT& L = lanes[lane];
         double cumulatedVehLength = 0;
         int leader = -1;
@@ -806,9 +819,22 @@ void Sim::planMovements() {
             cumulatedVehLength += vt(v).lengthWithGap();
             leader = v;
         }
-    }, 4);
+    };
+    if (replay && pool.size() > 1) {
+        // Conflict decisions draw from the current lane's stream. Preserve
+        // active-list order within each stream even if workers finish out of order.
+        auto& groups = replay->planning;
+        for (auto& group : groups) group.clear();
+        for (int i = 0; i < (int)planningOrder.size(); ++i)
+            groups[replay->streams.byLane.at(planningOrder[i])].push_back(i);
+        pool.parallel_for((int)groups.size(), [&](int group) {
+            for (int i : groups[group]) plan(i);
+        }, 1);
+    } else {
+        pool.parallel_for((int)planningOrder.size(), plan, 4);
+    }
     if (boarding) {
-        for (size_t i = 0; i < activeLanes.size(); ++i) {
+        for (size_t i = 0; i < planningOrder.size(); ++i) {
             for (const DeferredPlan& d : planDeferred[i]) {
                 planMove(d.veh, d.leader, d.lengthsInFront, d.ahead.get());
             }
@@ -822,6 +848,16 @@ void Sim::planMovements() {
 // partition, then each partition builds the lists of its links from the buckets (chunk order) and
 // sorts them. No locks, and each link list is written by one thread.
 void Sim::setJunctionApproaches() {
+    // MSLane::setJunctionApproaches visits vehicles in the opposite order
+    // to planning. Consume all-way-stop ties before dispatching link buckets.
+    if (replay) {
+        for (int lane : activeList) for (int v : lanes[lane].vehs) {
+            if (!veh[v].actionStep) continue;
+            for (auto& item : veh[v].lf)
+                if (item.link >= 0 && net.links[item.link].state == LS_ALLWAY_STOP)
+                    item.arrivalTime += replay->tie(lane);
+        }
+    }
     for (int l : approachMoved) {
         approaching[l].clear();
     }
@@ -1072,23 +1108,24 @@ void Sim::executeMovements() {
         // trains splitting or joining change the other train part: serially, in SUMO's lane order
         // (MSEdgeControl::myActiveLanes) when it is tracked. With --sumo-order always: vehicles of lanes that
         // are moved later see the new speed of a foe (zipper merging)
-        std::vector<int> order;
+        auto& order = executionOrder;
+        order.clear();
+        order.reserve(n);
         if (trackActiveList) {
-            std::unordered_map<int, int> idx;
-            for (int i = 0; i < n; ++i) {
-                idx[activeLanes[i]] = i;
-            }
+            auto& slot = executionSlot;
+            if (slot.size() != net.lanes.size()) slot.assign(net.lanes.size(), -1);
+            for (int i = 0; i < n; ++i) slot[activeLanes[i]] = i;
             for (int lane : activeList) {
-                auto it = idx.find(lane);
-                if (it != idx.end()) {
-                    order.push_back(it->second);
-                    idx.erase(it);
-                }
+                int& i = slot.at(lane);
+                if (i < 0) continue;
+                order.push_back(i);
+                i = -1;
             }
             for (int i = 0; i < n; ++i) {
-                if (idx.count(activeLanes[i]) != 0) {
-                    order.push_back(i);
-                }
+                int& remaining = slot[activeLanes[i]];
+                if (remaining < 0) continue;
+                order.push_back(i);
+                remaining = -1;
             }
         } else {
             for (int i = 0; i < n; ++i) {
@@ -2063,7 +2100,10 @@ bool Sim::advance() {
                            && accessEvents.empty();
     const bool done = noVehicles && (personsDone() || noPersons);
     // MSNet::simulationState only aborts remaining waits at NO_FURTHER_VEHICLES.
-    const bool exhausted = done && (!opt.sumoMode || opt.end < 0);
+    // A requested signal history is meaningful even on an empty road.
+    // With no explicit horizon, retain the normal end-of-demand rule.
+    const bool observeLights = !sensors.signals.empty() || !sensors.switches.empty();
+    const bool exhausted = done && (opt.end < 0 || (!opt.sumoMode && !observeLights));
     now += DELTA_T;
     ++step;
     // The last wait ends at the next step boundary, after the final summaries.

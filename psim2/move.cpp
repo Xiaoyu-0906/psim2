@@ -245,7 +245,7 @@ void Sim::planMove(int v, int leader, double lengthsInFront, const LeaderInfo* a
     // MSVehicle::setApproachingForAllLinks: a random tie breaker at all-way stops
     for (int i = 0; i < (int)x.lf.size(); ++i) {
         DriveItem& d = x.lf[i];
-        if (d.link >= 0 && net.links[d.link].state == LS_ALLWAY_STOP) {
+        if (!replay && d.link >= 0 && net.links[d.link].state == LS_ALLWAY_STOP) {
             d.arrivalTime += rand01(opt.seed, (uint64_t)v * 1024 + (uint64_t)i, (uint64_t)step, RP_ALLWAY) < 0.5 ? 0 : 1;
         }
     }
@@ -755,7 +755,7 @@ void Sim::planMoveInternal(int v, int leader, const LeaderInfo* aheadInfo, std::
                     std::fprintf(stderr, "%.0f deadlock veh=%s link->%s\n", STEPS2TIME(now), x.id.c_str(), net.lanes[L.viaOrLane()].id.c_str());
                 }
                 const double threshold = L.dir == 's' ? 0.25 : 0.75;
-                if (rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEADLOCK) < threshold) {
+                if ((replay ? replay->lane(kin[v].lane) : rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DEADLOCK)) < threshold) {
                     setRequest = false;
                 }
             }
