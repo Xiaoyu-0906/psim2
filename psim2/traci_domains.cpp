@@ -161,17 +161,6 @@ void validatePhaseTimes(const std::vector<Phase>& phases) {
         for (j = i; mark[j] == visiting; j = next(j)) mark[j] = complete;
     }
 }
-
-void catchUp(TraciProgram& p, Time now) {
-    // SUMO continues the clock of inactive fixed-time programs.
-    if (p.type != tc::TRAFFICLIGHT_TYPE_STATIC || p.phases.empty()) return;
-    while (p.runtime.nextSwitch < now) {
-        const Phase& phase = p.phases[p.runtime.step];
-        p.runtime.step = phase.next.empty() ? (p.runtime.step + 1) % (int)p.phases.size() : phase.next.front();
-        p.runtime.lastSwitch[p.runtime.step] = p.runtime.nextSwitch;
-        p.runtime.nextSwitch += p.phases[p.runtime.step].duration;
-    }
-}
 }  // namespace
 
 // MSVehicle::WaitingTimeCollector. Batch checkpoints can later be opened in a client.
@@ -184,12 +173,6 @@ void Sim::observeWaiting() {
         else intervals.emplace_back(now - DELTA_T, now);
         while (!intervals.empty() && intervals.front().second <= cutoff) intervals.pop_front();
     }
-}
-
-TraciProgram TraciSession::activeProgram(int i) const {
-    const auto& d = s.net.tls[i];
-    return {d.programID, traciSignalType(d),
-            d.phases, d.params, s.tlsRT[i]};
 }
 
 Writer TraciSession::get(int domain, int var, const std::string& id) const {
@@ -337,7 +320,7 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         case tc::TL_CURRENT_PHASE: w.typedInt(rt.step); break;
         case tc::TL_PHASE_DURATION: w.typedDouble(d.phases.empty() ? 0 : STEPS2TIME(d.phases[rt.step].duration)); break;
         case tc::TL_CURRENT_PROGRAM: w.typedString(d.programID); break;
-        case tc::TL_NEXT_SWITCH: w.typedDouble(STEPS2TIME(rt.nextSwitch)); break;
+        case tc::TL_NEXT_SWITCH: w.typedDouble(STEPS2TIME(rt.reportedSwitch())); break;
         case tc::VAR_NAME: w.typedString(d.phases.empty() ? "" : d.phases[rt.step].name); break;
         case tc::TL_SPENT_DURATION: w.typedDouble(d.phases.empty() ? 0 : STEPS2TIME(s.now - rt.lastSwitch[rt.step])); break;
         case tc::TL_CONTROLLED_LANES: {
@@ -361,10 +344,10 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         }
         case tc::TL_COMPLETE_DEFINITION_RYG: {
             std::map<std::string,TraciProgram> all;
-            all.emplace(d.programID, activeProgram(i));
+            all.emplace(d.programID, s.activeProgram(i));
             for (const auto& entry : inactivePrograms) if (entry.first.first == i) {
                 auto p = entry.second;
-                catchUp(p, s.now);
+                Sim::advanceProgram(p, s.now);
                 all.emplace(p.id, std::move(p));
             }
             w.compound(static_cast<int>(all.size()));
@@ -374,22 +357,6 @@ Writer TraciSession::get(int domain, int var, const std::string& id) const {
         default: throw unsupported(domain, var);
     }
     return w;
-}
-
-void TraciSession::activate(int index, const TraciProgram& p) {
-    auto& d = s.net.tls[index];
-    const std::string before = d.phases.empty() ? "" : d.phases[s.tlsRT[index].step].state;
-    if (d.programID != p.id) inactivePrograms[{index,d.programID}] = activeProgram(index);
-    inactivePrograms.erase({index,p.id});
-    d.programID = p.id;
-    d.type = p.type == tc::TRAFFICLIGHT_TYPE_ACTUATED ? "actuated" : "static";
-    d.phases = p.phases;
-    d.params = p.params;
-    TLSRT& r = s.tlsRT[index];
-    r = p.runtime;
-    // MSTLLogicControl::TLSLogicVariants::switchTo: with other colours the phase counts as new
-    if (!d.phases.empty() && d.phases[r.step].state != before) r.lastSwitch[r.step] = s.now;
-    s.setTLSignals(index);
 }
 
 void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
@@ -449,24 +416,17 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             " is not in the allowed range [0," + std::to_string(d.phases.size()-1) + "].");
         if (r.step != phase) r.lastSwitch[phase] = s.now;
         r.step = phase;
-        if (!r.actuated) r.nextSwitch = s.now + d.phases[phase].duration;  // (MSActuatedTrafficLightLogic keeps its timing)
+        if (!r.actuated) r.scheduleSwitch(s.now + d.phases[phase].duration);  // actuated logic keeps its timing
         s.setTLSignals(i);
     } else if (var == tc::TL_PHASE_DURATION) {
         const Time delta = duration(in);
         in.end();
-        r.nextSwitch = s.now + std::max<Time>(0, delta);
+        r.scheduleSwitch(s.now + std::max<Time>(0, delta));
         r.forced = r.actuated;
     } else if (var == tc::TL_PROGRAM) {
         const auto id2 = in.typedString();
         in.end();
-        if (d.programID == id2) return;
-        auto it = inactivePrograms.find({i,id2});
-        if (it == inactivePrograms.end()) throw Error("Unknown program '" + id2 + "' for traffic light '" + id + "'");
-        auto p = it->second;
-        if (p.type == tc::TRAFFICLIGHT_TYPE_DELAYBASED) throw Error("Activating a secondary delay-based program is not implemented by psim2");
-        if (p.type == tc::TRAFFICLIGHT_TYPE_ACTUATED && !p.runtime.actuated) throw Error("Activating an imported secondary actuated program is not implemented by psim2");
-        catchUp(p, s.now);
-        activate(i, p);
+        s.selectProgram(i, id2, s.now);
     } else if (var == tc::TL_RED_YELLOW_GREEN_STATE) {
         const auto state = in.typedString();
         in.end();
@@ -480,10 +440,10 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         const auto used = inactivePrograms.find({i, "online"});
         if (used != inactivePrograms.end()) {
             auto again = used->second;
-            catchUp(again, s.now);
+            Sim::advanceProgram(again, s.now);
             again.phases[0].state = state;
             again.runtime.lastSwitch[0] = -1;
-            activate(i, again);
+            s.activateProgram(i, again);
             return;
         }
         TraciProgram p;
@@ -493,7 +453,7 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         p.runtime.lastSwitch = {s.now};
         p.runtime.lastEnd = {s.now};
         p.runtime.nextSwitch = s.now + day;
-        activate(i, p);
+        s.activateProgram(i, p);
     } else if (var == tc::TL_COMPLETE_PROGRAM_RYG) {
         TraciProgram p;
         in.compound(5);
@@ -538,11 +498,15 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
         auto it = inactivePrograms.find({i,p.id});
         if (it != inactivePrograms.end()) {
             p.runtime.nextSwitch = it->second.runtime.nextSwitch;
+            p.runtime.switchAdjustment = it->second.runtime.switchAdjustment;
             it->second = std::move(p);
         } else {
-            if (p.id == d.programID) p.runtime.nextSwitch = r.nextSwitch;
+            if (p.id == d.programID) {
+                p.runtime.nextSwitch = r.nextSwitch;
+                p.runtime.switchAdjustment = r.switchAdjustment;
+            }
             else s.warnSignalProgram(d, p.id, p.phases);
-            activate(i,p);
+            s.activateProgram(i, p);
         }
     } else throw unsupported(domain, var);
 }

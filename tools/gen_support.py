@@ -15,8 +15,9 @@ def options_document():
             "`--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that "
             "request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` "
             "is set. Additional files that request unsupported detector, probe or timed-event output, "
-            "or that contain calibrators, WAUTs or vaporizers, require "
+            "or that contain calibrators, unbound WAUTs or vaporizers, require "
             "`--psim2.allow-unsupported` to continue without them. "
+            "See [time-of-day programs](ROAD_CONTROL.md#time-of-day-programs) for supported WAUT bindings. "
             "See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic "
             "statistics, discrete lane changes and additional file includes. See [checkpoints](STATE.md) for state option limits.", "",
             "Discrete lane changes produce only a change event. As in SUMO, "
@@ -54,6 +55,10 @@ def traci_document():
     lines.extend(["", "Subscriptions cover simple getters without extra arguments. Use direct queries for "
                   "leader, driving distance, stops with a limit and parameter lookups. Traffic light installation accepts fixed-time "
                   "programs. See [checkpoints](STATE.md) for saveState and loadState. Context subscriptions, multiple clients and traci.load are outside this interface.",
+                  "",
+                  "[Fixed-time schedules](ROAD_CONTROL.md#time-of-day-programs) and TraCI share the same signal clocks. "
+                  "`getNextSwitch` reports the estimate from the step that processed a switch command. "
+                  "For fractional times this can differ from the precise event time.",
                   "", "The TCP server also writes rejected commands to standard error with their command ID. The local adapter returns the client error without a separate server log.",
                   "", "Lane `getLinkNumber` and `getLinks` describe the lane's outgoing connections. Vehicle `getNextLinks` "
                   "returns upcoming movements on the current route while the vehicle is on the road. "

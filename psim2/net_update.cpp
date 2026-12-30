@@ -46,6 +46,15 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     r.base = sceneInteger<long long>(base, "graph version");
     if (r.base < 0) throw std::runtime_error("negative graph version");
     if (r.mode == "cancel" && !(in >> extra)) return r;
+    if (r.isRestore()) {
+        while (in >> std::ws && !in.eof()) {
+            std::string id;
+            if (!(in >> std::quoted(id)) || id.empty()) throw std::runtime_error("expected lane ID to restore");
+            r.restoreLanes.push_back(std::move(id));
+        }
+        if (r.restoreLanes.empty()) throw std::runtime_error("missing lanes to restore");
+        return r;
+    }
     if (r.isLimits() || r.isAccess()) {
         std::string lane, value;
         while (in >> std::ws && !in.eof()) {
@@ -148,6 +157,7 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         << ",\"status\":" << json(status) << ",\"reason\":" << json(reason)
         << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size());
     if (r.isAccess()) out << ",\"lanePermissionCount\":" << r.permissions.size();
+    if (r.isRestore()) out << ",\"laneRestoreCount\":" << r.restoreLanes.size();
     out << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
         << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
         << ",\"physicalMigration\":{\"policy\":\"lane-correspondence-relative-length\""
@@ -206,10 +216,47 @@ struct Limits {
     }
 };
 
+// An ordinary graph edit never drops an override. An explicit restore owns
+// the full set of changes on each named lane, including a limit whose value
+// already equals the original but is still marked as dynamically imposed.
+struct RestoreOverrides {
+    std::vector<std::pair<int, double>> speeds;
+
+    void prepare(Sim& s, const NetworkUpdates& history, const NetworkRequest& r, PermissionBatch& access) {
+        if (r.restoreLanes.empty()) throw std::runtime_error("missing lanes to restore");
+        if (s.net.version - history.published != history.attributeBatches)
+            throw std::runtime_error("untracked attribute edits cannot be restored");
+        if (s.sceneHasSpeedSigns) throw std::runtime_error("variable speed signs control this network");
+        std::set<int> seen;
+        std::vector<std::pair<int, SVCPermissions>> masks;
+        for (const auto& id : r.restoreLanes) {
+            const int index = sceneId(s.net.laneIdx, id, "lane");
+            if (!seen.insert(index).second) throw std::runtime_error("duplicate lane to restore: " + id);
+            const auto limit = history.originalSpeed.find(id);
+            const auto rule = history.originalPermissions.find(id);
+            if (limit == history.originalSpeed.end() && rule == history.originalPermissions.end())
+                throw std::runtime_error("no tracked overrides on " + id);
+            if (limit != history.originalSpeed.end()) speeds.emplace_back(index, limit->second);
+            if (rule != history.originalPermissions.end()) masks.emplace_back(index, rule->second);
+        }
+        access.prepareRestoration(s, masks);
+    }
+
+    void commit(Sim& s, NetworkUpdates& history, const NetworkRequest& r, PermissionBatch& access) noexcept {
+        for (const auto& [lane, speed] : speeds) s.setLaneSpeed(lane, speed, false);
+        for (const auto& id : r.restoreLanes) {
+            history.originalSpeed.erase(id);
+            history.originalPermissions.erase(id);
+        }
+        access.commit(s, history);  // one revision, including a speed-only restoration
+    }
+};
+
 static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot, bool detailed = true) {
     Preview cached = std::move(slot), plan;
     Limits limits;
     PermissionBatch access;
+    RestoreOverrides restore;
     std::string result;
     try {
         if (r.base != s.net.version) throw std::runtime_error("stale graph version");
@@ -219,6 +266,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
             limits.prepare(s, state, r);
         } else if (r.isAccess()) {
             access.prepare(s, state, r.permissions);
+        } else if (r.isRestore()) {
+            restore.prepare(s, state, r, access);
         } else {
             if (s.net.version - state.published != state.attributeBatches)
                 throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
@@ -242,6 +291,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         plan->commit(s, state);
     } else if (r.isAccess()) {
         access.commit(s, state);
+    } else if (r.isRestore()) {
+        restore.commit(s, state, r, access);
     } else {
         limits.commit(s, state);
     }
@@ -331,10 +382,14 @@ void updates::validatePaths(const Sim& s) {
         writer(f);
     for (const auto& f : o.state.files) writer(f);
     // Measurements sharing an exact path use a single XmlOutput.
-    std::set<std::string> files;
+    std::map<std::string, std::string> files;
     for (const auto& definition : o.measurements) {
-        const auto f = Measurements::destination(definition);
-        if (f != "NUL" && files.insert(f).second) writer(f);
+        std::string root;
+        const auto f = Measurements::destination(definition, &root);
+        if (f == "NUL") continue;
+        auto [it, fresh] = files.emplace(f, root);
+        if (fresh) writer(f);
+        else if (it->second != root) throw std::runtime_error("output conflict: measurement types differ for " + f);
     }
     if (!o.sumoMode) {
         const std::string suffix = o.gzip ? ".gz" : "";
@@ -389,7 +444,7 @@ void Sim::openUpdateLogs() {
 }
 
 std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed) {
-    if (request.isLimits() || request.isAccess()) slot.reset();
+    if (request.isLimits() || request.isAccess() || request.isRestore()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
     auto result = attempt(live, *state, request, slot, detailed);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);

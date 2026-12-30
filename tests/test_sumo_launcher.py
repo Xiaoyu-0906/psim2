@@ -471,7 +471,8 @@ class Launcher(unittest.TestCase):
         # all eight independent launcher processes prepare the same cold conversion concurrently.
         tools = self.root / "tools"
         tools.mkdir()
-        for filename in ("psim2-sumo", "sumo_launcher.py", "sumo_check.py", "sumo-options.tsv", "psim2scen.py", "psim2net.py", "mapmatch.py"):
+        for filename in ("psim2-sumo", "sumo_launcher.py", "sumo_check.py", "sumo-options.tsv",
+                         "psim2scen.py", "psim2net.py", "mapmatch.py", "signal_schedule.py"):
             shutil.copy2(ROOT / "tools" / filename, tools / filename)
         stage = self.root / "psim2"
         stage.mkdir()

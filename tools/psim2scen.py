@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import psim2net  # noqa: E402
 import mapmatch  # noqa: E402
+from signal_schedule import Schedules  # noqa: E402
 
 
 def sumo_bool(v):
@@ -1355,6 +1356,7 @@ def main(argv=None, *, quiet=False, network_context=None):
     busstops = {}
     parkareas = {}  # id -> (attributes, [space attributes])
     tls_override = []
+    schedules = Schedules(parse_time, time2steps, sumo_bool)
     detectors = {}  # used by actuated traffic lights
     speed_limits = {}
     deadlocks = []  # rail signal deadlock hints (signal ids)
@@ -1390,6 +1392,12 @@ def main(argv=None, *, quiet=False, network_context=None):
                             speed_limits.setdefault(el.get("id"), {})[limit.get("vClass")] = limit.get("speed")
                     elif el.tag == "tlLogic":
                         tls_override.append((el.get("id"), psim2net.signal_program(el)))
+                    elif el.tag == "WAUT":
+                        schedules.define(el.attrib, [x.attrib for x in el.findall("wautSwitch")])
+                        el.clear()
+                    elif el.tag == "wautJunction":
+                        schedules.bind(el.attrib)
+                        el.clear()
                     elif el.tag in ("e1Detector", "inductionLoop", "e2Detector", "laneAreaDetector"):
                         detectors[el.get("id")] = dict(el.attrib, _tag=el.tag)
     used_stops = set()
@@ -1552,9 +1560,9 @@ def main(argv=None, *, quiet=False, network_context=None):
 
     netfile = a.out + ".net.tmp"
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
-    full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
+    full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs) or bool(schedules.bindings)
     info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin,
-                            detectors, type_dists, network_context=network_context)
+                            detectors, type_dists, network_context=network_context, schedules=schedules)
     with open(a.out, "w") as out:
         out.write("STEP %g\n" % a.step)
         if a.report_loads:
@@ -1581,6 +1589,7 @@ def main(argv=None, *, quiet=False, network_context=None):
             for line in nf:
                 out.write(line)
         os.remove(netfile)
+        schedules.write(out)
         for line in weight_lines:
             out.write(line)
         used_zones = {z for zs in veh_zones.values() for z in zs.values()}

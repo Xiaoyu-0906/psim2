@@ -55,8 +55,6 @@ private:
     void set(int domain, int var, const std::string& id, wire::Reader& in);
     void command(int cmd, wire::Reader& in, wire::Writer& reply);
     wire::Writer subscription(const Sub& sub) const;
-    TraciProgram activeProgram(int index) const;
-    void activate(int index, const TraciProgram& program);
 };
 void runTraci(Sim& s);
 }  // namespace ps

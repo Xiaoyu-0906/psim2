@@ -100,15 +100,7 @@ void Sim::initTLS() {
             if (d.type == "rail_signal" || (!opt.tlsAllOff && d.type != "off")) {
                 continue;
             }
-            std::string state;
-            for (const std::vector<int>& ls : d.links) {
-                bool minor = false, allway = false;
-                for (int l : ls) {
-                    minor |= net.links[l].offState == LS_OFF_BLINKING;
-                    allway |= net.links[l].offState == LS_ALLWAY_STOP;
-                }
-                state += allway ? (char)LS_ALLWAY_STOP : minor ? (char)LS_OFF_BLINKING : (char)LS_OFF_NOSIGNAL;
-            }
+            const auto state = offState(d);
             d.type = "static";
             d.offset = 0;
             d.phases = {Phase{TIME2STEPS(3600), TIME2STEPS(3600), TIME2STEPS(3600), state}};
@@ -173,6 +165,8 @@ Time Sim::tlsTrySwitch(int t) {
         return Actuated(*this, t).trySwitch();
     }
     const TLSDef& d = net.tls[t];
+    // MSOffTrafficLightLogic has a recurring command but no phase changes.
+    if (d.programID == "off" && d.phases.size() == 1) return 120 * DELTA_T;
     r.step = d.phases[r.step].next.empty() ? (r.step + 1) % (int)d.phases.size() : d.phases[r.step].next.front();
     r.lastSwitch[r.step] = now;
     return d.phases[r.step].duration;
@@ -193,7 +187,7 @@ void Sim::tlsStep() {
             if (active && r.step != step1) {
                 setTLSignals(t);
             }
-            r.nextSwitch += next;
+            r.repeatSwitch(now, next);
         }
     };
     for (int t = 0; t < (int)tlsRT.size(); ++t) {

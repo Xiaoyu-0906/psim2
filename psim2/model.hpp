@@ -600,6 +600,18 @@ struct TLSRT {
     std::vector<Time> lastSwitch;
     std::vector<Time> lastEnd;
     Time nextSwitch = 0;
+    // MSEventControl requeues from the precise event time. SwitchCommand
+    // advertises an estimate based on the step that processed the event.
+    Time switchAdjustment = 0;
+    Time reportedSwitch() const { return nextSwitch + switchAdjustment; }
+    void scheduleSwitch(Time at) {
+        nextSwitch = at;
+        switchAdjustment = 0;
+    }
+    void repeatSwitch(Time stepStart, Time interval) {
+        switchAdjustment = stepStart - nextSwitch;
+        nextSwitch += interval;
+    }
     bool actuated = false;
     double maxGap = 3.0, passingTime = 1.9, detectorGap = 2.0, jamThreshold = -1;
     Time inactiveThreshold = 180000;
@@ -744,6 +756,21 @@ struct TraciProgram {
     std::vector<Phase> phases;
     std::vector<std::pair<std::string,std::string>> params;
     TLSRT runtime;
+};
+
+// WAUT declarations are fixed by the scene. Only the next event and any
+// delayed GSP changes move with the simulation clock.
+enum class SwitchProcedure { Direct, GSP, SynchronizedGSP };
+struct ProgramSchedule {
+    std::string id, initial;
+    int signal = -1;
+    SwitchProcedure procedure = SwitchProcedure::Direct;
+    Time period = 0, cycleStart = 0;
+    std::vector<std::pair<Time, std::string>> events;
+    size_t cursor = 0;
+    Time due = TIME_MAX;
+    std::vector<std::pair<size_t, std::string>> pending;  // event, source program
+    void advance(Time now);
 };
 
 struct Subscription { int domain; std::string id; double begin, end; std::vector<int> vars; };
@@ -1151,9 +1178,11 @@ public:
     std::vector<std::vector<int>> approachTouchedOf;  // per link partition: links with registrations
     int approachParts = 0, approachNLinks = 0;
     std::vector<TLSRT> tlsRT;
-    // Immutable episode inputs for embedded road edits. Reload from the
+    // Immutable episode inputs for road edits and timed changes. Reload from the
     // original scene, even when restoring a live program from a checkpoint.
     std::vector<SignalProgram> initialPrograms;
+    std::vector<ProgramSchedule> programSchedules;
+    Time nextProgramEvent = TIME_MAX;
     std::map<int, DelaySignal> delaySignals;
     std::map<std::string, SignalArea> signalAreas;
     // Only E1 loops used in a d: expression need last-step passers.
@@ -1631,6 +1660,17 @@ public:
 
     // detectors and traffic lights (tls.cpp)
     void initTLS();
+    std::string offState(const TLSDef& signal) const;
+    void initProgramVariants();
+    TraciProgram activeProgram(int signal) const;
+    void activateProgram(int signal, const TraciProgram& program);
+    static void advanceProgram(TraciProgram& program, Time until);
+    void selectProgram(int signal, const std::string& program, Time until,
+                       SwitchProcedure procedure = SwitchProcedure::Direct);
+    void loadProgramSchedule(const std::vector<std::string>& record);
+    void initProgramSchedules();
+    void stepProgramSchedules();
+    void refreshProgramEvent();
     void warnSignalProgram(const TLSDef& signal, const std::string& program,
                            const std::vector<Phase>& phases) const;
     void tlsStep();

@@ -18,9 +18,11 @@ struct NetworkRequest {
     double maxDisplacement = 10.;
     std::vector<std::pair<std::string, double>> limits;
     std::vector<std::pair<std::string, std::string>> permissions;
+    std::vector<std::string> restoreLanes;
+    bool isRestore() const { return mode == "restore" || mode == "dryRestore"; }
     bool isAccess() const { return mode == "access" || mode == "dryAccess"; }
     bool isLimits() const { return mode == "limits" || mode == "dryLimits"; }
-    bool preview() const { return mode == "dryRun" || mode == "dryLimits" || mode == "dryAccess"; }
+    bool preview() const { return mode == "dryRun" || mode == "dryLimits" || mode == "dryAccess" || mode == "dryRestore"; }
 };
 
 // The open receipt stream belongs to the receiving process.

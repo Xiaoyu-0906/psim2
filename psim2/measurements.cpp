@@ -1,5 +1,6 @@
 // Adapted from Eclipse SUMO 1.28.0 MSMeanData, MSMeanData_Net, NLDetectorBuilder and MSCFModel
-// and Command_SaveTLSProgram, NLDiscreteEventBuilder (DLR and contributors, EPL-2.0). See NOTICE.
+// and Command_SaveTLSProgram, Command_SaveTLSSwitchStates, NLDiscreteEventBuilder
+// (DLR and contributors, EPL-2.0). See NOTICE.
 #include "model.hpp"
 #include <sstream>
 
@@ -96,14 +97,24 @@ double integrateMove(const Sim& s, const SensorMove& m, MeanValues& sum) {
 }
 }  // namespace
 
-std::string Measurements::destination(const std::string& definition) {
-    return fields(definition).at("file");
+std::string Measurements::destination(const std::string& definition, std::string* root) {
+    const auto f = fields(definition);
+    const auto& kind = f.at("kind");
+    const char* tag;
+    if (kind == "SaveTLSProgram") tag = "additional";
+    else if (kind == "SaveTLSSwitchStates") tag = "tlsStates";
+    else if (kind == "inductionLoop") tag = "detector";
+    else if (kind == "laneData" || kind == "edgeData") tag = "meandata";
+    else throw std::runtime_error("unknown measurement kind " + kind);
+    if (root) *root = tag;
+    return f.at("file");
 }
 
 void Measurements::open(const Sim& s) {
     for (const auto& definition : s.opt.measurements) {
         auto f = fields(definition);
-        if (f.at("kind") == "SaveTLSProgram") {
+        const bool transitions = f.at("kind") == "SaveTLSSwitchStates";
+        if (transitions || f.at("kind") == "SaveTLSProgram") {
             const auto& source = f.at("id");
             std::map<std::string,int> selected;
             for (const auto& entry : s.net.tlsIdx)
@@ -113,12 +124,15 @@ void Measurements::open(const Sim& s) {
             for (const auto& entry : selected) {
                 const auto& signal = s.net.tls.at(entry.second);
                 if (signal.phases.empty() || signal.type == "rail_crossing" || signal.type == "rail_signal")
-                    throw std::runtime_error("SaveTLSProgram needs a road signal program for " + entry.first);
+                    throw std::runtime_error(f.at("kind") + " needs a road signal program for " + entry.first);
                 auto& file = files[f.at("file")];
-                if (!file.file) file.open(f.at("file"), "additional", "additional_file.xsd");
-                auto& record = signals.emplace_back();
-                record.signal = entry.second;
-                record.out = file.file;
+                if (transitions) {
+                    if (!file.file) file.open(f.at("file"), "tlsStates", "tlsstates_file.xsd");
+                    switches.push_back({file.file, entry.second, {}, {}});
+                } else {
+                    if (!file.file) file.open(f.at("file"), "additional", "additional_file.xsd");
+                    signals.push_back({file.file, entry.second, {}, {}});
+                }
             }
             continue;
         }
@@ -385,8 +399,23 @@ void SignalRecord::update(const Sim& s, bool closing) {
     runs.back().duration += DELTA_T;
 }
 
+void SwitchRecord::update(const Sim& s) {
+    const auto& d = s.net.tls.at(signal);
+    const int index = s.tlsRT.at(signal).step;
+    const auto& phase = d.phases.at(index);
+    if (program == d.programID && state == phase.state) return;
+    program = d.programID;
+    state = phase.state;
+    std::fprintf(out, "    <tlsState time=\"%s\" id=\"%s\" programID=\"%s\" phase=\"%d\" state=\"%s\"",
+                 formatSumoTime(STEPS2TIME(s.now)).c_str(), xmlEscape(d.id).c_str(), xmlEscape(program).c_str(),
+                 index, xmlEscape(state).c_str());
+    if (!phase.name.empty()) std::fprintf(out, " name=\"%s\"", xmlEscape(phase.name).c_str());
+    std::fputs("/>\n", out);
+}
+
 void Measurements::flush(const Sim& s, Time until, bool closing) {
     for (auto& record : signals) record.update(s, closing);
+    if (!closing) for (auto& record : switches) record.update(s);
     for (auto& loop : loops) loop.flush(s, until, closing);
     for (auto& o : means) {
         if (until <= o.start || o.start > o.end - DELTA_T) continue;

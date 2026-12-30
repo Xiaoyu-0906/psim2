@@ -121,10 +121,14 @@ Center (DLR) and others, EPL-2.0). The Python traci package is supplied
 separately. The adapter does not redistribute libsumo or sumo-rl.
 
 The signal history and diagnostics in psim2/measurements.cpp, tls.cpp and
-sim.cpp follow Command_SaveTLSProgram, NLDiscreteEventBuilder,
+sim.cpp follow Command_SaveTLSProgram, Command_SaveTLSSwitchStates, NLDiscreteEventBuilder,
 MSTrafficLightLogic::init and MSVehicleType in Eclipse SUMO 1.28.0
 (DLR and contributors, EPL-2.0). Traffic light program updates use the
 TraCI protocol and the static successor rule of MSSimpleTrafficLightLogic.
+Fixed-time schedules and program clocks in signal_programs.cpp and
+tools/signal_schedule.py adapt NLHandler, MSEventControl, MSTLLogicControl,
+MSSimpleTrafficLightLogic and MSOffTrafficLightLogic (Eclipse SUMO 1.28.0,
+DLR and contributors, EPL-2.0).
 
 The state interfaces and XML field semantics in state.cpp, state_xml.cpp,
 state_import.cpp, state_public.cpp, state_adjust.cpp, state_types.cpp,

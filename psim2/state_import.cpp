@@ -283,7 +283,8 @@ void loadVehicle(Sim& s, const Snapshot& doc, const Attrs& row, int i) {
 
 void importRoad(Sim& s, const Snapshot& doc) {
     check(doc.unsupported.empty(), "unsupported SUMO state element " + doc.unsupported);
-    check(!s.sublane && !s.railActive && s.persons.empty() && !s.hasRerouters() && s.opt.measurements.empty(),
+    check(!s.sublane && !s.railActive && s.persons.empty() && !s.hasRerouters() && s.opt.measurements.empty()
+          && s.programSchedules.empty(),
           "SUMO import requires ordinary road traffic without devices");
     // beginRun normally creates these tables when opening streams. The
     // staging simulation must not reopen or truncate the caller's outputs.

@@ -192,7 +192,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         {"PRIDE",7}, {"PTRANSHIP",7}, {"EDGE",6}, {"ETYPE",3}, {"LIMIT",4}, {"LANE",11}, {"LANEZ",3},
         {"LBIDI",3}, {"ACCELLANE",2}, {"STOPOFFSET",4}, {"ROUTEDIST",4}, {"JUNC",5}, {"REQ",6}, {"CONN",11}, {"TLS",5}, {"PHASE",6},
         {"NETVERSION",3}, {"LEFTHAND",1}, {"NOINTERNAL",1}, {"ROUNDABOUT",2}, {"TLPARAM",4}, {"TLPROGRAM",5}, {"ALTPHASE",6}, {"ALTPARAM",4},
-        {"TLCOND",4}, {"TLFUNC",4}, {"TLASSIGN",6}, {"TLLOOP",5}, {"TLAREA",8}
+        {"TLCOND",4}, {"TLFUNC",4}, {"TLASSIGN",6}, {"TLLOOP",5}, {"TLAREA",8}, {"WAUT",6}
     };
     const auto schema = required.find(tok[0]);
     if (schema == required.end()) throw std::runtime_error("unknown record");
@@ -207,7 +207,9 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         }
     }
     const std::string& k = tok[0];
-    if (k == "TLAREA") {
+    if (k == "WAUT") {
+        loadProgramSchedule(tok);
+    } else if (k == "TLAREA") {
         loadSignalArea(tok);
     } else if (k == "STEP") {
         TS = sceneNumber(tok[1], "step length");
@@ -680,10 +682,11 @@ void Sim::load(const std::string& file) {
     }
     now = TIME2STEPS(opt.begin);
     initTLS();
-    if (opt.embedded) {
+    if (opt.embedded || !programSchedules.empty()) {
         initialPrograms.reserve(net.tls.size());
         for (const auto& signal : net.tls) initialPrograms.push_back(signal);
     }
+    if (!programSchedules.empty()) initProgramSchedules();
     if (opt.sumoMode && !opt.noWarnings) {
         // MSVehicleType checks the requested headway once per declared type.
         // Per-vehicle type copies share its ID and must not repeat the warning.
@@ -1484,6 +1487,7 @@ void Sim::stepOnce() {
     applyEdits();
     if (netUpdates) processNetworkUpdates();
     tlsStep();
+    if (nextProgramEvent < now + DELTA_T) stepProgramSchedules();
     for (auto& item : arrivalLoops) item.second.clear();
     if (!accessEvents.empty()) {
         processAccessEnds(now);  // MSPersonStage_Access::ProceedCmd: overdue begin-of-step events come first

@@ -1,5 +1,66 @@
 # Road signals and timed collision stops
 
+## Time-of-day programs
+
+A WAUT switches a controller among predefined fixed-time programs.
+Save this example as `programs.add.xml` in a working directory. The
+network in `examples/signal/road.net.xml` already defines program `0`.
+
+```xml
+<additional>
+    <tlLogic id="B1" type="static" programID="day" offset="3">
+        <phase duration="8" state="GGgrrrGGgrrr"/>
+        <phase duration="2" state="yyyrrryyyrrr"/>
+        <phase duration="8" state="rrrGGgrrrGGg"/>
+        <phase duration="2" state="rrryyyrrryyy"/>
+        <param key="GSP" value="3"/>
+    </tlLogic>
+    <WAUT id="clock" startProg="0" period="90">
+        <wautSwitch time="13" to="day"/>
+        <wautSwitch time="72" to="0"/>
+    </WAUT>
+    <wautJunction wautID="clock" junctionID="B1"/>
+    <timedEvent type="SaveTLSSwitchStates" source="B1" dest="events.xml"/>
+</additional>
+```
+
+Run the following command from the checkout, supplying the path to your
+additional file. The log is written beside that file. Keep an explicit end
+time to observe the lights during periods without vehicles.
+
+```sh
+tools/psim2-sumo -n examples/signal/road.net.xml -a programs.add.xml -e 195 --no-step-log
+```
+
+Declare the schedule before its bindings. A schedule can serve several
+controllers. A controller can have only one schedule. Times accept seconds
+or `[days:]hours:minutes:seconds`. Each event time includes `refTime`
+(default zero) and wraps modulo a positive `period`. A period of zero runs
+once. List events in increasing order after those operations. The initial
+choice includes switches up to the start time. As in SUMO 1.28, a late
+start past the final event in the first period keeps its last program.
+
+The default procedure switches using the destination program's clock.
+`to="off"` derives colors from the controlled links. With
+`procedure="GSP"`, a pending change waits for the source program's
+designated cycle position and enters the target at its own `GSP`
+(default zero). Add `synchron="true"` to extend the first target phase
+for synchronization. Align times to the step for predictable switches.
+An unreachable GSP stays pending. For an event inside a step, the next
+interval is measured from the step boundary and added to the precise
+event time. This can shift a later switch.
+
+TraCI and the schedule share inactive programs. Online colors suppress
+scheduled activation of existing programs while the client has control.
+Compatible road replacements retain the original programs and movements.
+[Native snapshots](STATE.md) carry pending changes, repeat clocks and
+the last [observed event](SUMO_OUTPUTS.md).
+
+The supported subset excludes Stretch, adaptive and rail programs in a
+WAUT, duplicate bindings, reordered switch times and combination with
+`--tls.all-off`. The example illustrates program timing. The engine does
+not add clearance phases between plans.
+
 ## Delay-based signals
 
 Set `type="delay_based"` on an active `tlLogic`. The controller samples each

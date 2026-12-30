@@ -16,15 +16,10 @@ struct PermissionBatch {
     void prepare(Sim& s, const NetworkUpdates& history,
                  const std::vector<std::pair<std::string, std::string>>& permissions) {
         if (permissions.empty()) throw std::runtime_error("missing lane permissions");
-        if (s.net.haveTransientPermissions || !s.net.permissionChanges.empty() || s.hasRerouters() ||
-            s.rtActive || s.rtAdapt || s.sceneHasSpeedSigns)
-            throw std::runtime_error("permission batch conflicts with active routing or signs");
-        if (s.railActive || s.sublane)
-            throw std::runtime_error("permission batch requires discrete road traffic");
+        checkScene(s);
         // The request owns every key until preparation ends.
         std::unordered_map<std::string_view, SVCPermissions> masks;
         std::set<int> seen;
-        std::vector<int> affected;
         lanes.reserve(permissions.size());
         for (const auto& [id, classes] : permissions) {
             const int index = sceneId(s.net.laneIdx, id, "lane");
@@ -32,11 +27,51 @@ struct PermissionBatch {
             if (!seen.insert(index).second) throw std::runtime_error("duplicate lane permission: " + id);
             auto [it, inserted] = masks.try_emplace(classes);
             if (inserted) it->second = classMask(classes);
-            const auto mask = it->second;
-            if (!lane.isNormal() || isRailway(lane.permissions) || isRailway(mask))
-                throw std::runtime_error("not an ordinary road lane: " + id);
+            add(s, index, it->second);
             if (!history.originalPermissions.count(id)) originals.emplace(id, lane.permissions);
-            lanes.push_back({index, mask, mask});
+        }
+        stage(s);
+    }
+
+    void prepareRestoration(Sim& s, const std::vector<std::pair<int, SVCPermissions>>& masks) {
+        if (masks.empty()) return;
+        checkScene(s);
+        lanes.reserve(masks.size());
+        for (const auto& [index, mask] : masks) add(s, index, mask);
+        stage(s);
+    }
+
+    void commit(Sim& s, NetworkUpdates& history) noexcept {
+        history.originalPermissions.merge(originals);
+        if (!lanes.empty()) {
+            exchange(s);
+            // Pending insertions can have lane choices from a failed attempt.
+            for (int v : s.pending) s.veh[v].bestLanes.clear();
+        }
+        ++history.attributeBatches;
+        s.seenNetVersion = ++s.net.version;
+    }
+
+private:
+    static void checkScene(const Sim& s) {
+        if (s.net.haveTransientPermissions || !s.net.permissionChanges.empty() || s.hasRerouters() ||
+            s.rtActive || s.rtAdapt || s.sceneHasSpeedSigns)
+            throw std::runtime_error("permission batch conflicts with active routing or signs");
+        if (s.railActive || s.sublane)
+            throw std::runtime_error("permission batch requires discrete road traffic");
+    }
+
+    void add(const Sim& s, int index, SVCPermissions mask) {
+        const auto& lane = s.net.lanes.at(index);
+        if (!lane.isNormal() || isRailway(lane.permissions) || isRailway(mask))
+            throw std::runtime_error("not an ordinary road lane: " + lane.id);
+        lanes.push_back({index, mask, mask});
+    }
+
+    void stage(Sim& s) {
+        std::vector<int> affected;
+        for (const auto& row : lanes) {
+            const auto& lane = s.net.lanes[row.lane];
             affected.push_back(lane.edge);
             const auto& pred = s.net.edges[lane.edge].predecessors;
             affected.insert(affected.end(), pred.begin(), pred.end());
@@ -69,16 +104,6 @@ struct PermissionBatch {
         s.refreshLaneChangeChecks(affected);
     }
 
-    void commit(Sim& s, NetworkUpdates& history) noexcept {
-        history.originalPermissions.merge(originals);
-        exchange(s);
-        // Pending insertions can have lane choices from a failed attempt.
-        for (int v : s.pending) s.veh[v].bestLanes.clear();
-        ++history.attributeBatches;
-        s.seenNetVersion = ++s.net.version;
-    }
-
-private:
     struct LaneChange { int lane; SVCPermissions mask, original; };
     struct EdgeChange { int edge; std::vector<Network::AllowedSet> allowed; char check; };
     struct Choice {

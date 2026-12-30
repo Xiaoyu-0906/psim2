@@ -1,13 +1,14 @@
 # Experimental road network updates
 
 psim2 applies road changes on the simulation owner thread between steps.
-There are three interfaces.
+Choose the operation that matches the change.
 
 | Use case | Interface | Cost and ordering |
 |---|---|---|
 | One lane or edge under a standard SUMO client | TraCI `lane.setMaxSpeed`, `edge.setMaxSpeed`, `setAllowed`, `setDisallowed` | Each command applies once. Read back `lane.getAllowed` and `lane.getDisallowed`. |
 | Several ordinary lane speed limits together | Scheduled `limits` or in-process `setLaneSpeeds` | One revision check and one batch. Only the requested lanes and their braking bounds change. |
 | Multiple lane allow-lists | Scheduled `access` or in-process `setLanePermissions` | Check one revision. Refresh the affected edges and their predecessors together. |
+| Release tracked limits and permissions | Scheduled `restore` or in-process `restoreLaneOverrides` | Restore all named lanes in one revision or reject the entire request. |
 | Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
 
 The native [edits file](ENVIRONMENT.md) also accepts timed lane speeds and
@@ -99,6 +100,8 @@ SECONDS EXPECTED_REVISION dryLimits LANE SPEED [LANE SPEED ...]
 SECONDS EXPECTED_REVISION limits LANE SPEED [LANE SPEED ...]
 SECONDS EXPECTED_REVISION dryAccess LANE CLASSES [LANE CLASSES ...]
 SECONDS EXPECTED_REVISION access LANE CLASSES [LANE CLASSES ...]
+SECONDS EXPECTED_REVISION dryRestore LANE [LANE ...]
+SECONDS EXPECTED_REVISION restore LANE [LANE ...]
 SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION publish NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION drain NETWORK LANE_MAP_OR_DASH SOURCE_EDGE [SOURCE_EDGE ...] DEADLINE_SECONDS
@@ -175,6 +178,40 @@ They reject rail traffic, sublanes, continuous lane changes, variable
 speed signs, routing devices, adapted weights and rerouter closures.
 Use the existing TraCI commands or the ordinary edits file when those
 controls must operate with their own devices.
+
+### Release temporary lane edits
+
+An edited lane cannot disappear during publication. To retire a temporary
+road, release its tracked overrides first. The lane keeps its original
+speed and allowed classes even when the road was restricted to begin with.
+This also clears the dynamic speed flag used by class-specific limits.
+
+```text
+1 0 publish with-detour.net.xml
+2 1 limits detour_0 4
+2 2 access detour_0 bus
+4 3 dryRestore detour_0
+4 3 restore detour_0
+4 4 publish original.net.xml
+```
+
+In process, call `restoreLaneOverrides(["detour_0"], expectedRevision=3)`.
+The C entry point is `psim2_restore_lane_overrides`. A preview with
+`dryRun=True` checks the same conditions and leaves the version unchanged.
+The receipt's `laneRestoreCount` counts requested lanes. A successful
+batch consumes one revision and releases *all* tracked speed and access
+changes on the selected lanes. Each value returns to its setting before
+the first still-tracked edit of that attribute. Repeating a change to the
+same lane does not replace its stored original.
+
+Every ID must appear once and have an override. A missing ID, an unedited
+lane, an outdated revision or a conflicting controller rejects the batch
+before any change. Permission restorations have the same limits as access
+batches. Restoring and replacing are two separate transactions. A failed
+replacement keeps the restored values. Vehicles, stops and later scheduled
+edits are still subject to the regular migration checks.
+
+### Lane correspondence
 
 Stable edge and lane IDs are the default correspondence. To merge lanes
 on an edge, list every old lane on that edge, one old/new pair per line.
@@ -393,6 +430,12 @@ client's active program and its current clock forward. A rewind reloads
 the program in the checkpoint without changing which input definitions
 are accepted. This does not extend to inactive actuated controllers.
 
+A [fixed-time WAUT](ROAD_CONTROL.md#time-of-day-programs) remains part
+of the episode when a compatible graph is published. The current program,
+its inactive variants, pending GSP transitions and repeat clock remain
+on their previous timeline. An automatic switch scheduled for the same
+step runs after publication and the ordinary signal phase changes.
+
 The engine can bridge a broken connection while retaining the route prefix,
 destination, mandatory stops and via edges. An unreachable journey retries
 after one simulation second. Future departures defer their retry until due.
@@ -435,7 +478,7 @@ cannot be redirected by a merge. Internal movements must also keep
 their junction and road properties. Unsubscribe from an object before
 removing it. Loading a state still clears the client subscriptions.
 
-E1 loop passages and `SaveTLSProgram` logs can cross an update without
+E1 loop passages, `SaveTLSProgram` and `SaveTLSSwitchStates` logs can cross an update without
 a new reporting interval. Signals keep their controlled links and program.
 The loop must remain on an unchanged lane, road and junction pair.
 Vehicles already crossing it retain their entry times. The simulator

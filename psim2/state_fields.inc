@@ -113,6 +113,9 @@ inline void fields(Codec& a, SignalRecord& x) {
 inline void fields(Codec& a, SignalRecord::Run& x) {
     a(x.state, x.name, x.duration);
 }
+inline void fields(Codec& a, SwitchRecord& x) {
+    a(x.signal, x.program, x.state);
+}
 inline void fields(Codec& a, StripingParams& x) {
     a(x.stripeWidth, x.dawdling, x.minGapToVehicle, x.walkingAreaDetail, x.jamTime, x.jamTimeCrossing);
     a(x.jamTimeNarrow, x.jamFactor, x.legacyPosLat, x.reserveOncoming, x.reserveOncomingJunctions);

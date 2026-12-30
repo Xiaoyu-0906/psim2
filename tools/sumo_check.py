@@ -107,9 +107,12 @@ class Report:
         self.inputs = set()
         self.edges = set()
         self.signals = {}
+        self.programs = {}
+        self.schedules = scene.Schedules(scene.parse_time, scene.time2steps, scene.sumo_bool)
         self.program_sources = []
-        self.signal_detectors = set()
-        self.area_detectors = set()
+        self.controlled = []
+        self.detectors = {}
+        self.lane_lengths = {}
         self.measurements = []
         self.prefix = ""
 
@@ -151,10 +154,26 @@ class Report:
         self.inputs.add(path)
         chain = (*parents, path)
         stack = []
+        switches = []
+        logic = None
         try:
             with scene.open_xml(str(path)) as f:
                 for event, el in ET.iterparse(f, events=("start", "end")):
                     if event == "end":
+                        if logic is not None:
+                            if el is not logic:
+                                stack.pop()
+                                continue  # signal_program needs all nested rules and phases
+                            try:
+                                self.controlled.append((scene.psim2net.signal_program(el), path))
+                            except (ValueError, TypeError) as exc:
+                                self.add("signal program", el.get("id", ""), path, str(exc))
+                            logic = None
+                        if role == "additional-files" and el.tag == "WAUT":
+                            try:
+                                self.schedules.define(el.attrib, switches)
+                            except ValueError as exc:
+                                self.add("additional element", "WAUT", path, str(exc))
                         stack.pop()
                         el.clear()
                         if len(stack) == 1:
@@ -168,13 +187,11 @@ class Report:
                     device = scene.unsupported_device(el)
                     if device is not None:
                         self.add("vehicle device", f"has.{device}.device", path)
-                    if tag in ("phase", "condition", "assignment"):
-                        for key in ("earlyTarget", "finalTarget", "value", "check"):
-                            for function, name in scene.psim2net.RULE_DETECTOR.findall(el.get(key, "")):
-                                self.signal_detectors.add((function, name, path))
-                    if tag in ("e2Detector", "laneAreaDetector"):
-                        self.area_detectors.add(el.get("id"))
+                    if role == "additional-files" and (tag in launcher.LOOP_TAGS or tag in scene.psim2net.AREA_TAGS):
+                        self.detectors[el.get("id")] = dict(el.attrib, _tag=tag)
                     if role == "net-file":
+                        if tag == "lane" and el.get("id"):
+                            self.lane_lengths[el.get("id")] = el.get("length", "")
                         if tag == "edge" and el.get("id"):
                             self.edges.add(el.get("id"))
                         if tag == "junction" and el.get("type") not in JUNCTIONS:
@@ -182,7 +199,10 @@ class Report:
                         if tag != "tlLogic":
                             continue
                     if tag == "tlLogic":
+                        if el.get("type") in ("actuated", "delay_based"):
+                            logic = el
                         self.signals[el.get("id")] = el.get("type", "static")
+                        self.programs.setdefault(el.get("id"), {})[el.get("programID", "0")] = el.get("type", "static")
                         if el.get("type", "static") not in SIGNALS:
                             self.add("signal type", el.get("type"), path)
                     if role == "net-file":
@@ -218,7 +238,16 @@ class Report:
                         if len(stack) == 2 and tag not in DEMAND:
                             self.add("demand element", tag, path)
                     elif role == "additional-files":
-                        if tag in launcher.LOOP_TAGS or tag in ("edgeData", "laneData") or launcher.save_program(el):
+                        if tag == "WAUT":
+                            switches = []
+                        elif tag == "wautSwitch" and parent == "WAUT":
+                            switches.append(dict(el.attrib))
+                        elif tag == "wautJunction":
+                            try:
+                                self.schedules.bind(el.attrib)
+                            except ValueError as exc:
+                                self.add("additional element", tag, path, str(exc))
+                        elif tag in launcher.LOOP_TAGS or tag in ("edgeData", "laneData") or launcher.save_program(el):
                             target = el.get("dest" if tag == "timedEvent" else "file")
                             if tag not in launcher.LOOP_TAGS and target in ("NUL", "nul", "/dev/null"):
                                 continue
@@ -236,6 +265,27 @@ class Report:
                             self.add("additional element", tag, path, warning=tag in PRESENTATION)
         except (OSError, ValueError, ET.ParseError, EOFError) as exc:
             self.add("input", role, path, str(exc))
+
+    def check_observations(self):
+        # Resolve references only after all included files have been read.
+        # Generated actuator loops remain the engine's responsibility.
+        net = scene.psim2net
+        for program, source in self.controlled:
+            try:
+                used = net.signal_loops([program], self.detectors)
+            except ValueError as exc:
+                self.add("signal condition", program[0].get("id", ""), source, str(exc))
+                continue
+            for name, attrs in used.items():
+                lane = attrs.get("lane", "")
+                if lane not in self.lane_lengths:
+                    self.add("signal detector", name, source, f"unknown detector lane '{lane}'")
+                    continue
+                encode = net.area_line if attrs["_tag"] in net.AREA_TAGS else net.loop_line
+                try:
+                    encode(name, attrs, {"length": self.lane_lengths[lane]}, {})
+                except (KeyError, ValueError) as exc:
+                    self.add("signal detector", name, source, str(exc))
 
     def inspect(self, args, launcher):
         table = launcher.registry()
@@ -261,15 +311,18 @@ class Report:
             for name, base in sources.get(role, []):
                 if name:
                     self.scan(base / name, role, launcher)
-        for function, name, path in sorted(self.signal_detectors, key=str):
-            if function == "d":
-                self.add("signal condition", "d:" + name, path, "the arrival delay is not supported")
-            elif name in self.area_detectors:
-                self.add("signal condition", name, path, "lane area detectors are not supported")
+        self.check_observations()
         for source, path in self.program_sources:
             for key in ([source] if source else self.signals):
                 if key not in self.signals or self.signals[key].startswith("rail_"):
                     self.add("missing or unsupported road signal", key, path)
+        bound = {name for name, _ in self.schedules.bindings.values()}
+        for name in self.schedules.definitions.keys() - bound:
+            self.add("additional element", "WAUT", origin, f"no junction bound to '{name}'")
+        try:
+            self.schedules.validate(self.programs)
+        except ValueError as exc:
+            self.add("signal schedule", "WAUT", origin, str(exc))
         try:
             launcher.apply_output_prefix(v, self.prefix)
             occupied = launcher.add_default_measurements(v, self.measurements)

@@ -59,6 +59,9 @@ _lib.psim2_lane_limits.restype = ct.c_char_p
 _lib.psim2_lane_permissions.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                        ct.POINTER(ct.c_char_p), ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_permissions.restype = ct.c_char_p
+_lib.psim2_restore_lane_overrides.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
+                                              ct.POINTER(ct.c_char_p))
+_lib.psim2_restore_lane_overrides.restype = ct.c_char_p
 for _function in (_lib.psim2_start, _lib.psim2_exchange, _lib.psim2_finish):
     _function.restype = ct.c_char_p
 
@@ -296,6 +299,19 @@ def setLanePermissions(allowed, *, expectedRevision, dryRun=False):
     result = ct.c_char_p()
     _check(_lib.psim2_lane_permissions(expectedRevision, dryRun, len(ids), array(*ids), array(*masks),
                                       ct.byref(result)))
+    return json.loads(result.value)
+
+
+def restoreLaneOverrides(lanes, *, expectedRevision, dryRun=False):
+    """Restore each selected lane's speed and permissions from before its first tracked edits."""
+    _validate_update(expectedRevision, dryRun)
+    if not isinstance(lanes, (list, tuple)) or not lanes:
+        raise ValueError("lanes must be a nonempty list or tuple of lane IDs")
+    if any(not isinstance(lane, str) or not lane or "\0" in lane for lane in lanes):
+        raise ValueError("Invalid lane ID")
+    ids = (ct.c_char_p * len(lanes))(*(lane.encode("utf-8") for lane in lanes))
+    result = ct.c_char_p()
+    _check(_lib.psim2_restore_lane_overrides(expectedRevision, dryRun, len(ids), ids, ct.byref(result)))
     return json.loads(result.value)
 
 

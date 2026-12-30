@@ -46,8 +46,9 @@ adaptation interval fails both preflight and startup.
 An `include` directly under `additional` loads another local XML file.
 Its href and detector files resolve from the declaring directory. Nested
 includes are bounded to 64 files per chain. Cyclic references fail. The cache
-uses expanded content. Route-file includes and conditional WAUT switching
-remain unsupported. Calibrators change demand, and vaporizers remove vehicles.
+uses expanded content. Route-file includes remain unsupported.
+[Fixed-time WAUT switching](ROAD_CONTROL.md#time-of-day-programs) can use
+bindings in later files. Calibrators change demand, and vaporizers remove vehicles.
 Ignoring them can change both volumes and travel times. A calibrator's rate
 target is never added to ordinary demand by the converter. An explicit
 `has.taxi.device=true` requires dispatch and fails in strict mode. Allowing
@@ -157,15 +158,22 @@ To capture the phases actually displayed, specify this in an additional file:
 ```xml
 <additional>
     <timedEvent type="SaveTLSProgram" source="B1" dest="history.xml.gz"/>
+    <timedEvent type="SaveTLSSwitchStates" source="B1" dest="switches.xml.gz"/>
 </additional>
 ```
 
 Omit `source` to include all controllers on a network of road signals.
-The file records one static program block per uninterrupted program ID.
+`SaveTLSProgram` records one static program block per uninterrupted program ID.
 Blocks from different controllers can appear in a different order than in
 SUMO. Compare each controller by ID and simulated time.
 Adjacent equal states merge under the first phase name. The sample is
 taken once at the end of each step. A zero-time phase need never appear.
 The last block is written on close. Storage grows with state changes since
-the last program switch. Rail controllers and the other timed-event types
-are outside this output's scope.
+the last program switch.
+
+`SaveTLSSwitchStates` writes a `tlsStates` document. It records the first
+observed state and then each change in program ID or colors, even on an
+empty road. Each `tlsState` carries time, ID, program ID, phase index,
+colors and the optional phase name. Changing only the phase number or
+name does not emit a row. Use separate destinations for the two formats.
+Rail controllers and other timed-event types remain outside this scope.

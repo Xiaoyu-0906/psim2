@@ -67,17 +67,26 @@ struct SignalRecord {
     std::vector<Run> runs;
     void update(const Sim&, bool closing);
 };
+// SaveTLSSwitchStates reports color or program changes. Phase index and
+// name are attributes of an event, not independent triggers.
+struct SwitchRecord {
+    FILE* out = nullptr;
+    int signal = -1;
+    std::string program, state;
+    void update(const Sim&);
+};
 struct Measurements {
     std::map<std::string, XmlOutput> files;
     std::vector<SignalRecord> signals;
+    std::vector<SwitchRecord> switches;
     std::vector<MeanOutput> means;
     std::vector<std::vector<SensorMove>> moves;
     std::vector<InductionLoop> loops;
     std::unordered_map<std::string,int> loopIdx;
     std::vector<std::vector<int>> loopsByLane;
     bool active() const { return !means.empty() || !loops.empty(); }
-    bool hasOutputs() const { return active() || !signals.empty(); }
-    static std::string destination(const std::string& definition);
+    bool hasOutputs() const { return active() || !signals.empty() || !switches.empty(); }
+    static std::string destination(const std::string& definition, std::string* root = nullptr);
     void open(const Sim&);
     void crossing(const Sim&, int veh, int lane, Crossing);
     void collect(const Sim&);

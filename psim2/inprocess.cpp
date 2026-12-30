@@ -222,6 +222,25 @@ extern "C" const char* psim2_lane_permissions(long long base, int preview, size_
     });
 }
 
+extern "C" const char* psim2_restore_lane_overrides(long long base, int preview, size_t count,
+                                                     const char* const* ids, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !ids || e.failed) throw std::runtime_error("invalid lane restoration");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryRestore" : "restore";
+        request.restoreLanes.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!ids[i]) throw std::runtime_error("null lane ID to restore");
+            request.restoreLanes.emplace_back(ids[i]);
+        }
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
+        *result = e.receipt.c_str();
+    });
+}
+
 extern "C" const char* psim2_finish() noexcept {
     return guarded([] {
         if (!current) return;

@@ -15,6 +15,7 @@ namespace ps::state {
 inline void fields(Codec& a, NetworkRequest& x) {
     a(x.at, x.deadline, x.base, x.mode, x.path, x.mapping, x.sources, x.migrateOccupied, x.maxDisplacement, x.limits);
     if (x.isAccess()) a(x.permissions);
+    if (x.isRestore()) a(x.restoreLanes);
 }
 
 namespace {
@@ -25,12 +26,23 @@ constexpr uint32_t delayRevision = 6;
 constexpr uint32_t combinedRevision = 7;
 constexpr uint32_t signalObservationRevision = 8;
 constexpr uint32_t permissionRevision = 9;
+constexpr uint32_t controlRevision = 10;
 
 uint32_t revision(const Sim& s) {
+    if (!s.programSchedules.empty() || !s.sensors.switches.empty()) return controlRevision;
+    for (const auto& r : s.tlsRT) if (r.switchAdjustment) return controlRevision;
+    for (const auto& entry : s.client.inactivePrograms)
+        if (entry.second.runtime.switchAdjustment) return controlRevision;
     // Applied overrides use the existing ledger. Only unprocessed
     // permission requests need to carry an extra list of class names.
-    if (s.netUpdates && std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
-            [](const NetworkRequest& r) { return r.isAccess(); })) return permissionRevision;
+    if (s.netUpdates) {
+        bool pendingAccess = false;
+        for (const auto& r : s.netUpdates->requests) {
+            if (r.isRestore()) return controlRevision;
+            pendingAccess |= r.isAccess();
+        }
+        if (pendingAccess) return permissionRevision;
+    }
     if (!s.signalAreas.empty() || !s.arrivalLoops.empty()) return signalObservationRevision;
     if (!s.delaySignals.empty()) return s.opt.collisionStopTime > 0 ? combinedRevision : delayRevision;
     if (s.opt.collisionStopTime > 0) return collisionRevision;
@@ -136,9 +148,9 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > permissionRevision) {
+    if (version < sceneRevision || version > controlRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(permissionRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(controlRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
@@ -186,10 +198,47 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     }
     if (version >= signalObservationRevision) {
         a(s.signalAreas, s.arrivalLoops);
-        require(version == permissionRevision || !s.signalAreas.empty() || !s.arrivalLoops.empty(),
+        require(version >= permissionRevision || !s.signalAreas.empty() || !s.arrivalLoops.empty(),
                 "missing signal observations");
     }
+    if (version >= controlRevision) {
+        size_t count = s.programSchedules.size();
+        a(m.switches, count);
+        auto clock = [&](TLSRT& r) {
+            a(r.switchAdjustment);
+            require(!r.switchAdjustment || (r.nextSwitch >= 0 && r.switchAdjustment >= -r.nextSwitch &&
+                    r.switchAdjustment <= TIME_MAX - r.nextSwitch),
+                    "invalid reported signal time");
+        };
+        for (auto& r : s.tlsRT) clock(r);
+        for (auto& entry : s.client.inactivePrograms) clock(entry.second.runtime);
+        // The scene CRC fixes all IDs, programs and times. Never use decoded
+        // schedule lengths or identifiers to bind to a different controller.
+        if (a.loading()) {
+            require(live && live->programSchedules.size() == count, "WAUT definitions differ");
+            s.programSchedules = live->programSchedules;
+        }
+        for (auto& plan : s.programSchedules) {
+            a(plan.cursor, plan.due, plan.cycleStart, plan.pending);
+            require(plan.cycleStart == 0 || (plan.period > 0 && plan.cycleStart > 0 &&
+                    plan.cycleStart % plan.period == 0), "invalid WAUT cycle");
+            if (plan.cursor == plan.events.size()) {
+                require(plan.due == TIME_MAX, "invalid completed WAUT");
+            } else {
+                require(plan.cursor < plan.events.size() && plan.due >= s.now && plan.due < TIME_MAX,
+                        "invalid WAUT cursor");
+                const Time offset = plan.due - plan.events[plan.cursor].first;
+                require(offset >= plan.cycleStart && offset - plan.cycleStart < DELTA_T, "invalid WAUT clock");
+            }
+            for (const auto& [event, source] : plan.pending)
+                require(plan.procedure != SwitchProcedure::Direct && event < plan.events.size() &&
+                        (s.net.tls.at(plan.signal).programID == source ||
+                         s.client.inactivePrograms.count({plan.signal, source})), "invalid pending WAUT switch");
+        }
+        if (a.loading()) s.refreshProgramEvent();
+    }
     if (hasNetwork) history(a, s, live);
+    require(version != controlRevision || revision(s) == controlRevision, "missing schedule or switch state");
     require(version != permissionRevision || (hasNetwork && revision(s) == permissionRevision),
             "missing scheduled permission change");
     a.finish();
@@ -209,6 +258,7 @@ template<class T> void bind(std::vector<T>& next, const std::vector<T>& live) {
 
 void validate(Sim& x, const Sim& s, Time time) {
     require(x.now == time && x.step >= 0 && x.now >= 0, "clock mismatch");
+    require(x.programSchedules.size() == s.programSchedules.size(), "WAUT configuration differs");
     require(validReportPeriod(x.opt.summaryPeriod) && validReportPeriod(x.opt.edgedataPeriod),
             "invalid native output period");
     require(x.nextScheduledEdit <= x.scheduledEdits.size(), "invalid edit cursor");
@@ -271,6 +321,9 @@ void validate(Sim& x, const Sim& s, Time time) {
     auto& m = x.sensors;
     bind(m.loops, s.sensors.loops);
     bind(m.signals, s.sensors.signals);
+    bind(m.switches, s.sensors.switches);
+    for (size_t i = 0; i < m.switches.size(); ++i)
+        require(m.switches[i].signal == s.sensors.switches[i].signal, "switch definition differs");
     bind(m.means, s.sensors.means);
     for (size_t i = 0; i < m.signals.size(); ++i)
         require(m.signals[i].signal == s.sensors.signals[i].signal, "signal definition differs");
@@ -453,6 +506,9 @@ void commit(Sim& s, Sim& x) noexcept {
     s.rtTurnCount.swap(x.rtTurnCount);
     auto& m = s.sensors;
     m.signals.swap(x.sensors.signals);
+    s.programSchedules.swap(x.programSchedules);
+    exchangeValue(s.nextProgramEvent, x.nextProgramEvent);
+    m.switches.swap(x.sensors.switches);
     m.means.swap(x.sensors.means);
     m.loops.swap(x.sensors.loops);
     m.loopIdx.swap(x.sensors.loopIdx);

@@ -4,6 +4,9 @@
 
 ### Runtime road edits and trajectory output
 
+- Run fixed-time [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs) across live graph changes. Record actual color and program transitions with `SaveTLSSwitchStates`. Preserve these clocks and pending lane restorations in native checkpoint format 10.
+- Preview and release tracked lane speed and permission changes with `dryRestore`, `restore` or `restoreLaneOverrides`. A subsequent graph update can remove a released lane subject to the existing migration checks.
+- Reuse the signal detector checks in static preflight. Reject unknown native measurement kinds and incompatible XML roots before opening destinations.
 - Parse clock-form start and end times in native runs. A value such as `15:0:0:0` previously stopped a run after 15 seconds.
 
 - Add [network update plans](docs/NET_UPDATES.md) and the in-process calls `getNetworkRevision`, `setLaneSpeeds` and `publishNetwork`. Stage replacements before committing. Preserve compatible actuated signals, ongoing transfers and timed stops. Checkpoint pending updates, including holds at multiple entry roads, separately from ordinary format-3 saves.

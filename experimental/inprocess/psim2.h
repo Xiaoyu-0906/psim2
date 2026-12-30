@@ -58,6 +58,9 @@ const char* psim2_lane_limits(long long base, int preview, size_t count, const c
 /* One comma-separated allow-list per lane, or the single word all or none. */
 const char* psim2_lane_permissions(long long base, int preview, size_t count, const char* const* ids,
                                   const char* const* classes, const char** result) PSIM2_NOEXCEPT;
+/* Release all tracked speed and permission changes on the selected lanes. */
+const char* psim2_restore_lane_overrides(long long base, int preview, size_t count, const char* const* ids,
+                                        const char** result) PSIM2_NOEXCEPT;
 
 #ifdef __cplusplus
 }

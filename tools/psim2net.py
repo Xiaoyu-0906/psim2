@@ -281,7 +281,7 @@ def check_program(tid, pid, phases):
 
 
 def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False, additional_limits=None, begin=0,
-            detectors=None, type_groups=None, *, network_context=None):
+            detectors=None, type_groups=None, *, network_context=None, schedules=None):
     """used_edges: set of normal edge ids routes use (None = keep everything).
     tls_override: traffic light programs loaded after the net (additional files), id -> (attrs, phases, params);
     the last loaded program of a traffic light is the active one (MSTLLogicControl::TLSLogicVariants::addLogic).
@@ -536,6 +536,9 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
     tls_order += [jid for jid in junctions if jid not in tls and (jid in used_tls or (
         jid in keep_junctions and junctions[jid].get("type") in ("rail_signal", "rail_crossing")))]
     tls_order += sorted(used_tls - set(tls_order))
+    if schedules is not None and schedules.bindings:
+        schedules.validate({tid: {key: record[0].get("type", "static") for key, record in group.items()}
+                            for tid, group in programs.items() if tid in used_tls})
     for tid in tls_order:
         jtype = junctions.get(tid, {}).get("type", "")
         if jtype in ("rail_signal", "rail_crossing") and tid not in tls:

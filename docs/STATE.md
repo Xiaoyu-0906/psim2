@@ -61,10 +61,15 @@ its own network-history flag.
 | 7 | Both sets of data |
 | 8 | Custom E2 signal observations or E1 arrival-delay history, with flags for optional collision and delay clocks |
 | 9 | Pending `access` or `dryAccess` requests with per-lane class lists, together with any active signal and collision state |
+| 10 | WAUT clocks and pending GSP transitions, a reported switch time that differs from the event clock, previous `SaveTLSSwitchStates` values or future `restore` and `dryRestore` requests, together with earlier controller and road state |
 
 After the last permission request has run, the permanent changes fit the
 existing network ledger. Later saves use the format required by the remaining
-state. An older engine cannot read a format-9 checkpoint.
+state. Use the same scene and detector definitions for format 10.
+Rewinding the signal recorder preserves the last emitted colors and program,
+so the first resumed step only writes a row if there is a change. A WAUT
+schedule requires native checkpoints without a time offset. Older readers
+reject formats above the maximum they implement.
 
 Reopening a checkpoint uses the saved collision duration and detector range.
 If either setting was active, an explicitly conflicting value fails.

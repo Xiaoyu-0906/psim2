@@ -215,7 +215,7 @@ LOOP_TAGS = {"e1Detector", "inductionLoop"}
 UNWRITTEN_OUTPUTS = {"e2Detector", "laneAreaDetector", "e3Detector",
                      "entryExitDetector", "instantInductionLoop", "routeProbe",
                      "vTypeProbe", "timedEvent"}
-IGNORED_INPUTS = {"calibrator", "WAUT", "wautJunction", "vaporizer", "include"}
+IGNORED_INPUTS = {"calibrator", "vaporizer", "include"}
 
 
 MEAN_KEYS = set("id file period freq begin end excludeEmpty withInternal minSamples maxTraveltime vTypes "
@@ -225,16 +225,19 @@ MEAN_ATTRIBUTES = set("sampledSeconds traveltime overlapTraveltime density overl
                       "laneChangedTo vaporized teleported flow distance".split())
 
 
+SIGNAL_OUTPUTS = {"SaveTLSProgram": "additional", "SaveTLSSwitchStates": "tlsStates"}
+
+
 def save_program(element):
-    return element.tag == "timedEvent" and element.get("type") == "SaveTLSProgram"
+    return element.tag == "timedEvent" and element.get("type") in SIGNAL_OUTPUTS
 
 
 def measurement(tag, attributes, path, prefix):
     fields = dict(attributes)
     if tag == "timedEvent":
-        if not fields.get("dest") or fields.get("type") != "SaveTLSProgram" or set(fields) - {"type", "source", "dest"}:
-            raise ValueError("SaveTLSProgram expects dest and optional source")
-        return measurement_definition("SaveTLSProgram", {"id": fields.get("source", ""), "file": fields["dest"]},
+        if not fields.get("dest") or fields.get("type") not in SIGNAL_OUTPUTS or set(fields) - {"type", "source", "dest"}:
+            raise ValueError(f"{fields.get('type', tag)} expects dest and optional source")
+        return measurement_definition(fields["type"], {"id": fields.get("source", ""), "file": fields["dest"]},
                                       path, prefix)
     if not fields.get("id") or not fields.get("file"):
         raise ValueError(f"{tag} needs id and file")
@@ -290,8 +293,10 @@ def check_additional_files(files, allow, quiet, prefix=""):
     definitions = []
     if not files:
         return definitions
+    reports, bindings = [], set()
     for path in files.split(","):
         outputs, inputs = Counter(), Counter()
+        declared = []
         with psim2scen.open_xml(path) as src:
             events = ET.iterparse(src, events=("start", "end"))
             _, root = next(events)
@@ -312,8 +317,17 @@ def check_additional_files(files, allow, quiet, prefix=""):
                         outputs[element.tag] += 1
                     elif element.tag in IGNORED_INPUTS:
                         inputs[element.tag] += 1
+                    elif element.tag == "WAUT":
+                        declared.append(element.get("id"))
+                    elif element.tag == "wautJunction":
+                        bindings.add(element.get("wautID"))
                     element.clear()
                     root.clear()
+        reports.append((path, outputs, inputs, declared))
+    for path, outputs, inputs, declared in reports:
+        # The junction binding can be in a later file. Retain the original
+        # unsupported-input diagnostic when a declaration has no consumers.
+        inputs.update("WAUT" for key in declared if key not in bindings)
         problems = [f"{problem}: " + ", ".join(f"{tag} ({n})" for tag, n in sorted(counts.items()))
                     for counts, problem in ((outputs, "requested additional outputs are not implemented"),
                                             (inputs, "additional elements are not implemented")) if counts]
@@ -350,7 +364,7 @@ def validate_measurements(definitions, occupied):
     for definition in definitions:
         fields = dict(item.split("=", 1) for item in definition.split("\t"))
         dest = fields["file"]
-        root = {"inductionLoop": "detector", "SaveTLSProgram": "additional"}.get(fields["kind"], "meandata")
+        root = "detector" if fields["kind"] == "inductionLoop" else SIGNAL_OUTPUTS.get(fields["kind"], "meandata")
         if dest in occupied or roots.setdefault(dest, root) != root:
             raise ValueError(f"Measurement conflicts with another XML output: {dest}")
         if root == "detector":
@@ -377,7 +391,8 @@ def measurement_args(definitions, occupied):
 
 
 def cached_scene(net, routes, additional, flags, weights, network_context=None):
-    files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py", "sumo_check.py")]
+    files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "signal_schedule.py",
+                                             "sumo_launcher.py", "sumo_check.py")]
     for role, group in (("network", net), ("route", routes), ("additional", additional), ("weight", weights)):
         names = ([group] if role == "network" else group.split(",")) if group else []
         files.extend((role, Path(path)) for path in names)
@@ -591,6 +606,9 @@ def network_schedule(v, measurements, original_inputs=()):
                         not item or any(c.isspace() for c in item)
                         for classes in fields[4::2] for item in classes.split(",")):
                     raise ValueError("expected LANE CLASSES pairs")
+            elif action in ("dryRestore", "restore"):
+                if len(fields) < 4:
+                    raise ValueError("expected one or more lane IDs to restore")
             elif action in ("dryRun", "publish", "drain"):
                 if action == "drain":
                     if len(fields) < 7 or not float(at) < float(fields[-1]) <= 9e15:
@@ -625,6 +643,9 @@ def candidate_schedule(schedule, rows, options):
             continue
         if action in ("limits", "dryLimits", "access", "dryAccess"):
             fields[3::2] = map(quoted, fields[3::2])
+            continue
+        if action in ("restore", "dryRestore"):
+            fields[3:] = map(quoted, fields[3:])
             continue
         source = schedule.parent / fields[3]
         if source not in networks:

@@ -80,24 +80,8 @@ TraciSession::TraciSession(Sim& sim) : s(sim) {
     s.client.initialized = true;
     routeNames.resize(s.routes.size());
     for (const auto& p : s.routeIdx) routeNames.at(p.second) = p.first;
-    for (int i = 0; i < (int)s.net.tls.size(); ++i) {
-        for (const SignalProgram& def : s.net.tls[i].alternatives) {
-            if (def.phases.empty()) continue;
-            TraciProgram p;
-            p.id = def.programID;
-            p.type = traciSignalType(def);
-            p.phases = def.phases;
-            p.params = def.params;
-            Time cycle = 0;
-            for (const Phase& phase : p.phases) cycle += phase.duration;
-            Time offset = ((s.now - def.offset) % cycle + cycle) % cycle;
-            while (offset >= p.phases[p.runtime.step].duration) offset -= p.phases[p.runtime.step++].duration;
-            p.runtime.lastSwitch.assign(p.phases.size(), s.now);
-            p.runtime.lastEnd.assign(p.phases.size(), s.now);
-            p.runtime.nextSwitch = s.now + p.phases[p.runtime.step].duration - offset;
-            inactivePrograms.emplace(std::make_pair(i,p.id), std::move(p));
-        }
-    }
+    // Scheduled scenes initialize the same variants before the first client.
+    if (s.programSchedules.empty()) s.initProgramVariants();
 }
 
 // @traci simulation,vehicle,edge,lane,trafficlight,inductionloop subscribe unsubscribe getSubscriptionResults getAllSubscriptionResults

@@ -143,6 +143,14 @@ int main(int argc, char** argv) try {
         receipt(r, "published");
         advance(34);
         frame(34000, 3);
+        check(psim2_restore_lane_overrides(3, 1, 2, ids, &r));
+        receipt(r, "preview");
+        frame(34000, 3);
+        check(psim2_restore_lane_overrides(2, 0, 2, ids, &r));
+        receipt(r, "rejected");
+        check(psim2_restore_lane_overrides(3, 0, 2, ids, &r));
+        receipt(r, "published");
+        frame(34000, 4);
         checkpoint(tc::CMD_LOAD_SIMSTATE, cut);
         const auto restored = frame(28000, 0);
         require(restored.epoch != before.epoch && restored.rows == before.rows, "rewind mismatch");
