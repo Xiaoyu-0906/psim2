@@ -16,6 +16,7 @@ struct Episode {
     std::unique_ptr<ps::TraciSession> session;
     ps::wire::Writer reply;
     std::string receipt;
+    ps::updates::Preview preview;
     const std::thread::id owner = std::this_thread::get_id();
     const pid_t pid = getpid();
     bool failed = false;
@@ -75,6 +76,9 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         auto& e = episode();
         if (!data || !result || !size || e.failed) throw std::runtime_error("invalid or failed psim2 exchange");
         e.failed = true;
+        // A command can change vehicle state, load a checkpoint at the
+        // very same time and revision, or step. Invalidate before dispatch.
+        e.preview.reset();
         e.reply = e.session->dispatch(ps::wire::Reader(data, length));
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
@@ -99,7 +103,7 @@ extern "C" const char* psim2_publish_network(const char* path, const char* mappi
         request.mapping = mapping;
         request.migrateOccupied = migrate != 0;
         request.maxDisplacement = limit;
-        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions());
+        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions(), e.preview);
         *result = e.receipt.c_str();
     });
 }
@@ -127,7 +131,7 @@ extern "C" const char* psim2_lane_limits(long long base, int preview, size_t cou
             if (!ids[i]) throw std::runtime_error("null lane ID");
             request.limits.emplace_back(ids[i], speeds[i]);
         }
-        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions());
+        e.receipt = ps::updates::publish(e.sim, request, e.session->hasSubscriptions(), e.preview);
         *result = e.receipt.c_str();
     });
 }

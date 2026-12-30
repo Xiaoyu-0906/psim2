@@ -2,6 +2,7 @@
 #pragma once
 #include "model.hpp"
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <zlib.h>
 #include <sstream>
@@ -51,7 +52,6 @@ inline void fingerprint(uint32_t& crc, const std::string& line) {
 std::string json(const std::string& value);
 void validatePaths(const Sim& s);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
-std::string publish(Sim& live, const NetworkRequest& request, bool subscribed);
 struct Prepared {
     explicit Prepared(const Sim& live);
     Sim next;
@@ -65,7 +65,19 @@ struct Prepared {
     std::ostringstream vehicles, gaps, repairs, retired;
     void prepare(const Sim& live, const NetworkRequest& request);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
+    bool matches(const Sim& live, const NetworkRequest& request) const;
+    bool reusable() const { return !previewText.empty(); }
+private:
+    // Never serialized. Retain only the source bytes the reader actually used.
+    std::string previewText;
+    long long previewBase = -1;
+    double previewDisplacement = 0;
+    bool previewOccupied = false;
 };
+
+// The owner must clear the slot before dispatching any other command.
+using Preview = std::unique_ptr<Prepared>;
+std::string publish(Sim& live, const NetworkRequest& request, bool subscribed, Preview& slot);
 
 enum class Repair { Valid, Repaired, Waiting };
 Repair repairRoute(Sim& s, int v);

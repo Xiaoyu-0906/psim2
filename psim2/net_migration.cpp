@@ -2,6 +2,7 @@
 #include "net_update.hpp"
 #include "scene.hpp"
 
+#include <array>
 #include <filesystem>
 #include <iomanip>
 #include <unordered_set>
@@ -21,12 +22,12 @@ Options stagingOptions(const Sim& s) {
 
 // Only network records are accepted. In particular STEP would mutate the
 // process-wide time base, and demand must never be loaded a second time.
-void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t& crc) {
+void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t& crc, std::string* text) {
     static const std::unordered_set<std::string> tags = {
         "NETVERSION", "LEFTHAND", "NOINTERNAL", "EDGE", "ETYPE", "LANE", "LIMIT", "LANEZ",
         "LBIDI", "JUNC", "REQ", "CONN", "TLS", "TLPROGRAM", "PHASE", "ALTPHASE", "ROUNDABOUT",
         "TLPARAM", "ALTPARAM", "TLCOND", "TLFUNC", "TLASSIGN", "TLLOOP", "ACCELLANE", "STOPOFFSET"};
-    std::ifstream in(path);
+    std::ifstream in(path, std::ios::binary);
     require(bool(in), "cannot open candidate network " + path);
     Network& n = s.net;
     // computeEdgeLevels breaks cycles and ties by numeric edge order. Load
@@ -58,6 +59,10 @@ void readNetwork(Sim& s, const Network& live, const std::string& path, uint32_t&
     for (std::string line; std::getline(in, line);) {
         ++number;
         fingerprint(crc, line);
+        if (text) {
+            text->append(line);
+            if (!in.eof()) text->push_back('\n');
+        }
         splitSceneRecord(line, fields);
         if (fields.empty() || fields[0][0] == '#') continue;
         const auto& tag = fields[0];
@@ -864,6 +869,26 @@ Prepared::Prepared(const Sim& live) : next(stagingOptions(live)) {
     gaps << std::setprecision(17);
 }
 
+// A timestamp, size or checkpoint CRC alone cannot establish equality.
+// A miss simply runs the normal validation path, including error reporting.
+bool Prepared::matches(const Sim& live, const NetworkRequest& r) const {
+    if (next.now != live.now || next.step != live.step || previewBase != r.base ||
+            previewOccupied != r.migrateOccupied || previewDisplacement != r.maxDisplacement ||
+            !r.mapping.empty() || sourcePath != std::filesystem::absolute(r.path).string()) return false;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(sourcePath, ec)) return false;
+    std::ifstream file(sourcePath, std::ios::binary);
+    if (!file) return false;
+    std::array<char, 32768> buf;
+    size_t at = 0;
+    while (at < previewText.size()) {
+        const size_t n = std::min(buf.size(), previewText.size() - at);
+        if (!file.read(buf.data(), n) || previewText.compare(at, n, buf.data(), n) != 0) return false;
+        at += n;
+    }
+    return file.peek() == std::char_traits<char>::eof() && file.eof() && !file.bad();
+}
+
 void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     Sim& s = next;
     s.now = live.now;
@@ -871,7 +896,14 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.net.usedClasses = live.net.usedClasses;
     s.net.usedIgnoring = live.net.usedIgnoring;
     sourcePath = std::filesystem::absolute(request.path).string();
-    readNetwork(s, live.net, sourcePath, sourceCRC);
+    std::error_code ec;
+    const bool keep = request.preview() && request.mapping.empty() && std::filesystem::is_regular_file(sourcePath, ec);
+    if (keep) {
+        previewBase = request.base;
+        previewOccupied = request.migrateOccupied;
+        previewDisplacement = request.maxDisplacement;
+    }
+    readNetwork(s, live.net, sourcePath, sourceCRC, keep ? &previewText : nullptr);
     // initTLS normalizes implicit next phases and places actuated loops. Run
     // it on the candidate only. The live clock is copied after validation.
     for (const auto& tls : s.net.tls)

@@ -159,6 +159,22 @@ request opts in to migration. The displacement bound defaults to 10 m
 and must be positive and at most 100 m. There is no editor, socket
 extension, automatic construction fallback or partial graph API.
 
+### Consecutive requests
+
+A preview leaves the live simulation unchanged. The controller can retain
+one validated plan for another preview or a publication at the same step.
+This saves a second full graph build and vehicle migration. It temporarily
+keeps the staged graph, the parsed vehicles, the diagnostics and a copy of
+the candidate bytes in memory. The engine compares the underlying network
+file byte for byte, checks the revision and requires the same migration
+settings. An explicit lane map disables this reuse.
+
+In batch mode the plan lives only inside that step's command loop. In
+process, querying the revision is safe between calls. Any TraCI exchange
+(including a read, step or checkpoint load), a batch of limits or closing
+the session discards the plan. A different request goes through normal
+validation. Previews are never serialized into a checkpoint.
+
 ## What a receipt means
 
 Inspect each result, even if the simulator exits successfully. A request

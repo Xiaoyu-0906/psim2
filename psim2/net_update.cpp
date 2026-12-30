@@ -185,8 +185,8 @@ struct Limits {
     }
 };
 
-static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r) {
-    std::unique_ptr<Prepared> plan;
+static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot) {
+    Preview cached = std::move(slot), plan;
     Limits limits;
     std::string result;
     try {
@@ -198,8 +198,13 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         } else {
             if (s.net.version - state.published != state.attributeBatches)
                 throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
-            plan = std::make_unique<Prepared>(s);
-            plan->prepare(s, r);
+            if (cached && cached->matches(s, r)) {
+                plan = std::move(cached);
+            } else {
+                cached.reset();
+                plan = std::make_unique<Prepared>(s);
+                plan->prepare(s, r);
+            }
         }
         result = report(s, r, r.preview() ? "preview" : "published", "", plan.get());
     } catch (const std::exception& error) {
@@ -207,9 +212,12 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
     }
     // Even receipt allocation or a failed write must not follow the commit.
     result = record(state, std::move(result));
-    if (!r.preview()) {
-        if (plan) plan->commit(s, state);
-        else limits.commit(s, state);
+    if (r.preview()) {
+        if (plan && plan->reusable()) slot = std::move(plan);
+    } else if (plan) {
+        plan->commit(s, state);
+    } else {
+        limits.commit(s, state);
     }
     return result;
 }
@@ -330,10 +338,11 @@ void Sim::openUpdateLogs() {
     }
 }
 
-std::string updates::publish(Sim& live, const NetworkRequest& request, bool subscribed) {
+std::string updates::publish(Sim& live, const NetworkRequest& request, bool subscribed, Preview& slot) {
+    if (subscribed || request.isLimits()) slot.reset();
     if (subscribed && !request.isLimits()) return report(live, request, "rejected", "unsubscribe before publishing a network");
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
-    auto result = attempt(live, *state, request);
+    auto result = attempt(live, *state, request, slot);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
     return result;
 }
@@ -368,9 +377,12 @@ bool Sim::updateHolds(int v) const {
 void Sim::processNetworkUpdates() {
     using namespace updates;
     auto& st = *netUpdates;
+    // A batch can share a preview only within this single step boundary.
+    Preview slot;
     while (!st.requests.empty() && st.requests.front().at <= now) {
         const auto& r = st.requests.front();
         if (r.mode == "cancel" || r.mode == "drain") {
+            slot.reset();
             std::string error;
             if (r.base != net.version) error = "stale graph version";
             else if (r.mode == "cancel") {
@@ -400,9 +412,10 @@ void Sim::processNetworkUpdates() {
                 record(st, report(*this, r, "draining", ""));
                 st.drain = r;
             }
-        } else attempt(*this, st, r);
+        } else attempt(*this, st, r, slot);
         st.requests.pop_front();
     }
+    slot.reset();
     if (st.drain) {
         // Hold all entrances together. Restrict the per-step check to their
         // approach lanes, downstream junctions and committed movements.
@@ -422,7 +435,7 @@ void Sim::processNetworkUpdates() {
             auto r = std::move(*st.drain);
             st.drain.reset();
             if (now >= r.deadline) record(st, report(*this, r, "timeout", ""));
-            else attempt(*this, st, r);
+            else attempt(*this, st, r, slot);
         }
     }
     for (auto it = st.waiting.begin(); it != st.waiting.end();) {
