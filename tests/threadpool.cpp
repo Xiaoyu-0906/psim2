@@ -8,6 +8,17 @@
 
 int main() {
     ps::ThreadPool pool(4);
+    // Counts must stay with the submitting phase, including on
+    // immediate reuse. Only the owner works in a serial region.
+    pool.setTag(ps::ThreadPool::T_PLAN);
+    pool.setSerial(true);
+    std::atomic<int> serialVisits{0};
+    pool.parallel_for(200, [&](int) { ++serialVisits; }, 1);
+    assert(serialVisits == 200);
+    const auto solo = pool.stat(ps::ThreadPool::T_PLAN);
+    assert(solo.serialCalls == 1 && solo.calls == 0);
+    assert(solo.wall == solo.busy && solo.wall == solo.serialWall);
+    pool.setTag(ps::ThreadPool::T_OTHER);
     for (bool serial : {false, true, false}) {
         pool.setSerial(serial);
         bool failed = false;
@@ -26,6 +37,8 @@ int main() {
     // Late arrivals, partially filled chunks and immediate reuse of the
     // captured buffer. Every visit must be visible before the next call.
     for (int step = 0; step < 1500; ++step) {
+        const auto tag = step % 2 ? ps::ThreadPool::T_EXEC : ps::ThreadPool::T_LC;
+        pool.setTag(tag);
         const int n = (step * 73) % 257 + 1;
         const int grain = step % 11 + 1;
         std::array<std::atomic<int>, 257> hits;
@@ -40,7 +53,13 @@ int main() {
             assert(hits[i].load() == (i < n));
             assert(data[i] == (i < n ? step + 1 : 0));
         }
+        const auto& times = pool.stat(tag);
+        assert(times.calls + times.serialCalls == step / 2 + 1);
+        assert(times.busy >= times.serialWall && times.serialWall <= times.wall);
+        assert(times.busy <= times.wall * pool.size() + 1e-9);
     }
+    assert(pool.stat(ps::ThreadPool::T_PLAN).busy == solo.busy);
+    pool.setTag(ps::ThreadPool::T_OTHER);
     // Two claims near the end of the int range. Throw on the first
     // item of each claim to run this boundary test in constant time.
     constexpr int end = std::numeric_limits<int>::max();

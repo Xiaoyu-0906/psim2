@@ -59,6 +59,26 @@ and avoid interpreting the largest of a few observations as a stable
 tail estimate. Process CPU includes initialization and output completion.
 Load from other applications can affect every timing.
 
+### Interpreting the pool counters
+
+Each native `pool.*` row gives the number of parallel dispatches
+(`calls`), serial calls, and elapsed times in seconds. `wall` includes
+both kinds. `serialWall` counts time on the submitting thread during
+serial calls. `busy` counts this time once, plus each participant's
+elapsed span from its first claim to its last completed work in
+parallel calls. Workers publish their time before signalling completion.
+`wait` is the remaining capacity, `threads × wall − busy`. It includes
+workers deliberately left idle in a serial region. A participant's
+elapsed span can include time descheduled by the OS.
+
+The JSON report keeps the raw `regions` and a structured `pool` map.
+In each per-worker-count total, `occupiedFraction` is the sum of busy
+seconds divided by summed capacity. `serialFraction` is the share of
+wall time in serial calls. A zero denominator yields `null`. With older
+executables lacking `serialWall`, `pool` is `null`. Those builds could
+count every worker as busy during serial calls. Compare process CPU
+and one-worker speedup directly when assessing parallel efficiency.
+
 `summary.txt` reports elapsed seconds inside the simulator. `tInsert`
 includes admission, collision checks and post-insertion work. The three
 components are `tAdmission`, `tInsertionCheck` and `tAfterInsertion`.

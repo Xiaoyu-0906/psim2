@@ -2373,8 +2373,9 @@ void Sim::finishRun() {
     for (int t = 0; t < ThreadPool::T_NUM; ++t) {
         const ThreadPool::Stat& st = pool.stat(t);
         if (st.calls + st.serialCalls > 0) {
-            std::fprintf(f, "pool.%s calls=%lld serial=%lld wall=%.3f busy=%.3f wait=%.3f\n", ThreadPool::tagName(t), st.calls,
-                         st.serialCalls, st.wall, st.busy, st.wall * pool.size() - st.busy);
+            std::fprintf(f, "pool.%s calls=%lld serial=%lld wall=%.6f busy=%.6f wait=%.6f serialWall=%.6f\n",
+                         ThreadPool::tagName(t), st.calls, st.serialCalls, st.wall, st.busy,
+                         st.wall * pool.size() - st.busy, st.serialWall);
         }
     }
     finishNativeOutput(f, "summary.txt");

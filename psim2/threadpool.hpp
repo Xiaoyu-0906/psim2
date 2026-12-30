@@ -52,12 +52,13 @@ public:
     // Only the submitting thread reads this flag, between completed regions.
     void setSerial(bool enabled) { mySerial = enabled; }
 
-    // Statistics per phase tag: number of parallel regions, their wall time and the time the threads
-    // spent working in them (wall * threads - busy = waiting: load imbalance and synchronization).
+    // Elapsed seconds, not CPU time. A serial call occupies only the
+    // caller. The remaining capacity also includes synchronization,
+    // load imbalance and any configured workers left idle deliberately.
     enum Tag { T_PLAN, T_APPROACH, T_EXEC, T_INTEGRATE, T_PARTIALS, T_LC_SNAP, T_LC, T_LC_PUBLISH, T_PED, T_COLLISION, T_OTHER, T_DEPART, T_NUM };
     struct Stat {
         long long calls = 0, serialCalls = 0;
-        double wall = 0, busy = 0;
+        double wall = 0, busy = 0, serialWall = 0;
     };
     void setTag(Tag t) { myTag = t; }
     const Stat& stat(int t) const { return myStats[t]; }
@@ -81,7 +82,8 @@ public:
             const double d = seconds(t0);
             st.serialCalls++;
             st.wall += d;
-            st.busy += d * myN;  // the other threads are not involved
+            st.busy += d;
+            st.serialWall += d;
             return;
         }
         // (the previous region was closed: its counter can no longer be claimed with the new item count)
@@ -90,16 +92,14 @@ public:
         myJobN.store(n, std::memory_order_relaxed);
         myGrain.store(grain, std::memory_order_relaxed);
         myDone.store(0, std::memory_order_relaxed);
-        const long long busy0 = myWorkerBusyNs.load(std::memory_order_relaxed);
+        myBusyNs.store(0, std::memory_order_relaxed);
         myClaim.store(region << 32, std::memory_order_release);
         myGeneration.fetch_add(1);  // seq_cst: pairs with the sleeper count of the workers
         if (mySleepers.load() > 0) {
             std::lock_guard<std::mutex> lk(myMutex);
             myCv.notify_all();
         }
-        const auto m0 = std::chrono::steady_clock::now();
         runChunks();
-        double busy = seconds(m0);
         // wait for the items claimed by the workers: spin, yield, then block
         bool done = false;
         for (int i = 0; i < SPIN + YIELDS && !done; ++i) {
@@ -126,11 +126,9 @@ public:
             myFailure = nullptr;
             std::rethrow_exception(failure);
         }
-        // (workers still finishing their timing of this region are counted in the next one)
-        busy += 1e-9 * (double)(myWorkerBusyNs.load(std::memory_order_relaxed) - busy0);
         st.calls++;
         st.wall += seconds(t0);
-        st.busy += busy;
+        st.busy += 1e-9 * double(myBusyNs.load(std::memory_order_relaxed));
     }
 
 private:
@@ -167,18 +165,20 @@ private:
 #endif
     }
 
-    // claims and runs chunks of the region that is current at the first claim; returns whether it ran any
-    bool runChunks() {
+    // A successful claim keeps its region open until the participant
+    // reports all its work. A late worker with no claim publishes nothing.
+    void runChunks() {
         uint64_t c = myClaim.load(std::memory_order_acquire);
         const uint64_t region = c >> 32;
-        bool ran = false;
+        const int n = myJobN.load(std::memory_order_relaxed);
+        const int g = myGrain.load(std::memory_order_relaxed);
+        int completed = 0;
+        std::chrono::steady_clock::time_point first;
         while (true) {
             if ((c >> 32) != region) {
                 break;  // a later region
             }
             const int start = (int)(c & 0xffffffffULL);
-            const int n = myJobN.load(std::memory_order_relaxed);
-            const int g = myGrain.load(std::memory_order_relaxed);
             if (start >= n) {
                 break;
             }
@@ -188,6 +188,7 @@ private:
                 continue;  // (c was reloaded)
             }
             // the region cannot end before these items are done: the job is still the claimed one
+            if (completed == 0) first = std::chrono::steady_clock::now();
             const std::function<void(int)>& f = *myJob.load(std::memory_order_relaxed);
             try {
                 for (int i = start; i < end; ++i) f(i);
@@ -197,15 +198,20 @@ private:
                 std::lock_guard<std::mutex> lk(myMutex);
                 if (!myFailure) myFailure = std::current_exception();
             }
-            ran = true;
-            // seq_cst pairs with myMainWaiting.store(true) before myDoneCv.wait
-            if (myDone.fetch_add(end - start, std::memory_order_seq_cst) + (end - start) == n && myMainWaiting.load()) {
-                std::lock_guard<std::mutex> lk(myMutex);
-                myDoneCv.notify_one();
-            }
+            completed += end - start;
             c = myClaim.load(std::memory_order_acquire);
         }
-        return ran;
+        if (completed == 0) return;
+        // Publish elapsed time before completion so it cannot be
+        // lost or charged to another phase. One update per participant.
+        const auto elapsed = std::chrono::steady_clock::now() - first;
+        myBusyNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count(),
+                           std::memory_order_relaxed);
+        // seq_cst pairs with myMainWaiting.store(true) before myDoneCv.wait
+        if (myDone.fetch_add(completed, std::memory_order_seq_cst) + completed == n && myMainWaiting.load()) {
+            std::lock_guard<std::mutex> lk(myMutex);
+            myDoneCv.notify_one();
+        }
     }
 
     void workerLoop() {
@@ -233,12 +239,7 @@ private:
             if (myStop.load()) {
                 return;
             }
-            const auto w0 = std::chrono::steady_clock::now();
-            if (runChunks()) {
-                myWorkerBusyNs.fetch_add(
-                    (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count(),
-                    std::memory_order_relaxed);
-            }
+            runChunks();
         }
     }
 
@@ -259,7 +260,7 @@ private:
     std::atomic<int> mySleepers{0};
     std::atomic<bool> myMainWaiting{false};
     std::atomic<bool> myStop{false};
-    std::atomic<long long> myWorkerBusyNs{0};
+    std::atomic<long long> myBusyNs{0};
     Tag myTag = T_OTHER;
     Stat myStats[T_NUM];
 };

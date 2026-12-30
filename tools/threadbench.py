@@ -33,6 +33,41 @@ def integers(value):
     return numbers
 
 
+def region_times(lines, workers):
+    """Keep the raw rows for older executables with no serial time."""
+    result = {}
+    for line in lines:
+        phase, *tokens = line.split()
+        fields = dict(item.split("=", 1) for item in tokens)
+        if "serialWall" not in fields:
+            return None
+        times = {k: float(fields[k]) for k in ("wall", "serialWall", "busy", "wait")}
+        counts = {k: int(fields[k]) for k in ("calls", "serial")}
+        if (any(not math.isfinite(v) or v < 0 for v in times.values()) or min(counts.values()) < 0
+                or times["serialWall"] > times["wall"] or times["serialWall"] > times["busy"]):
+            raise ValueError(f"inconsistent thread-pool accounting in {phase}")
+        # Each time is printed separately to the nearest microsecond.
+        tolerance = (workers + 2) * 0.5e-6 + 1e-10
+        if abs(workers * times["wall"] - times["busy"] - times["wait"]) > tolerance:
+            raise ValueError(f"unbalanced worker time in {phase}")
+        result[phase.removeprefix("pool.")] = {**counts, **times}
+    return result or None
+
+
+def pool_totals(group):
+    if any(r["pool"] is None for r in group):
+        return None
+    result = {}
+    for phase in sorted({p for r in group for p in r["pool"]}):
+        rows = [r["pool"][phase] for r in group if phase in r["pool"]]
+        totals = {k: sum(row[k] for row in rows) for k in rows[0]}
+        capacity = totals["busy"] + totals["wait"]
+        totals["occupiedFraction"] = totals["busy"] / capacity if capacity else None
+        totals["serialFraction"] = totals["serialWall"] / totals["wall"] if totals["wall"] else None
+        result[phase] = totals
+    return result
+
+
 def measure(exe, scene, workers, seed, options):
     args = [exe, scene, "--out", "./", "--threads", workers, "--seed", seed, "--sumo-seed", seed,
             "--end", options.end, "--time-to-teleport", options.teleport]
@@ -67,9 +102,10 @@ def measure(exe, scene, workers, seed, options):
             required.add("fcd.csv")
         if not required <= hashes.keys():
             raise ValueError(f"missing outputs {sorted(required - hashes.keys())}")
+        regions = [r for r in summary if r.startswith("pool.")]
         return dict(workers=workers, seed=seed, wall=wall, processWall=elapsed, processCPU=cpu,
                     phases={key: float(fields[key]) for key in PHASES},
-                    regions=[r for r in summary if r.startswith("pool.")],
+                    regions=regions, pool=region_times(regions, workers),
                     counters=counters, sha256=hashes)
 
 
@@ -92,7 +128,7 @@ def aggregate(rows, workers):
         total = sum(elapsed)
         steps = sum(int(r["counters"]["vehSteps"]) for r in group)
         speedup = sum(single[r["seed"], r["repeat"]] for r in group) / total
-        result.append(dict(workers=count, runs=len(group), wallTotal=total,
+        result.append(dict(workers=count, runs=len(group), wallTotal=total, pool=pool_totals(group),
                            wallP50=statistics.median(elapsed), wallP95=elapsed[math.ceil(.95 * len(group))-1],
                            wallP99=elapsed[math.ceil(.99 * len(group))-1], speedup=speedup,
                            efficiency=speedup/count, vehicleStepsPerSecond=steps/total,
