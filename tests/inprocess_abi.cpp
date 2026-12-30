@@ -52,7 +52,7 @@ struct Frame {
     uint64_t epoch;
     wire::Bytes rows;
 };
-Frame frame(uint64_t time, uint64_t revision, const double* bounds = nullptr) {
+Frame frame(uint64_t time, uint64_t revision, const double* bounds = nullptr, int expected = -1) {
     const uint8_t* bytes = nullptr;
     size_t size = 0;
     if (bounds) check(psim2_vehicle_frame_ex(bounds, &bytes, &size));
@@ -61,7 +61,7 @@ Frame frame(uint64_t time, uint64_t revision, const double* bounds = nullptr) {
     require(read64(in) == time && read64(in) == revision, "wrong snapshot clock");
     Frame f{read64(in), {}};
     const int n = in.count();
-    require(f.epoch && (n > 0) == (time > 0), "unexpected visible vehicle count");
+    require(f.epoch && (expected >= 0 ? n == expected : (n > 0) == (time > 0)), "unexpected visible vehicle count");
     f.rows.assign(bytes + size - in.left(), bytes + size);
     for (int i = 0; i < n; ++i) {
         require(in.integer() >= 0, "invalid slot");
@@ -95,6 +95,45 @@ void makeNetwork(const char* scene, const std::string& target) {
     }
     out.close();
     require(copying && out, "candidate creation failed");
+}
+
+// Exercise worker-side visibility and variable-length encoding in
+// native sanitizer builds, without any Python adapter or timing assumptions.
+void checkLargeFrame(const std::string& prefix) {
+    constexpr int count = 1280;
+    const auto file = prefix + "dense.psim2", cut = prefix + "dense.xml.gz";
+    std::ofstream out(file);
+    out << "STEP 1\nTYPE car passenger length=5 sigma=0\nNETVERSION 1 20\nNOINTERNAL 1\n"
+           "EDGE a normal x y -1 -\n"
+           "LANE a_0 a 0 10 20000 3.2 8589934591 8589934591 8589934591 0,0;20000,0\n"
+           "JUNC x dead_end - -\nJUNC y dead_end a_0 -\nROUTE r a\n";
+    for (int i = 0; i < count; ++i)
+        out << "VEH vehicle" << i << " car r 0 0 0 " << 10 + i * 14 << " max - current current\n";
+    out.close();
+    require(bool(out), "could not create dense frame input");
+    const char* args[] = {file.c_str(), "--sumo-mode", "--threads", "6", "--out", prefix.c_str()};
+    check(psim2_start(int(std::size(args)), args));
+    advance(2);
+    const double flat[] = {0, -0.5, 20000, 0.5}, shifted[] = {0, 1.5, 20000, 2.5};
+    const auto base = frame(2000, 0, nullptr, count);
+    require(frame(2000, 0, flat, count).rows == base.rows, "clipped dense frame");
+    checkpoint(tc::CMD_SAVE_SIMSTATE, cut);
+    const char* ids[] = {"a_0"};
+    const char* result = nullptr;
+    for (int i = 0; i < 6; ++i) {
+        const bool raised = i % 2 == 0;
+        const double xy[] = {0, raised ? 2. : 0.};
+        frame(2000, i, raised ? flat : shifted, count);
+        check(psim2_lane_offsets(i, 0, 1, ids, xy, 2, &result));
+        receipt(result, "published");
+        frame(2000, i + 1, raised ? flat : shifted, 0);
+        const auto visible = frame(2000, i + 1, raised ? shifted : flat, count);
+        require(visible.rows == frame(2000, i + 1, nullptr, count).rows, "cached dense coordinates");
+    }
+    checkpoint(tc::CMD_LOAD_SIMSTATE, cut);
+    const auto restored = frame(2000, 0, flat, count);
+    require(restored.epoch != base.epoch && restored.rows == base.rows, "dense frame rewind");
+    check(psim2_finish());
 }
 }  // namespace
 
@@ -236,7 +275,8 @@ int main(int argc, char** argv) try {
         long long revision = -1;
         require(psim2_network_revision(&revision) != nullptr, "closed session remained visible");
     }
-    std::cout << "6 embedded runs, owner checks, road edits, frames and resets passed\n";
+    checkLargeFrame(prefix);
+    std::cout << "6 embedded grid runs and 1280-vehicle parallel frame checks passed\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

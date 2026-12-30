@@ -287,12 +287,16 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
     }
     if (o.referenceRandom && !o.sumoOrder)
         throw std::runtime_error("--reference-random requires --sumo-order or --ordered-parallel");
+    // Mixing the single-stage and ordered/level sweeps would evaluate
+    // the same occupied edges twice. Validate before opening outputs.
+    const int schedules = int(o.sumoOrder) + int(o.lcColor) + int(o.lcSingle) + int(o.lcLevels) + int(o.lcDynColor);
+    if (schedules > 1) throw std::runtime_error("conflicting lane change schedules");
     if (o.sumoOrder) {
         const auto supplied = [&](const char* name) {
             return std::any_of(o.given.begin(), o.given.end(), [name](const auto& arg) { return arg.front() == name; });
         };
         const bool workers = supplied("--ordered-parallel");
-        if (o.lcColor || (workers && (supplied("--sumo-order") || o.lcSingle || o.lcLevels || o.lcDynColor)))
+        if (workers && supplied("--sumo-order"))
             throw std::runtime_error("conflicting lane change schedules");
         // Both modes preserve dependency order. Only the worker mode
         // dispatches independent phases and ranges of lane movements.

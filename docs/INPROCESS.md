@@ -168,6 +168,8 @@ library and run the [standalone example](../tests/inprocess_abi.cpp) from
 the repository root with `make -C psim2 -j4 check-inprocess`. It starts
 six independent episodes on the small grid, checks thread ownership,
 previews and applies an edit, changes lane attributes and reloads a cut.
+It then checks a separate 1,280-vehicle scene with six workers,
+repeated translations, moving windows, empty selections and a rewind.
 
 Pass a compiled scene with `--sumo-mode` to `psim2_start`. Use TraCI
 command bodies with `psim2_exchange`. The outer socket length is omitted.

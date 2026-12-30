@@ -4,6 +4,7 @@
 
 ### Parallel phases and reference comparisons
 
+- Reject simultaneous schedule selectors before opening outputs. Combining a single-stage and an ordered or level sweep could process the same lane twice.
 - Use the current lane's reference stream for additional car-following draws. Follow BKerner creation order and preserve the global EIDM error sequence across movement ranges.
 - Keep independent lane-change stages parallel when a shared vehicle requires another stage to run serially.
 - Sample continuation ties on the current lane's reference stream. Preserve the draw sequence across discarded previews, rejected updates and parallel reroutes.

@@ -67,6 +67,12 @@ fresh best-lane departures. The owner still handles capacity, random
 positions, order-sensitive speed decisions and final admission in order.
 The pool can stay serial when traffic is sparse.
 
+Use at most one native schedule selector per run. The alternatives
+are `--sumo-order`, `--ordered-parallel`, `--lc-color`, `--lc-single`,
+`--lc-levels` and `--lc-dyncolor`. Mixing selectors can otherwise
+process an occupied edge twice in the same step. The engine rejects
+conflicting selectors before opening any output.
+
 `reusedInsertionChecks` and `reusedLaneChangeChecks` count steps where
 the preceding collision scan was clean and only changed lanes required
 another scan. This includes vacated lanes and the old and new upstream

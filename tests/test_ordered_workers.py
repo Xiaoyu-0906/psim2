@@ -82,8 +82,15 @@ class OrderedWorkers(unittest.TestCase):
         self.assertTrue(ref["fcd.csv"].endswith(suffix["fcd.csv"].split(b"\n", 1)[1]))
 
     def test_conflicting_schedules(self):
-        for other in ("--sumo-order", "--lc-color", "--lc-single", "--lc-levels", "--lc-dyncolor"):
-            self.run_process(self.binary, self.grid, "--ordered-parallel", other, error=True)
+        switches = ("--sumo-order", "--ordered-parallel", "--lc-color", "--lc-single", "--lc-levels", "--lc-dyncolor")
+        protected = self.d / "fcd.csv"
+        protected.write_text("previous output")
+        for one in switches:
+            self.run_process(self.binary, self.grid, one, "--end", 3, "--out", "./")
+            for other in switches:
+                if one != other:
+                    self.run_process(self.binary, self.grid, one, other, "--fcd", "--out", "./", error=True)
+                    self.assertEqual(protected.read_text(), "previous output")
         for other in ("--psim2.sumo-order", "--psim2.lc-color"):
             for check in ([], ["--psim2.check-json"]):
                 self.run_process(LAUNCH, "-c", ROOT / "examples/signal/scene.sumocfg",
