@@ -8,20 +8,32 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ps {
+
+inline bool sceneSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+// The sizing pass and the record reader must count the same vehicle
+// rows. In particular, their indices also address the demand draw arrays.
+inline std::string_view sceneTag(std::string_view line) {
+    size_t start = 0;
+    while (start < line.size() && sceneSpace(line[start])) ++start;
+    size_t end = start;
+    while (end < line.size() && !sceneSpace(line[end])) ++end;
+    return line.substr(start, end - start);
+}
 
 // Scene records use whitespace-delimited tokens. Escaped characters are
 // decoded by the record parser, after splitting. Keep allocations for fields
 // at the same position on successive rows (notably LANE geometry).
 inline void splitSceneRecord(const std::string& line, std::vector<std::string>& out) {
-    auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     size_t n = 0;
     for (size_t i = 0; i < line.size();) {
-        while (i < line.size() && space(line[i])) ++i;
+        while (i < line.size() && sceneSpace(line[i])) ++i;
         const size_t first = i;
-        while (i < line.size() && !space(line[i])) ++i;
+        while (i < line.size() && !sceneSpace(line[i])) ++i;
         if (i == first) break;
         if (n < out.size()) out[n].assign(line, first, i - first);
         else out.emplace_back(line, first, i - first);

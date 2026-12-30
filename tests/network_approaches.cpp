@@ -4,6 +4,7 @@
 #include "state.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <filesystem>
 #include <stdexcept>
@@ -76,6 +77,29 @@ void checkActivationOrder() {
         require(expected == sim.activeList, "active removal order");
         for (int i = 0; i < count; ++i)
             require(bool(sim.amActive[i]) == !sim.lanes[i].vehs.empty(), "lane membership");
+    }
+}
+
+void checkShapeFields() {
+    auto load = [](const std::string& points) {
+        ps::Network graph;
+        graph.loadLine({"EDGE", "e", "normal", "a", "b", "0"}, 1);
+        graph.loadLine({"LANE", "e_0", "e", "0", "10", "20", "3", "1", "1", "1", points}, 2);
+        return graph.lanes.at(0).shape;
+    };
+    const auto shape = load("-0,+2.5;0.10000000000000001,-3e-5;123456.78910111213,1e-150");
+    require(shape.size() == 3 && std::signbit(shape[0].x) && shape[0].y == 2.5 &&
+            shape[1].x == 0.1 && shape[1].y == -3e-5 &&
+            shape[2].x == 123456.78910111213 && shape[2].y == 1e-150, "coordinate precision");
+    for (const auto* s : {"", "-", "1,", ",1", "1,2;", "1;2,3", "1,2,3", "nan,1", "1,inf",
+                          "0,1e999", "+,1", "1,2x", "1,2;;3,4"}) {
+        bool rejected = false;
+        try {
+            load(s);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        require(rejected, std::string("invalid coordinate accepted: ") + s);
     }
 }
 
@@ -165,6 +189,7 @@ int main(int argc, char** argv) try {
     require(argc == 2, "pass the grid3x3 scene and run in a temporary directory");
     checkActivationOrder();
     checkLongChain();
+    checkShapeFields();
     writeGrid(argv[1]);
     ps::Options opt;
     opt.embedded = opt.sumoMode = true;

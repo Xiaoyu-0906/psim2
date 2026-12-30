@@ -202,13 +202,19 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double ty
         throw std::runtime_error("missing field " + std::to_string(tok.size()) + " (expected at least " +
                                  std::to_string(schema->second - 1) + " fields)");
     }
-    if (tok[0] == "STOP" || tok[0] == "VOPT") {
+    // Both live publications and initial loads contain many more road
+    // records than devices. Keep the field check above on every path.
+    const auto& k = tok[0];
+    if (k == "LANE" || k == "CONN" || k == "EDGE" || k == "JUNC" || k == "REQ") {
+        net.loadLine(tok, line);
+        return;
+    }
+    if (k == "STOP" || k == "VOPT") {
         if ((lastFlow < 0 && (veh.empty() || tok[1] != veh.back().id)) ||
             (lastFlow >= 0 && tok[1] != flows[lastFlow].id)) {
             throw std::runtime_error("expected preceding vehicle or flow '" + tok[1] + "'");
         }
     }
-    const std::string& k = tok[0];
     if (k == "TYPECAL") {
         addTypeInterval(tok);
     } else if (k == "WAUT") {
@@ -472,15 +478,26 @@ void Sim::load(const std::string& file) {
     const bool identify = opt.interactive() || opt.state.scheduled() || !opt.state.load.empty();
     LineReader in(file);
     std::string line;
-    // the vehicles are counted first: one allocation instead of the doubling growth (peak memory)
-    size_t nVeh = 0;
+    // Size the large graph vectors in the existing vehicle-count pass.
+    // Do not interpret numeric fields or change their diagnostics here.
+    size_t nVeh = 0, nLanes = 0, nLinks = 0, nEdges = 0, nJunctions = 0;
     while (in.getline(line)) {
-        if (line.compare(0, 4, "VEH ") == 0) {
-            ++nVeh;
-        }
+        const auto tag = sceneTag(line);
+        if (tag == "VEH") ++nVeh;
+        else if (tag == "LANE") ++nLanes;
+        else if (tag == "CONN") ++nLinks;
+        else if (tag == "EDGE") ++nEdges;
+        else if (tag == "JUNC") ++nJunctions;
     }
     veh.reserve(nVeh);
     kin.reserve(nVeh);
+    net.lanes.reserve(nLanes);
+    net.laneIdx.reserve(nLanes);
+    net.links.reserve(nLinks);
+    net.edges.reserve(nEdges);
+    net.edgeIdx.reserve(nEdges);
+    net.junctions.reserve(nJunctions);
+    net.junctionIdx.reserve(nJunctions);
     // SUMO 1.28 MSRouteHandler::myParsingRNG is independent of the
     // worker streams. Store draws by file slot, never by thread order.
     std::optional<std::mt19937> typeStream;

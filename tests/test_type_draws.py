@@ -1,4 +1,5 @@
 """Type distributions on deterministic demand. Compare assignments as well as movement."""
+import gzip
 import os
 from pathlib import Path
 import subprocess
@@ -83,6 +84,30 @@ class DrawOrder(unittest.TestCase):
                                cwd=self.d, capture_output=True, timeout=20, text=True)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("TYPEORDER", r.stderr)
+
+    def test_draw_slots_count_whitespace_delimited_vehicle_lines(self):
+        source = (ROOT / "examples/grid3x3/scene.psim2").read_text().splitlines()
+        first = next(i for i, line in enumerate(source) if line.startswith("VEH "))
+        rows = source[:first] + ["TYPEDIST mixed DEFAULT_VEHTYPE 1", "  # VEH does not count", "\t "]
+        vehicle = source[first].replace("DEFAULT_VEHTYPE", "mixed")
+        for order, options in (("TYPEORDER 0", []), ("DEMANDDRAW 0 mixed 1", ["--reference-random"])):
+            baseline = None
+            for prefix, sep, compressed in (("", " ", False), ("", "\t", False), (" \t", " ", True),
+                                            ("\v", "\f", False)):
+                with self.subTest(order=order, prefix=prefix, sep=sep):
+                    line = prefix + vehicle.replace(" ", sep)
+                    data = "\r\n".join(rows + [order, line]).encode()
+                    scene = self.d / ("test.psim2.gz" if compressed else "test.psim2")
+                    scene.write_bytes(gzip.compress(data) if compressed else data)
+                    p = subprocess.run([ROOT / "psim2/psim2", scene, "--sumo-order", "--end", "10",
+                                        "--fcd", "--out", "./", *options], cwd=self.d, timeout=20,
+                                       text=True, capture_output=True)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    positions = (self.d / "fcd.csv").read_bytes()
+                    self.assertGreater(len(positions.splitlines()), 1)
+                    if baseline is None:
+                        baseline = positions
+                    self.assertEqual(positions, baseline)
 
     def test_no_order_metadata_for_random_speed_factors(self):
         self.types.write_text(TYPES.replace('speedDev="0"', 'speedDev="0.2"'))

@@ -68,6 +68,8 @@ This builds `psim2/psim2`. Other targets are `inprocess` (the shared library for
 ## Quick start
 
 `examples/grid3x3/` contains a preconverted 3×3 grid with 113 vehicles. It runs without SUMO or Python.
+Native scene files can be plain or gzip-compressed. Keep their original
+record bytes for checkpoint restarts, including whitespace.
 
 ```sh
 make -C psim2 -j4
@@ -326,8 +328,10 @@ for tool in sumo netconvert netgenerate; do
 done
 python tests/rail_regress.py psim2/psim2
 python -m unittest discover -s tests -p 'test_movement_events.py'
+python -m unittest discover -s tests -p 'test_type_draws.py'
 make -C psim2 -j4 inprocess
 python -m unittest discover -s tests -p 'test_vehicle_frame.py'
+python -m unittest discover -s tests -p 'test_geometry_frame.py'
 python -m unittest discover -s tests -p 'test_traci_vehicle.py'
 make -C psim2 check-network
 make -C psim2 check-inprocess

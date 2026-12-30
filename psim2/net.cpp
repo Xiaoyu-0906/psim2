@@ -2,10 +2,13 @@
 #include "net.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <stdexcept>
+#include <utility>
 
 #include "scene.hpp"
 
@@ -76,6 +79,35 @@ SVCPermissions vclassFromName(const std::string& name) {
 
 static double toD(const std::string& s) { return sceneNumber(s); }
 static int toI(const std::string& s) { return sceneInteger(s); }
+
+// The scene file already owns the complete, NUL-terminated coordinate
+// token. Avoid allocating one string per point and two more per pair.
+// Only accept a conversion that stops at the exact field boundary.
+static double coordinate(const char* first, const char* end) {
+    char* stop = nullptr;
+    errno = 0;
+    const double v = std::strtod(first, &stop);
+    if (stop == end && stop != first && errno != ERANGE && std::isfinite(v)) return v;
+    // Preserve the normal field diagnostics and locale behavior if a
+    // delimiter was read as part of a number.
+    return sceneNumber(std::string(first, end));
+}
+
+static Shape laneShape(const std::string& data) {
+    Shape points;
+    if (data.empty() || data == "-") return points;
+    points.reserve(1 + std::count(data.begin(), data.end(), ';'));
+    const auto* first = data.c_str();
+    const auto* stop = first + data.size();
+    for (;;) {
+        const auto* end = std::find(first, stop, ';');
+        const auto* comma = std::find(first, end, ',');
+        if (comma == end) throw std::runtime_error("invalid shape point " + std::string(first, end));
+        points.push_back({coordinate(first, comma), coordinate(comma + 1, end)});
+        if (end == stop) return points;
+        first = end + 1;
+    }
+}
 
 static std::vector<std::string> splitBy(const std::string& s, char c) {
     std::vector<std::string> out;
@@ -179,7 +211,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             pendingBidi.push_back({line, (int)edges.size(), t[6]});
         }
         edgeIdx[e.id] = (int)edges.size();
-        edges.push_back(e);
+        edges.push_back(std::move(e));
         edgeLines.push_back(line);
     } else if (k == "ETYPE") {
         auto it = routingTypeIdx.find(t[2]);
@@ -210,11 +242,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         l.internal = edges[l.edge].internal;
         l.crossing = edges[l.edge].isCrossing();
         l.walkingArea = edges[l.edge].isWalkingArea();
-        for (const std::string& p : splitBy(t[10], ';')) {
-            const size_t c = p.find(',');
-            if (c == std::string::npos) throw std::runtime_error("invalid shape point " + p);
-            l.shape.push_back(Pos{toD(p.substr(0, c)), toD(p.substr(c + 1))});
-        }
+        l.shape = laneShape(t[10]);
         if (l.shape.empty() || l.length <= 0 || l.width <= 0) throw std::runtime_error("invalid lane shape, length or width");
         l.lengthGeometryFactor = std::max(POSITION_EPS, geom::length2D(l.shape)) / l.length;
         const int idx = (int)lanes.size();
@@ -227,7 +255,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             throw std::runtime_error("lanes of edge " + e.id + " out of order");
         }
         e.lanes.push_back(idx);
-        lanes.push_back(l);
+        lanes.push_back(std::move(l));
     } else if (k == "LANEZ") {
         Lane& l = lanes[sceneId(laneIdx, t[1], "lane")];
         for (const std::string& z : splitBy(t[2], ',')) {
@@ -273,7 +301,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             throw std::runtime_error("unsupported junction type " + j.type + " at " + j.id);
         }
         junctionIdx[j.id] = (int)junctions.size();
-        junctions.push_back(j);
+        junctions.push_back(std::move(j));
     } else if (k == "REQ") {
         Junction& j = junctions[sceneId(junctionIdx, t[1], "junction")];
         if (toI(t[2]) != (int)j.response.size()) {
@@ -303,7 +331,6 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
         if (t[6] != "-") {
             pendingTL.push_back({line, idx, tlsToken(t[6]), toI(t[7])});
         }
-        links.push_back(l);
         const int next = l.via >= 0 ? l.via : l.lane;
         lanes[next].incoming.push_back({l.laneBefore, idx, lanes[l.laneBefore].length});
         // MSLane::addApproachingLane
@@ -320,6 +347,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             ap.push_back({fromEdge, {l.laneBefore}});
         }
         lanes[l.laneBefore].links.push_back(idx);
+        links.push_back(std::move(l));
     } else if (k == "TLS") {
         TLSDef d;
         d.id = tlsToken(t[1]);
@@ -331,7 +359,7 @@ void Network::loadLine(const std::vector<std::string>& t, size_t line) {
             throw std::runtime_error("unsupported traffic light type " + d.type);
         }
         tlsIdx[d.id] = (int)tls.size();
-        tls.push_back(d);
+        tls.push_back(std::move(d));
         tlsLines.push_back(line);
     } else if (k == "TLPROGRAM") {
         auto& d = tls[sceneId(tlsIdx, tlsToken(t[1]), "traffic light")];

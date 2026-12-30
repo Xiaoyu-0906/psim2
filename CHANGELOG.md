@@ -20,6 +20,7 @@
 
 ### Fixed demand
 
+- Count tab-separated and indented vehicle records in both plain and gzip scenes before indexing ordered demand draws. Allocate the main network tables in that same sizing pass. Avoid temporary point lists and deep copies when loading static or replacement networks.
 - Read `probabilities` on vehicle type distributions, combine repeated members and validate weights. Keep the earlier `probs` spelling as a fallback.
 - Replay type draws in the SUMO loader's order for supported fixed demand under `--psim2.sumo-order`. Keep the existing sampler in ordinary parallel runs.
 

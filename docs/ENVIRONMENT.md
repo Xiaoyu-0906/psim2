@@ -11,6 +11,13 @@ use CSV. The SUMO launcher uses a different lane-change schedule and XML writers
 For ordered comparisons use `--sumo-order` in the native engine or `--psim2.sumo-order`
 in the launcher. See [option parsing](../psim2/options.cpp) for the complete native list.
 
+The native reader accepts plain or gzip-compressed scenes. Both passes
+use the same whitespace separators, including tabs and leading spaces.
+The first pass counts vehicles for ordered draws and sizes the lane,
+edge, junction and connection tables. It does not reorder the input.
+Changing whitespace changes the input bytes and can invalidate a
+checkpoint fingerprint, even if the simulation records are equivalent.
+
 Use `--edits FILE` to apply lane changes in speed or permissions between steps.
 Each line contains time in seconds, operation, lane ID and new value.
 
