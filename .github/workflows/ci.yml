@@ -125,6 +125,7 @@ jobs:
           done
           make -j4
           make -C psim2 -j4 inprocess
+          make -C psim2 check-inprocess
           test -s psim2/build/libpsim2.so || test -s psim2/build/libpsim2.dylib
           python3 tools/gen_traci_constants.py --check
           python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check

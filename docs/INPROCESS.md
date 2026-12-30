@@ -102,6 +102,27 @@ around corners. The segment counter is observation state. It is not a trip
 statistic or a count of all earlier teleports. An application can drop old
 frames to limit memory use. No extra TraCI socket command is required.
 
+## Native callers
+
+The [experimental C header](../experimental/inprocess/psim2.h) declares
+the same shared-library entry points used by the adapter. Build the
+library and run the [standalone example](../tests/inprocess_abi.cpp) from
+the repository root with `make -C psim2 -j4 check-inprocess`. It starts
+six independent episodes on the small grid, checks thread ownership,
+previews and applies an edit, changes lane attributes and reloads a cut.
+
+Pass a compiled scene with `--sumo-mode` to `psim2_start`. Use TraCI
+command bodies with `psim2_exchange`. The outer socket length is omitted.
+Copy the response before calling the library again. For road edits pass
+a compiled network and check both the transport error and JSON status.
+The library owns every returned buffer and diagnostic. Call
+`psim2_finish` on the original thread, including after a failed exchange.
+
+`psim2_vehicle_frame` returns network-order integers and IEEE binary64
+values as specified in the header. Check sizes before decoding. A slot
+belongs only to its epoch. Build and distribute the header and library
+from the same revision.
+
 ## Scope
 
 - One active headless session per process. Use a single owner thread, close

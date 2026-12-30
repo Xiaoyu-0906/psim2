@@ -213,6 +213,7 @@ make -C psim2 -j4 inprocess
 python -m unittest discover -s tests -p 'test_vehicle_frame.py'
 python -m unittest discover -s tests -p 'test_traci_vehicle.py'
 make -C psim2 check-network
+make -C psim2 check-inprocess
 python -m unittest discover -s tests -p 'test_net*.py'
 python -m unittest discover -s tests -p 'test_speed_state.py'
 python -m unittest discover -s tests -p 'test_fcd_clock.py'

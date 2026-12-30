@@ -1,5 +1,6 @@
 // Optional, process-local transport for the TraCI command processor.
 // The caller copies the borrowed response before issuing the next command.
+#include "../experimental/inprocess/psim2.h"
 #include "options.hpp"
 #include "net_update.hpp"
 #include "traci.hpp"

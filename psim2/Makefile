@@ -53,6 +53,18 @@ psim2-tsan: $(TSANOBJ)
 psim2-debug: $(SRC) $(wildcard *.hpp *.inc) Makefile
 	$(CXX) -O0 -g -std=c++17 -fsanitize=address,undefined -pthread -o $@ $(SRC) -lz -lexpat
 
+# A direct client of the optional shared library. Exercise the exported
+# declarations in both C and C++ without requiring the Python packages.
+build/inprocess_abi: ../tests/inprocess_abi.cpp ../experimental/inprocess/psim2.h traci_codec.hpp $(LIB)
+	$(CXX) $(CXXFLAGS) -pthread -I. -o $@ $< $(LIB)
+
+.PHONY: check-inprocess
+check-inprocess: build/inprocess_abi
+	$(CC) -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only ../experimental/inprocess/psim2.h
+	@set -eu; work=$$(mktemp -d "$${TMPDIR:-/tmp}/psim2-embed.XXXXXXXX"); \
+	trap 'rm -rf -- "$$work"' EXIT; \
+	$< ../examples/grid3x3/scene.psim2 "$$work"
+
 # Link the regression against the same objects as the simulator.
 build/network_approaches: ../tests/network_approaches.cpp $(filter-out build/main.o,$(OBJ))
 	$(CXX) $(CXXFLAGS) -pthread -I. -o $@ $^ -lz -lexpat
