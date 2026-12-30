@@ -159,6 +159,12 @@ random setting, seed and converted demand when loading. Both ordered
 schedules can resume a cut with a different worker count. A plain SUMO
 state lacks the native stream assignments and cannot initialize this mode.
 
+Replay includes the global draws for BKerner creation and EIDM error
+updates. BKerner flow members receive their initial draws when they are
+built. Reference runs from older builds can reach different trajectories
+after a model changes which generator it consumes. Keep the engine
+revision with the checkpoint for exact comparisons.
+
 ## SUMO interchange
 
 SUMO can read the public micro snapshot in the same file. For the reverse

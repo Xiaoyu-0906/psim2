@@ -1154,6 +1154,9 @@ void Sim::loadRoutesStep() {
 
 // a vehicle is built (MSVehicleControl::buildVehicle): its devices, MSNet::VehicleState::BUILT
 void Sim::vehicleBuilt(int v) {
+    // MSCFModel_Kerner::createVehicleVariables uses the global RNG.
+    // A flow member is built when due, after any earlier insertions.
+    if (replay && vt(v).cfm == CFM::BKERNER) cfVars.at(v).rnd = replay->globalDraw();
     if (!opt.xmlSummaryPath.empty() || !opt.xmlStatisticsPath.empty()) {
         if (xmlLoads.empty()) ++xmlLoaded;
         else if (veh[v].fromFlow()) ++xmlFlowLoaded;

@@ -1328,7 +1328,12 @@ public:
     CFVars* cfv(int v) const { return cfHaveVars ? const_cast<CFVars*>(&cfVars[v]) : nullptr; }
     void initCarFollowVars(int v);  // MSCFModel::createVehicleVariables (at loading)
     bool cfNeedsVars(const VType& t) const;
-    double cfRand(int v, uint64_t salt) const { return rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF ^ mix64(salt)); }
+    double cfRand(int v, uint64_t salt) const {
+        // Serial insertions and lane changes may ask a follower for
+        // a speed. Outside these phases only its own task may draw.
+        if (replay && cfOwns(v)) return replay->lane(randomSourceLane(v));
+        return rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF ^ mix64(salt));
+    }
     double cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv);
     void cfUpdateStartup(int v, double vSafe);  // MSVehicle::executeMove: myTimeSinceStartup
     bool passingMinor(int v) const;

@@ -3,7 +3,8 @@
 // A model reads the vehicle like SUMO's MSCFModel methods read their MSVehicle argument: its type, speed factor,
 // the speed limit of its lane (lane: the vehicle's lane unless the caller passes the lane it sees, e.g. a
 // neighbour in the lane-changing phase) and its model state (Sim::cfVars, only written by the vehicle's own task).
-// Random numbers are psim2's counter-based draws (vehicle, step, call), not SUMO's per-vehicle generator.
+// Ordinary runs draw by vehicle, step and call. Reference runs also
+// support lane streams and selected draws from the global generator.
 #include <cmath>
 #include <sstream>
 
@@ -284,7 +285,7 @@ void Sim::initCarFollowVars(int v) {
         c.updateOffset = std::max<Time>(0, veh[v].depart) % dawdleStep + DELTA_T;
     } else if (t.cfm == CFM::SMART_SK) {
         c.headway = t.tau;
-    } else if (t.cfm == CFM::BKERNER) {
+    } else if (t.cfm == CFM::BKERNER && !replay) {
         c.rnd = rand01(opt.seed, (uint64_t)v, 0, RP_CF_STATE);
     }
 }
@@ -1248,14 +1249,16 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
     vMax = std::max(vMin, vMax);
     // patchSpeedBeforeLC
     double vNext = vMax;
+    const auto dawdleDraw = [&]() {
+        return replay ? replay->lane(k.lane) : rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
+    };
     switch (t.cfm) {
         case CFM::KRAUSS:
         case CFM::KRAUSS_PS: {
             const double sigma = t.cfp[K_SIGMA_MINOR] != t.sigma && passingMinor(v) ? t.cfp[K_SIGMA_MINOR] : t.sigma;
             const Time dawdleStep = (Time)t.cfp[K_DAWDLE_STEP];
             const auto random = [&]() {
-                if (replay) return BALLISTIC && vMax < 0 ? 0. : replay->lane(k.lane);
-                return rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
+                return BALLISTIC && vMax < 0 ? 0. : dawdleDraw();
             };
             if (dawdleStep > DELTA_T) {
                 CFVars* vars = cfv(v);
@@ -1276,8 +1279,8 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
             break;
         }
         case CFM::KRAUSS_ORIG1: {
-            const double rnd = rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
-            const double dawdled = BALLISTIC && vMax < 0 ? vMax : std::max(0., vMax - ACCEL2SPEED(t.sigma * t.accel * rnd));
+            const double dawdled = BALLISTIC && vMax < 0 ? vMax :
+                std::max(0., vMax - ACCEL2SPEED(t.sigma * t.accel * dawdleDraw()));
             vNext = std::max(vMin, dawdled);
             break;
         }
@@ -1291,7 +1294,7 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
             if (oldV < t.accel) {
                 speed -= ACCEL2SPEED(t.cfp[K_TMP1] * t.accel);  // extra slow to start
             }
-            const double rnd = rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE);
+            const double rnd = dawdleDraw();
             speed -= ACCEL2SPEED(t.sigma * t.accel * rnd);
             if (oldV > vMax) {
                 speed -= ACCEL2SPEED(t.cfp[K_TMP2] * t.accel * rnd);  // overbraking
@@ -1304,10 +1307,10 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
         }
         case CFM::SMART_SK:
             // (dawdling from the current speed)
-            vNext = std::max(0., oldV - ACCEL2SPEED(t.sigma * t.accel * rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE)));
+            vNext = std::max(0., oldV - ACCEL2SPEED(t.sigma * t.accel * dawdleDraw()));
             break;
         case CFM::NASCH:
-            if (vMax > 0. && t.sigma > 0. && rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_DAWDLE) < t.sigma) {
+            if (vMax > 0. && t.sigma > 0. && dawdleDraw() < t.sigma) {
                 vNext = std::max(vMin, naschRoundToCell(t, vMax - t.cfp[NS_CELL_SPEED]));
             }
             break;
@@ -1338,7 +1341,7 @@ double Sim::cfFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv) 
             cfv(v)->accelSign = vNext > oldV ? 1. : -1.;
             break;
         case CFM::BKERNER:
-            cfv(v)->rnd = rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF_STATE);
+            cfv(v)->rnd = replay ? replay->lane(k.lane) : rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF_STATE);
             break;
         case CFM::PWAGNER2009:
             cfv(v)->aOld = SPEED2ACCEL(vNext - oldV);
@@ -1817,7 +1820,10 @@ double Sim::eidmFinalizeSpeed(int v, double vPos, std::vector<StopEvent>& stopEv
     if (vNext > EIDM_EST_REAC_THRESHOLD) {
         // the Wiener processes (RandHelper::randNorm of the global generator)
         uint64_t key = 0;
-        auto u = [&]() { return rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF_STATE ^ mix64(++key)); };
+        auto u = [&]() {
+            return replay ? replay->globalDraw() :
+                rand01(opt.seed, (uint64_t)v, (uint64_t)step, RP_CF_STATE ^ mix64(++key));
+        };
         vars->w_gap = std::exp(-TS / p[E_TPERS_ESTIMATE]) * vars->w_gap + std::sqrt(2 * TS / p[E_TPERS_ESTIMATE]) * randNormPolar(0, 0.5, u);
         vars->w_speed = std::exp(-TS / p[E_TPERS_ESTIMATE]) * vars->w_speed + std::sqrt(2 * TS / p[E_TPERS_ESTIMATE]) * randNormPolar(0, 0.5, u);
         vars->w_error = std::exp(-TS / p[E_TPERS_DRIVE]) * vars->w_error + std::sqrt(2 * TS / p[E_TPERS_DRIVE]) * randNormPolar(0, 1, u);

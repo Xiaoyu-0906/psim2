@@ -198,8 +198,14 @@ corresponding lane or global generator. With `lcContRight < 1`, a
 continuation tie uses the current lane's stream. Previews use a private
 copy, so an abandoned edit consumes no draws. Planning and movement
 group lanes sharing one of 64 random streams. Surviving lane IDs keep their
-stream after a graph replacement. Other draws, including those of
-other car-following models, can still follow psim2's own sequences.
+stream after a graph replacement.
+
+The reference mode also aligns selected car-following decisions in
+KraussOrig1, KraussX, W99, Wiedemann, SmartSK, Daniel1, PWagner2009
+and NaSch. BKerner uses the global stream at vehicle creation and
+the current lane's stream when driving. EIDM updates its correlated
+errors with global draws, so these movements keep their order even
+in the worker mode. Uncovered operations can use psim2's own draws.
 Reconvert the original XML for this mode. The converter can emit
 `DEMANDDRAW` records that preserve the ordering of type and speed draws.
 Runtime-generated flows, scaled demand, route distributions and triggered
