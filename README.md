@@ -177,7 +177,7 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 | Default | Parallel planning, movement and staged lane changing with per-vehicle random draws. |
 | `--psim2.sumo-order` | Single worker in the active-lane order used by the reference sweep. |
 | `--psim2.ordered-parallel --threads 6` | Preserve order-sensitive decisions and the sequential lane-change sweep. Share independent planning, registration, movement, integration and collision tasks. |
-| `--psim2.grouped-parallel --threads 6` | Experimental. Use ordered movement and group eligible lane changes by their dependencies on downstream traffic. |
+| `--psim2.grouped-parallel --threads 6` | Experimental. Use ordered movement and group eligible lane changes by their dependencies on upstream and downstream traffic. |
 
 Choose one schedule. Ordered movement can be useful when different
 orders at a junction lead to different trajectories. Small steps can
@@ -191,8 +191,8 @@ and disconnection-specific timeouts retain serial movement. Other phases
 can still use the pool.
 
 For a large discrete road network, the grouped mode also looks at
-occupied continuation lanes, connecting turns and upstream vehicle
-tails. It runs unrelated lane changes together and publishes each group
+occupied continuation lanes, connecting turns, upstream vehicle
+tails and the range of the follower search. It runs unrelated lane changes together and publishes each group
 in order. Group members see a snapshot until publication. Their
 decisions can differ from those of a sequential lane sweep.
 Use the same schedule when comparing worker counts or loading a

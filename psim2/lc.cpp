@@ -14,6 +14,7 @@
 // those for vehicles of later stages arrive before their edge is swept.
 #include <chrono>
 #include <cstdio>
+#include <functional>
 
 #include "model.hpp"
 
@@ -456,6 +457,56 @@ static double lcClock() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// getRealFollower can look through a chain of short approaches. The
+// upstream vehicle can turn away before reaching this edge, so its own
+// best continuation does not necessarily register this dependency.
+template<class Need>
+static void upstreamReads(const Sim& s, int edge, double back, Need need) {
+    const auto& net = s.net;
+    const auto& targets = net.edges[edge].lanes;
+    double horizon = 0;
+    for (int l : targets) horizon = std::max(horizon, net.lanes[l].maxBrakeDist - back);
+    // Process shorter approaches first. A lane reached through several
+    // branches, or on a loop, can be expanded once at its minimum cost.
+    // Only the touched bits need clearing before the next search.
+    using Step = std::pair<double, int>;
+    thread_local std::vector<Step> frontier;
+    thread_local std::vector<int> expanded;
+    thread_local std::vector<bool> seen;
+    frontier.clear();
+    auto incoming = [&](int lane, double distance, bool direct) {
+        for (const auto& from : net.lanes[lane].incoming) {
+            const int l = from.lane;
+            if (!direct && seen[l]) continue;
+            // The follower loop reads the far boundary lane before it
+            // compares the traversed length with its braking distance.
+            // Direct predecessor edges already occur in lcNbr, but a
+            // partial occupant's head can belong to a more distant road.
+            if (!direct) need(l);
+            for (int v : s.lanes[l].partials) need(s.kin[v].lane);
+            const double total = from.length + distance;
+            if (total < horizon) {
+                frontier.emplace_back(total, l);
+                std::push_heap(frontier.begin(), frontier.end(), std::greater<Step>());
+            }
+        }
+    };
+    for (int lane : targets) incoming(lane, 0, true);
+    if (frontier.empty()) return;
+    for (int lane : expanded) seen[lane] = false;
+    expanded.clear();
+    if (seen.size() < net.lanes.size()) seen.resize(net.lanes.size());
+    while (!frontier.empty()) {
+        std::pop_heap(frontier.begin(), frontier.end(), std::greater<Step>());
+        const auto [distance, lane] = frontier.back();
+        frontier.pop_back();
+        if (seen[lane]) continue;
+        expanded.push_back(lane);
+        seen[lane] = true;
+        incoming(lane, distance, false);
+    }
+}
+
 // The order of an edge relative to any occupied continuation matters:
 // lcDistToLaneEnd, nextOccupation and the roundabout rule can all
 // consult lanes outside the local neighborhood. Discover those reads
@@ -478,6 +529,7 @@ static std::vector<int> continuationStages(Sim& s) {
     s.pool.parallel_for(int(active.size()), [&](int i) {
         const int edge = active[i];
         auto& work = reads[i];
+        double back = DMAX;
         auto need = [&](int lane) {
             const int e = net.lanes[lane].edge;
             if (order[e] < 0 || edge == e) return;
@@ -485,6 +537,7 @@ static std::vector<int> continuationStages(Sim& s) {
         };
         for (int lane : net.edges[edge].lanes) {
             for (int v : s.lanes[lane].vehs) {
+                back = std::min(back, s.kin[v].pos - s.vt(v).length);
                 for (int l : s.kin[v].further) need(l);
                 const auto& x = s.veh[v];
                 if (x.bestLanes.empty() || !x.actionStep) continue;
@@ -504,6 +557,7 @@ static std::vector<int> continuationStages(Sim& s) {
                 }
             }
         }
+        upstreamReads(s, edge, back, need);
     }, 4);
     std::vector<int> earliest(active.size());
     int stages = 0;

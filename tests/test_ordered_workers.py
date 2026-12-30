@@ -11,6 +11,36 @@ from test_long_lane_recovery import long_tail_scene
 from test_stage_fallback import corridors
 
 
+def short_approaches(count, urgent):
+    """The rear car's route ends before it reaches the front car's road."""
+    roads = ["STEP 1", "TYPE car passenger length=4 maxSpeed=20 sigma=0", "NETVERSION 1 20", "NOINTERNAL 1"]
+    nodes = ["JUNC n0 dead_end - -"]
+    turns = []
+    masks = "8589934591 8589934591 8589934591"
+    x = 0
+    for i in range(count):
+        length = 200 if i in (0, count - 1) else 35 if i == count - 2 else 4
+        roads.append(f"EDGE r{i} normal n{i} n{i + 1} -1 -")
+        # The first and penultimate roads have a single permitted exit.
+        exits = 0 if i == count - 1 else 1 if i in (0, count - 2) else 2
+        for j in range(2):
+            y = 3.2 * j
+            roads.append(f"LANE r{i}_{j} r{i} {j} 20 {length} 3.2 {masks} {x},{y};{x + length},{y}")
+            if j < exits:
+                turns.append(f"CONN r{i}_{j} r{i + 1}_{j} - s M - -1 - 1 0")
+        kind = "priority" if exits else "dead_end"
+        nodes.append(f"JUNC n{i + 1} {kind} r{i}_0,r{i}_1 -")
+        bits = "0" * exits
+        nodes.extend(f"REQ n{i + 1} {j} {bits} {bits} 0" for j in range(exits))
+        x += length
+    back, front = ("13 170", "0 4.5") if urgent else ("5 171", "5 5")
+    cars = ["ROUTE a r0 r1", f"ROUTE b r{count - 2} r{count - 1}", f"ROUTE c r{count - 1}",
+            f"VEH behind car a 0 1 {back} max - current current",
+            f"VEH ahead car b 0 1 {front} max - current current",
+            "VEH other car c 0 0 5 100 max - current current"]
+    return "\n".join(roads + nodes + turns + cars) + "\n"
+
+
 class OrderedWorkers(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -28,6 +58,28 @@ class OrderedWorkers(unittest.TestCase):
             self.assertIn("conflicting lane change schedules", result.stderr + result.stdout)
         else:
             self.assertEqual(result.returncode, 0, result.stderr[-800:])
+
+    def test_grouped_reads_distant_followers_in_sweep_order(self):
+        def run(mode, n, report=True):
+            options = ["--lanechange-output", "changes.xml"] if report else []
+            self.run_process(self.binary, "short", "--sumo-mode", mode, "--threads", n,
+                             "--parallel-min-vehicles", 0, "--end", 6, "--no-warnings",
+                             "--fcd-output", "positions.xml", *options)
+            changes = (self.d / "changes.xml").read_bytes() if report else None
+            return (self.d / "positions.xml").read_bytes(), changes
+
+        for count, urgent in [(5, False), (6, False), (6, True), (12, False), (18, False)]:
+            with self.subTest(count=count, urgent=urgent):
+                (self.d / "short").write_text(short_approaches(count, urgent))
+                reference = run("--sumo-order", 1)
+                first = ET.fromstring(reference[1]).find("change")
+                self.assertEqual((first.get("id"), first.get("time"), first.get("followerGap")),
+                                 ("ahead", "1.00", "None"))
+                for n in (1, 6):
+                    self.assertEqual(run("--grouped-parallel", n), reference)
+                if urgent:
+                    # Enabling the report must never determine the decision.
+                    self.assertEqual(run("--grouped-parallel", 4, False)[0], reference[0])
 
     def test_same_bytes_and_real_workers(self):
         def run(option, threads, expected):

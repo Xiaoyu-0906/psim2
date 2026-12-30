@@ -36,8 +36,15 @@ ordinary activation step.
 The experimental `--psim2.grouped-parallel` launcher mode keeps
 ordered vehicle movement. Workers read each occupied road's upstream
 tails and best continuations, including intermediate connections.
+They also follow incoming lanes within the braking horizon. A vehicle
+can be a candidate follower on a short approach even if its own
+route ends or turns before the junction. The scheduler uses the
+rearmost candidate's back and the largest lane braking distance as
+an upper bound. It includes the last lane examined and the primary
+lanes of partial occupants. At a fork the shortest approach sets the
+reach, so a cycle cannot trigger repeated expansion of the same lane.
 The scheduler visits the active roads in order and separates
-neighbours, producers and readers of those continuations. A group
+neighbours, producers and readers of those lanes. A group
 publishes its lane lists and messages after the workers join. Newly
 active lanes and change events retain their original road order.
 
