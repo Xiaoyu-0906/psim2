@@ -156,7 +156,7 @@ static void retireConstructionContacts(Sim& s) {
 // collision.action teleport, collision.mingap-factor -1 (Krauss: 1) and no
 // junction collision check: a follower closer to its leader than its minGap is
 // teleported. Lanes are checked in parallel, the teleports applied in lane order.
-const std::vector<int>* Sim::detectCollisions(const char* stage) {
+const std::vector<int>* Sim::detectCollisions(const char* stage, int firstDeparture) {
     if (netUpdates && !netUpdates->constructionContacts.empty()) retireConstructionContacts(*this);
     if (opt.collisionAction == "none") return nullptr;
     const auto* contacts = netUpdates && !netUpdates->constructionContacts.empty()
@@ -167,7 +167,31 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
     // lanes with vehicles; with --sumo-order in the order of the active-lane list
     // (MSEdgeControl::myActiveLanes, then myInactiveCheckCollisions)
     std::vector<int>& check = colCheck;
-    collectOccupiedLanes(check);
+    bool local = firstDeparture >= 0;
+    if (local) {
+        // A successful insertion can also put the rear on an earlier
+        // lane. The preceding lane-change scan covered all other pairs.
+        // Fall back for bidirectional traffic, whose victims can be on
+        // the opposite lane. Keep the original scan and reporting order.
+        check.clear();
+        auto include = [&](int lane) {
+            if (net.lanes[lane].bidi >= 0) local = false;
+            if (!lanes[lane].vehs.empty()) check.push_back(lane);
+        };
+        for (int i = firstDeparture; local && i < int(running.size()); ++i) {
+            const auto& k = kin[running[i]];
+            include(k.lane);
+            for (int lane : k.further) include(lane);
+        }
+        if (local) {
+            std::sort(check.begin(), check.end());
+            check.erase(std::unique(check.begin(), check.end()), check.end());
+            ++reusedInsertionChecks;
+            if (check.empty()) return nullptr;
+        }
+    }
+    if (!local) collectOccupiedLanes(check);
+    if (std::strcmp(stage, "insertion") == 0) insertionLanesChecked += check.size();
     std::vector<int> passedJC;  // (MSEdgeControl::myInactiveCheckCollisions: after the active lanes)
     if (opt.checkJunctions && std::strcmp(stage, "move") == 0) {
         for (int v : running) {
@@ -208,6 +232,9 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         victims.resize(check.size());
         rows.resize(check.size());
     }
+    // Usually all row lists are empty. Signal the exceptional case once
+    // from any worker and keep the ordered reduction for those scans.
+    std::atomic<bool> reported{false};
     pool.setTag(ThreadPool::T_COLLISION);
     pool.parallel_for((int)check.size(), [&](int i) {
         const int l = check[i];
@@ -218,6 +245,7 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         vic.clear();
         rows[i].clear();
         auto record = [&](int collider, int victim, double gap) {
+            reported.store(true, std::memory_order_relaxed);
             rows[i].push_back(csvRow("%.*f,%s,%s,%s,%s,%.2f\n", reportTimePrecision(now), STEPS2TIME(now),
                                       stage, net.lanes[l].id.c_str(), veh[collider].id.c_str(), veh[victim].id.c_str(), gap));
         };
@@ -375,6 +403,9 @@ const std::vector<int>* Sim::detectCollisions(const char* stage) {
         std::sort(f.begin(), f.end());
         f.erase(std::unique(f.begin(), f.end()), f.end());
     }, 64);
+    if (!reported.load(std::memory_order_relaxed)) {
+        return opt.collisionStopTime || !passedJC.empty() || opt.sumoOrder ? nullptr : &check;
+    }
     if (opt.collisionStopTime > 0) {
         bool changed = false;
         for (size_t i = 0; i < check.size(); ++i) {

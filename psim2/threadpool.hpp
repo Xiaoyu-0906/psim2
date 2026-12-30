@@ -48,12 +48,13 @@ public:
     ~ThreadPool() { stopWorkers(); }
 
     int size() const { return myN; }
+    bool parallelEnabled() const { return myN > 1 && !mySerial; }
     // Only the submitting thread reads this flag, between completed regions.
     void setSerial(bool enabled) { mySerial = enabled; }
 
     // Statistics per phase tag: number of parallel regions, their wall time and the time the threads
     // spent working in them (wall * threads - busy = waiting: load imbalance and synchronization).
-    enum Tag { T_PLAN, T_APPROACH, T_EXEC, T_INTEGRATE, T_PARTIALS, T_LC_SNAP, T_LC, T_LC_PUBLISH, T_PED, T_COLLISION, T_OTHER, T_NUM };
+    enum Tag { T_PLAN, T_APPROACH, T_EXEC, T_INTEGRATE, T_PARTIALS, T_LC_SNAP, T_LC, T_LC_PUBLISH, T_PED, T_COLLISION, T_OTHER, T_DEPART, T_NUM };
     struct Stat {
         long long calls = 0, serialCalls = 0;
         double wall = 0, busy = 0;
@@ -61,7 +62,7 @@ public:
     void setTag(Tag t) { myTag = t; }
     const Stat& stat(int t) const { return myStats[t]; }
     static const char* tagName(int t) {
-        static const char* names[] = {"plan", "approach", "exec", "integrate", "partials", "lcSnap", "lc", "lcPublish", "ped", "collision", "other"};
+        static const char* names[] = {"plan", "approach", "exec", "integrate", "partials", "lcSnap", "lc", "lcPublish", "ped", "collision", "other", "depart"};
         return names[t];
     }
 
@@ -73,7 +74,7 @@ public:
         if (grain <= 0) throw std::invalid_argument("parallel_for requires a positive grain");
         Stat& st = myStats[myTag];
         const auto t0 = std::chrono::steady_clock::now();
-        if (myN == 1 || mySerial || n <= grain) {
+        if (!parallelEnabled() || n <= grain) {
             for (int i = 0; i < n; ++i) {
                 f(i);
             }

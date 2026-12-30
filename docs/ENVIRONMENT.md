@@ -25,6 +25,24 @@ line number. Same-time edits keep their file order. For previews, batches of
 limits or a different graph use a [network schedule](NET_UPDATES.md).
 At a step boundary the engine applies pending attribute edits first.
 
+## Measuring the parallel phases
+
+`summary.txt` reports elapsed seconds inside the simulator. `tInsert`
+includes admission, collision checks and post-insertion work. The three
+components are `tAdmission`, `tInsertionCheck` and `tAfterInsertion`.
+`pool.depart` counts regions preparing routes and lane choices for
+fresh best-lane departures. The owner still handles capacity, random
+positions, order-sensitive speed decisions and final admission in order.
+The pool can stay serial when traffic is sparse.
+
+`reusedInsertionChecks` counts steps where the prior collision scan was
+clean and the engine could check just the newly occupied lanes, including
+tails upstream. `insertionLanesChecked` counts lane visits, so two
+insertions on the same lane in a step can share one check. Junction,
+bidirectional, continuous lane-change and timed collision handling use
+the full path when relevant. Compare `vehSteps` and output hashes as
+well as wall time when changing worker counts.
+
 ## Native report clocks
 
 `--summary-period` and `--edgedata-period` use seconds. Nonpositive

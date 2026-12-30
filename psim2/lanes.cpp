@@ -238,10 +238,6 @@ static bool betterContinuation(const Network& net, const LaneQ* bestConnectedNex
 
 void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupancy) {
     Veh& x = veh[v];
-    int draws = 0;
-    auto continuationRandom = [&]() {
-        return rand01(opt.seed, (uint64_t)v, (uint64_t)step * 256 + draws++, RP_LC_CONTRIGHT);
-    };
     if (startLane < 0) {
         startLane = kin[v].lane;
     }
@@ -301,7 +297,19 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
     // rebuild
     x.lastBestLanesInternalLane = -1;
     x.lastBestLanesEdge = startEdge;
-    x.bestLanes.clear();
+    buildLaneChoices(v, startLane, x.bestLanes);
+    updateOccupancyAndCurrentBestLane(v, startLane, occupancy);
+}
+
+// Only route, vehicle parameters and the current network are needed. Live
+// lane occupancy and selection stay with the caller at the point of use.
+void Sim::buildLaneChoices(int v, int startLane, LaneChoices& result) const {
+    const Veh& x = veh[v];
+    int draws = 0;
+    auto continuationRandom = [&]() {
+        return rand01(opt.seed, (uint64_t)v, (uint64_t)step * 256 + draws++, RP_LC_CONTRIGHT);
+    };
+    result.clear();
     const std::vector<int>& route = routes[x.route];
     const VType& t = vt(v);
     const SVCPermissions vc = x.vclass;
@@ -330,15 +338,16 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
     const double maxBrakeDist = net.lanes[startLane].length + t.tau * maxSpeed + cfBrakeGap(v, maxSpeed) + t.minGap;
     const double lookahead = t.lcStrategicLookahead;
     for (int ce = x.routeIdx; progress;) {
-        std::vector<LaneQ> currentLanes;
+        auto& currentLanes = result.emplace_back();
         const std::vector<int>* allowed = nullptr;
         bool haveNext = ce + 1 < (int)route.size();
         if (haveNext) {
             allowed = net.allowedLanes(route[ce], route[ce + 1], vc);
         }
         const Edge& e = net.edges[route[ce]];
+        currentLanes.reserve(e.lanes.size());
         for (int cl : e.lanes) {
-            LaneQ q;
+            LaneQ& q = currentLanes.emplace_back();
             q.lane = cl;
             q.bestContinuations.push_back(cl);
             q.bestLaneOffset = 0;
@@ -346,7 +355,6 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
             q.currentLength = q.length;
             // MSEdge::allowedLanes returns nullptr for unreachable successors, which allows every lane
             q.allowsContinuation = allowed == nullptr || std::find(allowed->begin(), allowed->end(), cl) != allowed->end();
-            currentLanes.push_back(q);
         }
         if (nextStopRouteIdx == ce && !(ce == x.routeIdx && kin[v].lane >= 0 && isInternal(kin[v].lane))) {
             const int normalStopLane = net.normalPredecessorLane(nextStopLane);
@@ -358,7 +366,6 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
                 }
             }
         }
-        x.bestLanes.push_back(currentLanes);
         ++seen;
         seenLength += net.lanes[currentLanes[0].lane].length;
         ++ce;
@@ -376,7 +383,7 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
     {
         double bestLength = -1;
         int bestThisIndex = 0, bestThisMaxIndex = 0;
-        std::vector<LaneQ>& last = x.bestLanes.back();
+        std::vector<LaneQ>& last = result.back();
         for (int index = 0; index < (int)last.size(); ++index) {
             if (last[index].length > bestLength) {
                 bestLength = last[index].length;
@@ -414,9 +421,9 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
         }
     }
     // backwards
-    for (int i = (int)x.bestLanes.size() - 2; i >= 0; --i) {
-        std::vector<LaneQ>& nextLanes = x.bestLanes[i + 1];
-        std::vector<LaneQ>& clanes = x.bestLanes[i];
+    for (int i = (int)result.size() - 2; i >= 0; --i) {
+        std::vector<LaneQ>& nextLanes = result[i + 1];
+        std::vector<LaneQ>& clanes = result[i];
         const int cE = net.lanes[clanes[0].lane].edge;
         double bestConnectedLength = -1;
         double bestLength = -1;
@@ -490,20 +497,25 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
             clanes[bestThisIndex].bestContinuations.insert(clanes[bestThisIndex].bestContinuations.end(),
                     nextLanes[bestNextIndex].bestContinuations.begin(), nextLanes[bestNextIndex].bestContinuations.end());
         }
-        const LaneQ bt = clanes[bestThisIndex];
+        // Offsets are rewritten below. Snapshot the ranking, not a copy of the entire path.
+        const LaneQ& bt = clanes[bestThisIndex];
+        const double chosenLength = bt.length;
+        const int chosenOffset = std::abs(bt.bestLaneOffset);
+        const int chosenPriority = nextLinkPriority(bt.bestContinuations);
         bool requiredChangeRightForbidden = false;
         int requireChangeToLeftForbidden = -1;
         for (int index = 0; index < (int)clanes.size(); ++index) {
             LaneQ& j = clanes[index];
-            if (j.length < bt.length
-                    || (j.length == bt.length && std::abs(j.bestLaneOffset) > std::abs(bt.bestLaneOffset))
-                    || nextLinkPriority(j.bestContinuations) < nextLinkPriority(bt.bestContinuations)) {
+            const bool lowerPriority = nextLinkPriority(j.bestContinuations) < chosenPriority;
+            if (j.length < chosenLength
+                    || (j.length == chosenLength && std::abs(j.bestLaneOffset) > chosenOffset)
+                    || lowerPriority) {
                 if (std::abs(bestThisIndex - index) < std::abs(bestThisMaxIndex - index)) {
                     j.bestLaneOffset = bestThisIndex - index;
                 } else {
                     j.bestLaneOffset = bestThisMaxIndex - index;
                 }
-                if (nextLinkPriority(j.bestContinuations) < nextLinkPriority(bt.bestContinuations)) {
+                if (lowerPriority) {
                     j.length = j.currentLength;
                 }
                 if (!j.allowsContinuation) {
@@ -527,7 +539,6 @@ void Sim::updateBestLanes(int v, bool forceRebuild, int startLane, bool occupanc
             }
         }
     }
-    updateOccupancyAndCurrentBestLane(v, startLane, occupancy);
 }
 
 }  // namespace ps

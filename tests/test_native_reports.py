@@ -69,6 +69,27 @@ class NativeReports(unittest.TestCase):
         self.simulate("--load-state", "cut.xml", "--summary-period", "1")
         self.assertEqual(self.read("summary")[0]["time"], "5")
 
+    def test_tail_on_another_lane_and_repeated_warnings(self):
+        # A departure on b can place its back over the vehicle on a.
+        # The network has no internal links. Enabling junction checks
+        # gives an independent full scan of the very same pairs.
+        self.prepare(road(), '<vType id="car" sigma="0" speedDev="0"/>' +
+                     car("upstream", "a b", 95) + car("exit", "b", 1, depart=0.5))
+        for action in ("warn", "teleport"):
+            def run(n, *extra):
+                self.simulate("--parallel-min-vehicles", "0", "--insertion-checks", "none", "--fcd",
+                              "--fcd-events", "--collision.action", action, "--threads", n, *extra)
+                return {p.name: p.read_bytes() for p in self.work.iterdir() if p.suffix in (".csv", ".jsonl")}
+            with self.subTest(action=action):
+                full = run("1", "--collision.check-junctions")
+                hits = self.read("collisions")
+                self.assertTrue(hits)
+                self.assertEqual((hits[0]["lane"], hits[0]["stage"], hits[0]["victim"]), ("a_0", "insertion", "exit"))
+                if action == "warn":
+                    self.assertGreater(sum(h["stage"] == "insertion" for h in hits), 1)
+                for n in ("1", "4"):
+                    self.assertEqual(run(n), full)
+
     def test_subsecond_collision_and_long_ids(self):
         front, rear = "x" * 700, "车" * 290
         self.prepare(road(), '<vType id="car" sigma="0" speedDev="0"/>' +

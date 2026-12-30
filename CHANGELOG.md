@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+### Parallel phases and reference comparisons
+
+- Prepare eligible departure routes and best-lane choices on workers, with ordered admission and error reporting. Reuse lane scan buffers and check the lanes affected by new arrivals after a clean road collision scan.
+- Add `--psim2.ordered-parallel` and optional `--psim2.reference-random`. Preserve lane stream assignments across graph edits and checkpoints. Add stepwise signal comparisons to `tools/sumotest.py`.
+
 ### Fixed demand
 
 - Read `probabilities` on vehicle type distributions, combine repeated members and validate weights. Keep the earlier `probs` spelling as a fallback.
 - Replay type draws in the SUMO loader's order for supported fixed demand under `--psim2.sumo-order`. Keep the existing sampler in ordinary parallel runs.
 
 ### Runtime road edits and trajectory output
+
+- Add explicit `build` and `dryBuild` construction policies. Track physical overlap by vehicle pair and retain observation breaks for moved tails. Read frames between previews after the first observation in an epoch.
+- Support `precompileNetwork(..., native=True)` for detached native graph preparation. Validate source bytes, edge order, demand classes, revision and current traffic on the owner.
+- Apply speed and access in one revision using `rules` or `setLaneRules`. Retain queued commands and construction contacts in native checkpoint revision 12.
 
 - Run fixed-time [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs) across live graph changes. Record actual color and program transitions with `SaveTLSSwitchStates`. Preserve these clocks and pending lane restorations in native checkpoint format 10.
 - Preview and release tracked lane speed and permission changes with `dryRestore`, `restore` or `restoreLaneOverrides`. A subsequent graph update can remove a released lane subject to the existing migration checks.

@@ -52,6 +52,7 @@ struct LaneQ {
     bool allowsContinuation = true;
     std::vector<int> bestContinuations;  // -1 stands for SUMO's nullptr entry
 };
+using LaneChoices = std::vector<std::vector<LaneQ>>;
 constexpr int MAX_LANES = 8;
 // Preserve the historical footprint counter without truncating at this size.
 constexpr int LEGACY_FURTHER_LIMIT = 12;
@@ -414,7 +415,7 @@ struct Veh {
     int haveStoppedFor = -1;   // link
     std::vector<int> enteredNormal;  // normal lanes entered in the last move (CSV edge data)
     // best lanes
-    std::vector<std::vector<LaneQ>> bestLanes;
+    LaneChoices bestLanes;
     int lastBestLanesEdge = -1;          // edge index
     int lastBestLanesInternalLane = -1;
     int currentLaneInBestLanes = 0;
@@ -1211,7 +1212,7 @@ public:
     void vehicleDeparted(int v);
     // Borrowed until the next collision check, only when the occupied
     // lanes are still current and in native lane order.
-    const std::vector<int>* detectCollisions(const char* stage);
+    const std::vector<int>* detectCollisions(const char* stage, int firstDeparture = -1);
     bool hasCollisionStop(int v) const {
         return !veh[v].stops.empty() && veh[v].stops.front().collision;
     }
@@ -1272,6 +1273,9 @@ public:
     std::vector<LaneChangeEvent> lcEvents;
     std::vector<std::string> tripRows;
     double tTLS = 0, tPlan = 0, tApproach = 0, tExec = 0, tIntegrate = 0, tLC = 0, tInsert = 0, tOther = 0;
+    double tAdmission = 0, tInsertionCheck = 0, tAfterInsertion = 0;
+    int reusedInsertionChecks = 0;
+    long long insertionLanesChecked = 0;
     double tLcSched = 0, tLcSerial = 0, tLcPartials = 0;  // parts of the lane-changing phase run by the main thread
     long long nLcPartialRebuilds = 0, lcStageEdges = 0;
 
@@ -1485,6 +1489,7 @@ public:
     // occupancy = false: the occupancies of the continuations (LaneQ::nextOccupation) are not updated; only
     // lane changing reads them, and it updates them first
     void updateBestLanes(int v, bool forceRebuild, int startLane = -1, bool occupancy = true);
+    void buildLaneChoices(int v, int startLane, LaneChoices& result) const;
     void updateOccupancyAndCurrentBestLane(int v, int startLane, bool occupancy = true);
     const std::vector<LaneQ>& bestLanesOf(int v) const { return veh[v].bestLanes.front(); }
     const LaneQ& curLaneQ(int v) const { return veh[v].bestLanes.front()[veh[v].currentLaneInBestLanes]; }
@@ -1696,7 +1701,9 @@ public:
 
     // insertion (insert.cpp)
     void insertVehicles();
-    bool tryInsert(int v);
+    struct PreparedDeparture;
+    std::vector<PreparedDeparture> prepareDepartures(const std::vector<char>& candidate);
+    bool tryInsert(int v, PreparedDeparture* prepared);
     void checkRoute(int v) const;
     bool hasUnsafeLink(int lane) const;
     bool isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming);

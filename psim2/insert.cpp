@@ -3,9 +3,11 @@
 // isInsertionSuccess / safeInsertionSpeed / checkFailure / getDepartSpeed and
 // MSVehicle::enterLaneAtInsertion / computeFurtherLanes.
 //
-// Insertion runs single-threaded after lane changing (as in SUMO).
+// Lane and speed decisions, admission and side effects stay in SUMO's
+// departure order. Route validation and immutable lookahead can run ahead.
 #include "departure.hpp"
 #include "sublanequery.hpp"
+#include <exception>
 
 namespace ps {
 
@@ -800,7 +802,57 @@ void Sim::checkRoute(int v) const {
     }
 }
 
-bool Sim::tryInsert(int v) {
+struct Sim::PreparedDeparture {
+    explicit PreparedDeparture(size_t index) : slot(index) {}
+    size_t slot;
+    LaneChoices choices;
+    std::exception_ptr routeError;
+};
+
+std::vector<Sim::PreparedDeparture> Sim::prepareDepartures(const std::vector<char>& candidate) {
+    // Bound scratch even when an entire demand file departs at once. Once
+    // a vehicle was tried, its route and usually its choices are cached.
+    constexpr size_t minBatch = 32, maxBatch = 1024;
+    if (!pool.parallelEnabled() || pending.size() < minBatch || railActive || sublane) return {};
+    size_t end = pending.size();
+    if (opt.maxNumVehicles >= 0) {
+        const int room = opt.maxNumVehicles - int(running.size()) - int(transfer.size());
+        if (room < int(minBatch)) return {};
+        end = std::min(end, size_t(room));
+    }
+    std::vector<PreparedDeparture> jobs;
+    for (size_t i = 0; i < end && jobs.size() < maxBatch; ++i) {
+        const int v = pending[i];
+        const Veh& x = veh[v];
+        if (x.routeChecked || !x.bestLanes.empty() || x.status != VehStatus::PENDING
+                || (x.departLane != DL_BEST && x.departLane != DL_BEST_PROB)
+                || (!candidate.empty() && !candidate[i]) || (netUpdates && updateHolds(v))
+                || x.forceReroute || x.departSplit || kin[v].lane >= 0) continue;
+        const int e = curEdge(v);
+        if (net.edges[e].lanes.empty() || isInternal(net.edges[e].lanes.front()) || !mayDepartFrom(net, x, e)) continue;
+        jobs.emplace_back(i);
+    }
+    if (jobs.size() < minBatch) return {};
+    // Each worker writes one private result. Never publish it for a vehicle
+    // skipped by a prior lane refusal or removed before its turn.
+    pool.setTag(ThreadPool::T_DEPART);
+    pool.parallel_for(int(jobs.size()), [&](int i) {
+        PreparedDeparture& job = jobs[i];
+        const int v = pending[job.slot];
+        if (!opt.ignoreRouteErrors || isInternal(net.edges[routes[veh[v].route].front()].lanes.front())) {
+            try {
+                checkRoute(v);
+            } catch (const std::runtime_error&) {
+                job.routeError = std::current_exception();
+                return;  // report at the same point in departure order
+            }
+        }
+        buildLaneChoices(v, net.edges[curEdge(v)].lanes.front(), job.choices);
+    }, 4);
+    return jobs;
+}
+
+bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
     Veh& x = veh[v];
     const int e = routes[x.route][x.routeIdx];  // (routeIdx: the departEdge)
     const Edge& edge = net.edges[e];
@@ -817,7 +869,9 @@ bool Sim::tryInsert(int v) {
         return false;
     }
     if (!x.routeChecked) {
-        if (!x.forceReroute && (!opt.ignoreRouteErrors || isInternal(net.edges[routes[x.route].front()].lanes.front()))) {
+        if (prepared != nullptr) {
+            if (prepared->routeError) std::rethrow_exception(prepared->routeError);
+        } else if (!x.forceReroute && (!opt.ignoreRouteErrors || isInternal(net.edges[routes[x.route].front()].lanes.front()))) {
             checkRoute(v);
         }
         x.routeChecked = true;
@@ -846,6 +900,11 @@ bool Sim::tryInsert(int v) {
         // BEST_FREE / BEST_PROB
         kin[v].lane = edge.lanes[0];
         kin[v].pos = 0;
+        if (prepared != nullptr) {
+            x.bestLanes.swap(prepared->choices);
+            x.lastBestLanesInternalLane = -1;
+            x.lastBestLanesEdge = e;
+        }
         updateBestLanes(v, false, edge.lanes[0], false);
         const std::vector<LaneQ>& bl = bestLanesOf(v);
         double bestLength = -1;
@@ -1206,8 +1265,12 @@ void Sim::insertVehicles() {
     std::vector<int> refused;
     // MSVehicleControl::getRunningVehicleNo (teleporting and parking vehicles included) for --max-num-vehicles
     int nRunning = (int)running.size() + (int)transfer.size();
+    auto prepared = prepareDepartures(candidate);
+    size_t nextPrepared = 0;
     for (size_t i = 0; i < pending.size(); ++i) {
         const int v = pending[i];
+        PreparedDeparture* job = nextPrepared < prepared.size() && prepared[nextPrepared].slot == i
+                             ? &prepared[nextPrepared++] : nullptr;
         if (veh[v].status == VehStatus::REMOVED) {
             continue;  // (removed before its insertion)
         }
@@ -1215,7 +1278,7 @@ void Sim::insertVehicles() {
             refused.push_back(v);
             continue;
         }
-        if ((opt.maxNumVehicles < 0 || nRunning < opt.maxNumVehicles) && tryInsert(v)) {
+        if ((opt.maxNumVehicles < 0 || nRunning < opt.maxNumVehicles) && tryInsert(v, job)) {
             running.push_back(v);
             if (opt.interactive()) departedEvents.push_back(v);
             nInserted++;
