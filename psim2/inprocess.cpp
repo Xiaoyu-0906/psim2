@@ -4,11 +4,13 @@
 #include "options.hpp"
 #include "net_update.hpp"
 #include "traci.hpp"
+#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <string_view>
 #include <unistd.h>
@@ -66,6 +68,17 @@ struct Episode {
     ps::Sim sim;
     std::unique_ptr<ps::TraciSession> session;
     ps::wire::Writer reply;
+    // reply can hold one complete frame. All TraCI commands invalidate
+    // it, including same-clock vehicle edits and checkpoint rewinds.
+    struct FrameKey {
+        ps::Time time;
+        long long revision;
+        uint64_t epoch;
+        bool clipped;
+        std::array<double, 4> bounds;
+    };
+    std::optional<FrameKey> lastFrame;
+    std::vector<ps::wire::Writer> frameBlocks;
     std::string receipt;
     ps::updates::Preview preview;
     std::unique_ptr<RoadCleanup> cleanup;
@@ -161,6 +174,7 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         // A command can change vehicle state, load a checkpoint at the
         // very same time and revision, or step. Invalidate before dispatch.
         e.clearPreview();
+        e.lastFrame.reset();
         e.reply = e.session->dispatch(ps::wire::Reader(data, length));
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
@@ -247,6 +261,50 @@ extern "C" const char* psim2_publish_network(const char* path, const char* mappi
     return psim2_publish_network_ex(path, mapping, base, preview, migrate, limit, 1, result);
 }
 
+static void encodeVehicle(const ps::Sim& s, int v, ps::wire::Writer& out) {
+    const auto& x = s.veh[v];
+    const auto& k = s.kin[v];
+    const bool parked = x.status == ps::VehStatus::PARKING;
+    const auto p = s.visiblePosition(v);
+    out.integer(v);
+    out.unsigned64(s.frameSegments[v]);
+    out.real(p.x);
+    out.real(p.y);
+    out.real(ps::traciVehicleAngle(s, v));
+    out.real(k.speed);
+    out.real(k.pos);
+    const std::string_view lane = parked ? std::string_view{} : std::string_view(s.net.lanes[k.lane].id);
+    const std::string_view names[] = {x.id, lane, s.vt(v).id};
+    for (const auto name : names) out.integer(int(name.size()));
+    for (const auto name : names)
+        if (!name.empty()) out.data.insert(out.data.end(), name.begin(), name.end());
+}
+
+static void encodeFrame(Episode& e, const std::vector<int>& vehicles) {
+    auto& s = e.sim;
+    auto& out = e.reply;
+    if (!s.pool.parallelEnabled() || vehicles.size() < 1024) {
+        for (int v : vehicles) encodeVehicle(s, v, out);
+        return;
+    }
+    // Variable label lengths make row offsets unknown. Encode disjoint
+    // ranges in private buffers, then concatenate in vehicle ID order.
+    const int blocks = std::min(int(vehicles.size() / 128), s.pool.size() * 4);
+    if (int(e.frameBlocks.size()) < blocks) e.frameBlocks.resize(blocks);
+    s.pool.setTag(ps::ThreadPool::T_OTHER);
+    s.pool.parallel_for(blocks, [&](int i) {
+        auto& part = e.frameBlocks[i];
+        part.data.clear();
+        const size_t end = vehicles.size() * (i + 1) / blocks;
+        for (size_t j = vehicles.size() * i / blocks; j < end; ++j)
+            encodeVehicle(s, vehicles[j], part);
+    }, 1);
+    size_t size = out.data.size();
+    for (int i = 0; i < blocks; ++i) size += e.frameBlocks[i].data.size();
+    out.data.reserve(size);
+    for (int i = 0; i < blocks; ++i) out.append(e.frameBlocks[i]);
+}
+
 // Private memory transport. Header and fixed-width row fields use
 // network byte order. Copy the borrowed reply before the next command.
 extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_t** result, size_t* length) noexcept {
@@ -271,30 +329,21 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
         if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.clearPreview();
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
         s.frameSegments.resize(s.veh.size());
-        const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);
         auto& out = e.reply;
-        out.data.clear();
-        out.unsigned64(s.now);
-        out.unsigned64(s.net.version);
-        out.unsigned64(s.frameEpoch);
-        out.integer(int(vehicles.size()));
-        for (int v : vehicles) {
-            const auto& x = s.veh[v];
-            const auto& k = s.kin[v];
-            const bool parked = x.status == ps::VehStatus::PARKING;
-            const auto p = s.visiblePosition(v);
-            out.integer(v);
-            out.unsigned64(s.frameSegments[v]);
-            out.real(p.x);
-            out.real(p.y);
-            out.real(ps::traciVehicleAngle(s, v));
-            out.real(k.speed);
-            out.real(k.pos);
-            const std::string_view lane = parked ? std::string_view{} : std::string_view(s.net.lanes[k.lane].id);
-            const std::string_view names[] = {x.id, lane, s.vt(v).id};
-            for (const auto name : names) out.integer(int(name.size()));
-            for (const auto name : names)
-                if (!name.empty()) out.data.insert(out.data.end(), name.begin(), name.end());
+        const Episode::FrameKey key{s.now, s.net.version, s.frameEpoch, bounds != nullptr,
+            bounds ? std::array<double, 4>{bounds[0], bounds[1], bounds[2], bounds[3]} : std::array<double, 4>{}};
+        const auto& old = e.lastFrame;
+        if (!old || old->time != key.time || old->revision != key.revision || old->epoch != key.epoch ||
+                old->clipped != key.clipped || old->bounds != key.bounds) {
+            e.lastFrame.reset();
+            const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);
+            out.data.clear();
+            out.unsigned64(s.now);
+            out.unsigned64(s.net.version);
+            out.unsigned64(s.frameEpoch);
+            out.integer(int(vehicles.size()));
+            encodeFrame(e, vehicles);
+            e.lastFrame = key;
         }
         *result = out.data.data();
         *length = out.data.size();

@@ -120,6 +120,40 @@ around corners. The segment counter is observation state. It is not a trip
 statistic or a count of all earlier teleports. An application can drop old
 frames to limit memory use. No extra TraCI socket command is required.
 
+### Reading the binary frame
+
+For a renderer with its own decoder, `sim.getVehicleFrameBytes(bounds=...)`
+returns an immutable Python `bytes` copy. It accepts the same optional
+rectangle and skips Python vehicle objects. In an active session, the
+header and fixed row prefix can be read with `struct`.
+
+```python
+import struct
+raw = sim.getVehicleFrameBytes(bounds=(0, 0, 150, 100))
+header = struct.Struct("!QQQI")
+row = struct.Struct("!IQ5dIII")
+time_ms, revision, epoch, count = header.unpack_from(raw)
+cursor = header.size
+for _ in range(count):
+    slot, segment, x, y, angle, speed, pos, n_id, n_lane, n_type = row.unpack_from(raw, cursor)
+    cursor += row.size
+    for size in (n_id, n_lane, n_type):
+        if size > len(raw) - cursor:
+            raise ValueError("truncated frame label")
+        label = raw[cursor:cursor + size].decode("utf-8")
+        cursor += size
+if cursor != len(raw):
+    raise ValueError("unexpected frame data")
+```
+
+The header occupies 28 bytes. Each row prefix occupies 64 bytes,
+followed by the UTF-8 vehicle, lane and type IDs, without terminators.
+The native adapter retains a single encoded reply for immediate repeated
+reads. A different window, clock, epoch or network revision requires
+a new reply. Every TraCI exchange, including a same-time vehicle edit,
+invalidates the reply. Large filters and encodings can use the simulation
+workers. They join before the owner receives the bytes.
+
 ## Native callers
 
 The [experimental C header](../experimental/inprocess/psim2.h) declares

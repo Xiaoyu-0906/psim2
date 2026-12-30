@@ -1970,17 +1970,28 @@ std::vector<int> Sim::fcdVehicles(const geom::Boundary* window) {
     if (window) {
         // Match the scalar position, including parked vehicles. Avoid
         // sorting, computing headings or encoding names outside the view.
-        vs.erase(std::remove_if(vs.begin(), vs.end(), [&](int v) {
+        const auto inside = [&](int v) {
             const auto p = visiblePosition(v);
-            return !(window->xmin <= p.x && p.x <= window->xmax &&
-                     window->ymin <= p.y && p.y <= window->ymax);
-        }), vs.end());
+            return window->xmin <= p.x && p.x <= window->xmax &&
+                   window->ymin <= p.y && p.y <= window->ymax;
+        };
+        if (pool.parallelEnabled() && vs.size() >= 1024) {
+            std::vector<char> visible(vs.size());
+            pool.setTag(ThreadPool::T_OTHER);
+            pool.parallel_for(int(vs.size()), [&](int i) { visible[i] = inside(vs[i]); }, 64);
+            size_t count = 0;
+            for (size_t i = 0; i < vs.size(); ++i)
+                if (visible[i]) vs[count++] = vs[i];
+            vs.resize(count);
+        } else {
+            vs.erase(std::remove_if(vs.begin(), vs.end(), [&](int v) { return !inside(v); }), vs.end());
+        }
     }
     const auto byId = [&](int a, int b) { return veh[a].id < veh[b].id; };
-    // For sparse traffic avoid scanning the entire day's demand. Interactive
-    // sessions can add vehicles at each step, so they sort only the visible set.
+    // Static demand IDs survive road swaps. Once client departures are
+    // appended, avoid rebuilding the entire rank table on every update.
     constexpr size_t sparseRatio = 8;
-    if (opt.interactive() || vs.size() * sparseRatio < veh.size()) {
+    if ((opt.interactive() && veh.size() != fileVehicles) || vs.size() * sparseRatio < veh.size()) {
         std::sort(vs.begin(), vs.end(), byId);
         return vs;
     }

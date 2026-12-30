@@ -1,6 +1,7 @@
 """One local frame, its scalar TraCI equivalents and safe interpolation boundaries."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +18,8 @@ def owner():
     case = unittest.TestCase()
     with case.assertRaises(FatalTraCIError):
         sim.getVehicleFrame()
+    with case.assertRaises(FatalTraCIError):
+        sim.getVehicleFrameBytes()
 
     def start(net, demand, *more):
         Path("net.xml").write_text(net)
@@ -127,6 +130,45 @@ def owner():
         case.assertTrue(parked)
         case.assertLess(rows[0].segment, parked[0].segment)
         case.assertLess(parked[-1].segment, rows[-1].segment)
+    finally:
+        sim.close()
+
+
+    # Exercise multiple encoding blocks and repeated window queries. A
+    # same-step deletion changes neither the time nor graph revision.
+    n = 1152
+    base = road().replace('length="100" shape="0,0 100,0"', 'length="16000" shape="0,0 16000,0"')
+    start(base, ''.join(car(f"car{i}", "a", 10 + 12*i) for i in range(n)))
+    try:
+        sim.simulationStep(0.6)
+        sim.simulation.saveState("large.xml")
+        first = sim.getVehicleFrameBytes()
+        case.assertIsInstance(first, bytes)
+        frame = sim.getVehicleFrame()
+        case.assertEqual(struct.unpack_from("!QQQI", first), (600, 0, frame.epoch, n))
+        case.assertEqual([v.id for v in frame.vehicles], sorted(f"car{i}" for i in range(n)))
+        case.assertEqual(sim.getVehicleFrameBytes(), first)
+        inside = (0, -1, 500, 1)
+        limited = sim.getVehicleFrameBytes(bounds=inside)
+        case.assertEqual(sim.getVehicleFrameBytes(bounds=list(inside)), limited)
+        case.assertEqual(sim.getVehicleFrame(bounds=inside).vehicles, tuple(v for v in frame.vehicles if v.x <= 500))
+        with case.assertRaises(ValueError):
+            sim.getVehicleFrameBytes(bounds=(0, 1, 2, 0))
+        case.assertEqual(sim.getVehicleFrameBytes(), first)
+        sim.vehicle.remove("car20")
+        removed = sim.getVehicleFrame()
+        case.assertEqual((removed.timeMs, removed.revision), (frame.timeMs, frame.revision))
+        case.assertEqual(removed.vehicles, tuple(v for v in frame.vehicles if v.id != "car20"))
+        sim.simulation.loadState("large.xml")
+        rewind = sim.getVehicleFrame()
+        case.assertNotEqual(rewind.epoch, frame.epoch)
+        case.assertEqual(rewind.vehicles, frame.vehicles)
+        case.assertEqual(sim.getVehicleFrameBytes()[28:], first[28:])
+        sim.setLaneSpeeds({"a_0": 5}, expectedRevision=0)
+        case.assertEqual(struct.unpack_from("!QQQI", sim.getVehicleFrameBytes()), (600, 1, rewind.epoch, n))
+        case.assertEqual(sim.getVehicleFrame().vehicles, frame.vehicles)
+        sim.simulationStep()
+        case.assertNotEqual(sim.getVehicleFrameBytes(), first)
     finally:
         sim.close()
 

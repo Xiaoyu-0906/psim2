@@ -19,6 +19,7 @@
 
 ### Runtime road edits and trajectory output
 
+- Filter and encode large embedded frames on workers in ID order. Add `getVehicleFrameBytes` and reuse identical consecutive frame replies within one observation.
 - Allow a bounded rigid translation of a compatible lane during construction even if a vehicle still references it after a teleport. Preserve separate detector and insertion lanes.
 - Carry unrelated speed and access overrides through a construction lane map. Protect both the source and target of a remapping.
 - Preload lane-change schedules, parallelize independent migration queries and release one retired graph in the background after opting into native preloading.

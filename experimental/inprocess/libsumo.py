@@ -221,8 +221,8 @@ def _decode_frame(raw):
     return VehicleFrame(time_ms, revision, epoch, tuple(rows))
 
 
-def getVehicleFrame(*, bounds=None):
-    """Snapshot visible vehicles, optionally within inclusive (xmin, ymin, xmax, ymax) metre bounds."""
+def getVehicleFrameBytes(*, bounds=None):
+    """Return an immutable copy of the native psim2.h frame without building Python rows."""
     if not isLoaded():
         raise FatalTraCIError("No active psim2 session")
     _client._socket.check_owner()
@@ -239,8 +239,14 @@ def getVehicleFrame(*, bounds=None):
             raise ValueError("Expected ordered finite bounds")
     data, size = ct.c_void_p(), ct.c_size_t()
     _check(_lib.psim2_vehicle_frame_ex(window, ct.byref(data), ct.byref(size)))
+    return ct.string_at(data, size.value)
+
+
+def getVehicleFrame(*, bounds=None):
+    """Snapshot visible vehicles, optionally within inclusive (xmin, ymin, xmax, ymax) metre bounds."""
+    raw = getVehicleFrameBytes(bounds=bounds)
     try:
-        return _decode_frame(ct.string_at(data, size.value))
+        return _decode_frame(raw)
     except (struct.error, UnicodeError) as err:
         raise FatalTraCIError("Invalid psim2 vehicle frame") from err
 
