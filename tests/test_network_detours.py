@@ -22,12 +22,21 @@ class Detours(unittest.TestCase):
             '<node id="e" x="450" y="0"/></nodes>')
         edges = [("entry", "w", "a"), ("middle", "a", "b"), ("exit", "b", "e"),
                  ("south", "a", "s"), ("north", "s", "b")]
-        self.d.joinpath("edges.xml").write_text(
-            "<edges>" + "".join(f'<edge id="{r}" from="{a}" to="{b}" speed="10"/>' for r, a, b in edges) + "</edges>")
-        for name, turn in [("open", '<connection from="entry" to="middle"/>'), ("closed", "")]:
+        for name in ("open", "closed", "removed", "isolated"):
+            keep = set(e[0] for e in edges)
+            if name in ("removed", "isolated"):
+                keep.remove("middle")
+            if name == "isolated":
+                keep.difference_update(("north", "south"))
+            self.d.joinpath("edges.xml").write_text(
+                "<edges>" + "".join(f'<edge id="{r}" from="{a}" to="{b}" speed="10"/>'
+                                    for r, a, b in edges if r in keep) + "</edges>")
+            links = [("entry", "south"), ("south", "north"), ("north", "exit"), ("middle", "exit")]
+            if name == "open":
+                links.insert(0, ("entry", "middle"))
             self.d.joinpath("turns.xml").write_text(
-                f'<connections>{turn}<connection from="entry" to="south"/><connection from="south" to="north"/>'
-                '<connection from="north" to="exit"/><connection from="middle" to="exit"/></connections>')
+                "<connections>" + "".join(f'<connection from="{a}" to="{b}"/>'
+                                          for a, b in links if a in keep and b in keep) + "</connections>")
             self.command(Path(SUMO).with_name("netconvert"), "-n", "nodes.xml", "-e", "edges.xml", "-x", "turns.xml",
                          "--no-turnarounds", "--offset.disable-normalization", "-o", name + ".net.xml")
             self.command(sys.executable, ROOT / "tools/psim2net.py", name + ".net.xml", name + ".network")
@@ -36,15 +45,29 @@ class Detours(unittest.TestCase):
         p = subprocess.run(list(map(str, args)), cwd=self.d, timeout=30, text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr[-800:])
 
-    def simulate(self, plan, stop, threads, *options):
+    def simulate(self, plan, stop, threads, *options, sharing=False, via=False):
         route = '<route edges="entry middle exit"/>'
         extra = '<stop lane="middle_0" endPos="75" duration="4"/>' if stop else ""
+        declaration, attrs = "", ""
+        if sharing:
+            declaration = route.replace("<route ", '<route id="named" ')
+            attrs, route = ' route="named"', ""
         self.d.joinpath("traffic.xml").write_text(
             '<routes><vType id="car" speedDev="0" sigma="0"/>'
-            f'<vehicle type="car" depart="0" id="active">{route}{extra}</vehicle>'
-            f'<vehicle type="car" depart="4" id="future">{route}{extra}</vehicle></routes>')
+            f'{declaration}<vehicle type="car" depart="0" id="active"{attrs}>{route}{extra}</vehicle>'
+            f'<vehicle type="car" depart="4" id="future"{attrs}>{route}{extra}</vehicle></routes>')
         self.command(sys.executable, ROOT / "tools/psim2scen.py", "open.net.xml", "traffic.xml",
                      "scene.psim2", "--full-net", "--step", ".2")
+        if via:
+            # In SUMO 1.28 parseFromViaTo handles trips and flows. A
+            # vehicle with an explicit route ignores an XML via attribute.
+            # Exercise the engine's actual required-via record directly.
+            scene = self.d / "scene.psim2"
+            records = scene.read_text().splitlines()
+            for name in ("active", "future"):
+                at = next(i for i, row in enumerate(records) if row.startswith(f"VEH {name} "))
+                records.insert(at + 1, f"VOPT {name} via=middle")
+            scene.write_text("\n".join(records) + "\n")
         self.d.joinpath("plan").write_text(plan)
         self.command(ROOT / "psim2/psim2", "scene.psim2", "--out", "./", "--fcd", "--end", 130,
                      "--threads", threads, "--time-to-teleport", 2, "--parallel-min-vehicles", 0,
@@ -57,6 +80,38 @@ class Detours(unittest.TestCase):
         records = self.d.joinpath("plan.jsonl").read_text().splitlines()
         with self.d.joinpath("fcd.csv").open() as stream:
             return [json.loads(r) for r in records], list(csv.DictReader(stream)), trips
+
+    def test_remove_middle_road_keeps_private_journeys(self):
+        plan = ("0.2 0 publish removed.network\n0.2 0 dryBuild removed.network\n"
+                "0.2 0 build removed.network\n4 1 build open.network\n")
+        rows, frames, trips = self.simulate(plan, False, 1, "--save-state.times", 2, "--save-state.files", "cut.xml")
+        self.assertEqual([r["status"] for r in rows], ["rejected", "preview", "published", "published"], rows)
+        self.assertEqual(rows[1]["demandMigration"], rows[2]["demandMigration"])
+        changed = rows[2]["demandMigration"]["vehicles"]
+        self.assertEqual({r["id"] for r in changed}, {"active", "future"})
+        for row in changed:
+            self.assertEqual(row["removedAhead"], ["middle"])
+            self.assertEqual(row["edges"], ["entry", "south", "north", "exit"])
+            self.assertTrue(row["detoured"])
+            seen = {f["lane"] for f in frames if f["id"] == row["id"]}
+            self.assertTrue({"entry_0", "south_0", "north_0", "exit_0"} <= seen)
+            self.assertNotIn("middle_0", seen)
+        self.assertEqual(self.simulate(plan, False, 6, "--load-state", "cut.xml"),
+                         (rows[3:], [r for r in frames if float(r["time"]) >= 2], trips))
+
+    def test_removal_keeps_promises_or_rejects(self):
+        for source, stops, kwargs in [("isolated", False, {}), ("removed", True, {}),
+                                      ("removed", False, {"sharing": True}), ("removed", False, {"via": True})]:
+            with self.subTest(source=source, stops=stops, kwargs=kwargs):
+                rows, *out = self.simulate(f"0.2 0 build {source}.network\n", stops, 4, **kwargs)
+                self.assertEqual((rows[0]["status"], rows[0]["revision"]), ("rejected", 0))
+                if kwargs.get("via"):
+                    self.assertIn("required via", rows[0]["reason"])
+                if stops:
+                    self.assertIn("required stop", rows[0]["reason"])
+                if source == "isolated":
+                    self.assertIn("no detour", rows[0]["reason"])
+                self.assertEqual(tuple(out), self.simulate("", stops, 1, **kwargs)[1:])
 
     def test_new_path_and_rewind(self):
         plan = "0.2 0 dryRun closed.network\n0.2 0 publish closed.network\n"

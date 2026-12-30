@@ -17,6 +17,7 @@
 - Add explicit `build` and `dryBuild` construction policies. Track physical overlap by vehicle pair and retain observation breaks for moved tails. Read frames between previews after the first observation in an epoch.
 - Support `precompileNetwork(..., native=True)` for detached native graph preparation. Validate source bytes, edge order, demand classes, revision and current traffic on the owner.
 - Apply speed and access in one revision using `rules` or `setLaneRules`. Retain queued commands and construction contacts in native checkpoint revision 12.
+- Allow a complete lane map for a newly named replacement road under construction. Find a detour before removing an optional future road on a private route, including for a pending departure. Recheck temporary contacts after each publication.
 
 - Run fixed-time [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs) across live graph changes. Record actual color and program transitions with `SaveTLSSwitchStates`. Preserve these clocks and pending lane restorations in native checkpoint format 10.
 - Preview and release tracked lane speed and permission changes with `dryRestore`, `restore` or `restoreLaneOverrides`. A subsequent graph update can remove a released lane subject to the existing migration checks.

@@ -126,8 +126,7 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
 
 // Clear the construction exception as soon as this exact pair has
 // separated. Only the owner changes the set, before starting the workers.
-static void retireConstructionContacts(Sim& s) {
-    auto& contacts = s.netUpdates->constructionContacts;
+void updates::retireConstructionContacts(const Sim& s, ConstructionContacts& contacts) {
     auto close = [&](int rear, int front) {
         const auto& a = s.kin.at(rear);
         const auto& b = s.kin.at(front);
@@ -157,7 +156,8 @@ static void retireConstructionContacts(Sim& s) {
 // junction collision check: a follower closer to its leader than its minGap is
 // teleported. Lanes are checked in parallel, the teleports applied in lane order.
 const std::vector<int>* Sim::detectCollisions(const char* stage, int firstDeparture) {
-    if (netUpdates && !netUpdates->constructionContacts.empty()) retireConstructionContacts(*this);
+    if (netUpdates && !netUpdates->constructionContacts.empty())
+        updates::retireConstructionContacts(*this, netUpdates->constructionContacts);
     if (opt.collisionAction == "none") return nullptr;
     const auto* contacts = netUpdates && !netUpdates->constructionContacts.empty()
         ? &netUpdates->constructionContacts : nullptr;

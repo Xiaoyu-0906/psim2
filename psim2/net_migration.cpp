@@ -234,11 +234,12 @@ struct Correspondence {
             }
         }
     }
-    void explicitLanes(const std::string& mapping, std::string* snapshot) {
+    void explicitLanes(const std::string& mapping, std::string* snapshot, Prepared& plan) {
         if (mapping.empty()) return;
         std::ifstream in(mapping, std::ios::binary);
         require(bool(in), "cannot open lane mapping");
         std::set<int> seen, touched;
+        std::set<int> assigned;
         for (std::string line; std::getline(in, line);) {
             if (snapshot) {
                 snapshot->append(line);
@@ -250,6 +251,20 @@ struct Correspondence {
             require((row >> b) && !(row >> extra), "expected two lane IDs");
             int i = sceneId(old.laneIdx, a, "old lane"), j = sceneId(net.laneIdx, b, "new lane");
             const auto& src = old.lanes[i];
+            // An editor can give a rebuilt road a new ID. Only a complete
+            // mapping from a removed road to a new road with the same
+            // directed endpoints may establish that identity.
+            if (plan.construction && edges[src.edge] < 0) {
+                const int target = net.lanes[j].edge;
+                const auto& was = old.edges[src.edge];
+                const auto& now = net.edges[target];
+                require(src.isNormal() && net.lanes[j].isNormal() && !old.edgeIdx.count(now.id) &&
+                        was.from == now.from && was.to == now.to && assigned.insert(target).second,
+                        "invalid replacement edge for ", was.id);
+                edges[src.edge] = target;
+                if (plan.replacements.tellp() > 0) plan.replacements << ',';
+                plan.replacements << "{\"from\":" << json(was.id) << ",\"to\":" << json(now.id) << '}';
+            }
             require(src.isNormal() && net.lanes[j].isNormal() && edges[src.edge] == net.lanes[j].edge,
                     "lane mapping must stay on one ordinary edge");
             require(seen.insert(i).second, "duplicate lane mapping ", a);
@@ -266,7 +281,7 @@ struct Correspondence {
             for (int l : old.edges[e].lanes) require(seen.count(l), "incomplete lane mapping on ", old.edges[e].id);
     }
 
-    Correspondence(const Sim& live, Network& n, const std::string& mapping, std::string* snapshot)
+    Correspondence(const Sim& live, Network& n, const std::string& mapping, std::string* snapshot, Prepared& plan)
         : old(live.net), net(n), links(old.links.size(), -1), movements(old.links.size(), -1),
           stable(old.edges.size(), true) {
         require(old.lefthand == net.lefthand && old.usingInternalLanes == net.usingInternalLanes &&
@@ -373,7 +388,7 @@ struct Correspondence {
             }
         }
         signals(live);
-        explicitLanes(mapping, snapshot);
+        explicitLanes(mapping, snapshot, plan);
         identical = identical && changed.empty();
         for (size_t i = 0; i < old.edges.size(); ++i) {
             const auto& e = old.edges[i];
@@ -462,7 +477,8 @@ void checkSubscriptions(const Sim& live, const Sim& next, const Correspondence& 
             }
             case tc::CMD_GET_EDGE_VARIABLE: {
                 const int i = m.old.edgeIdx.at(sub.id);
-                require(m.edges[i] >= 0 && (!m.old.edges[i].internal || m.stable[i]),
+                require(m.edges[i] >= 0 && m.net.edges[m.edges[i]].id == sub.id &&
+                        (!m.old.edges[i].internal || m.stable[i]),
                         "changed subscribed edge ", sub.id);
                 break;
             }
@@ -596,12 +612,39 @@ const std::string& junction(const Network& n, int lane) {
     return n.edges[n.lanes[lane].edge].to;
 }
 
-void guardCommitments(const Sim& s, const Correspondence& m) {
+// A request to pass can be registered far before the point of no
+// return. Only a surviving, unsignalized turn on the current approach
+// may be replanned. Leave an additional step of travel and a standstill
+// gap beyond normal braking distance on both geometries.
+bool canReplanApproach(const Sim& s, const Correspondence& m, int v, const Link& turn) {
+    const auto& k = s.kin[v];
+    if (turn.tls >= 0 || s.isInternal(k.lane) || s.actionStepLength(v) != DELTA_T ||
+            k.lane != s.net.normalPredecessorLane(turn.laneBefore)) return false;
+    const int from = m.lanes.at(k.lane), to = m.lanes.at(turn.lane);
+    if (from < 0 || to < 0) return false;
+    const auto& oldLane = s.net.lanes[k.lane];
+    const auto& nextLane = m.net.lanes[from];
+    const auto vc = s.veh[v].vclass;
+    if (!nextLane.allows(vc) || !m.net.lanes[to].allows(vc)) return false;
+    const double required = s.cfBrakeGap(v, k.speed) + SPEED2DIST(k.speed) + s.vt(v).minGap;
+    if (!(std::min(oldLane.length, nextLane.length) * (1 - k.pos / oldLane.length) > required)) return false;
+    for (int i : nextLane.links) {
+        const auto& next = m.net.links[i];
+        if (next.lane == to && next.tls < 0 && (next.via < 0 || m.net.lanes[next.via].allows(vc))) return true;
+    }
+    return false;
+}
+
+void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
     for (size_t i = 0; i < s.approaching.size(); ++i) {
         const auto& id = junction(s.net, s.net.links[i].laneBefore);
         if (!m.changed.count(id)) continue;
-        for (const auto& a : s.approaching[i])
-            require(!a.willPass || s.veh[a.veh].status != VehStatus::RUNNING, "committed junction ", id);
+        for (const auto& a : s.approaching[i]) {
+            if (!a.willPass || s.veh[a.veh].status != VehStatus::RUNNING) continue;
+            require(plan.construction && canReplanApproach(s, m, a.veh, s.net.links[i]),
+                    "committed junction ", id);
+            ++plan.counts.replannedApproaches;
+        }
     }
     for (int v : s.running) {
         const Kin& k = s.kin[v];
@@ -619,23 +662,64 @@ void guardCommitments(const Sim& s, const Correspondence& m) {
     }
 }
 
-// Only a finished vehicle's own implicit route can be retired. A named
-// route may still receive a TraCI departure, and a not-yet-loaded vehicle
-// protects its entire itinerary. Keep route slots stable for checkpoints.
+// Preserve the visited prefix and every surviving waypoint. Stop
+// occurrences are remapped here, then again when inserting detour edges.
+// No change reaches the live graph unless the full route is connected.
+void removeAhead(Prepared& plan, const Correspondence& m, int v) {
+    auto& x = plan.next.veh.at(v);
+    require(x.status == VehStatus::PENDING || x.status == VehStatus::RUNNING,
+            "cannot change the route of a transferred vehicle ", x.id);
+    auto& route = plan.next.routes.at(x.route);
+    auto& removed = plan.removedAhead[v];
+    std::vector<int> index(route.size(), -1);
+    size_t kept = 0;
+    for (size_t i = 0; i < route.size(); ++i) {
+        const int old = route[i];
+        const int mapped = m.edges.at(old);
+        if (mapped < 0) {
+            require(int(i) > x.routeIdx && i + 1 < route.size() && !m.old.edges[old].internal,
+                    "removed edge is current, visited or the destination: ", m.old.edges[old].id);
+            require(std::find(x.exr().via.begin(), x.exr().via.end(), old) == x.exr().via.end(),
+                    "removed edge is a required via: ", m.old.edges[old].id);
+            removed.push_back(old);
+        } else {
+            index[i] = int(kept);
+            route[kept++] = mapped;
+        }
+    }
+    for (auto& stop : x.stops) {
+        require(index.at(stop.routeIdx) >= 0, "removed edge is a required stop for ", x.id);
+        stop.routeIdx = index[stop.routeIdx];
+    }
+    route.resize(kept);
+}
+
+// Only a finished vehicle's own implicit route can be retired. Named
+// routes may still receive a TraCI departure. Keep route slots stable
+// for checkpoints even when construction forces a private detour.
 void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
     Sim& s = plan.next;
     s.routeIdx = live.routeIdx;
     s.routes = live.routes;
     std::vector<bool> needed(s.routes.size());
     std::vector<int> owner(s.routes.size(), -1);
+    const bool removal = plan.construction && std::find(m.edges.begin(), m.edges.end(), -1) != m.edges.end();
+    constexpr int unclaimed = -1, shared = -2;
+    std::vector<int> privateOwner(removal ? s.routes.size() : 0, unclaimed);
     for (size_t i = 0; i < live.veh.size(); ++i) {
         const Veh& v = live.veh[i];
+        if (removal) {
+            int& slot = privateOwner.at(v.route);
+            slot = slot == unclaimed ? int(i) : shared;
+        }
         const bool finished = v.status == VehStatus::ARRIVED || v.status == VehStatus::REMOVED;
         if (finished) owner.at(v.route) = int(i);
         else needed.at(v.route) = true;
     }
     for (const auto& [name, r] : live.routeIdx) {
         if (owner.at(r) < 0 || name != "!" + live.veh[owner[r]].id) needed[r] = true;
+        if (removal && privateOwner.at(r) >= 0 && name != "!" + live.veh[privateOwner[r]].id)
+            privateOwner[r] = shared;
     }
     // A client can assign this route even if nobody is using it now.
     // The template holds lane/edge names and an unchanged route slot.
@@ -650,8 +734,14 @@ void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
     }
     for (size_t r = 0; r < s.routes.size(); ++r) {
         auto& route = s.routes[r];
-        const bool obsolete = !needed[r] && owner[r] >= 0 &&
-            std::any_of(route.begin(), route.end(), [&](int e) { return m.edges.at(e) < 0; });
+        const bool mayRetire = !needed[r] && owner[r] >= 0;
+        const bool affected = (removal || mayRetire) &&
+                std::any_of(route.begin(), route.end(), [&](int e) { return m.edges.at(e) < 0; });
+        const bool obsolete = mayRetire && affected;
+        if (!obsolete && affected && removal && privateOwner[r] >= 0) {
+            removeAhead(plan, m, privateOwner[r]);
+            continue;
+        }
         if (!obsolete) {
             for (int& edge : route) edge = m.edge(edge);
             continue;
@@ -786,15 +876,13 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         k.further.clear();
     }
     if (!active && !pending && !transferring) return;
-    auto ordinal = [&](int e, int i) {
-        const auto& road = m.net.edges[e];
-        int old = m.old.edgeIdx.at(road.id);
+    auto ordinal = [&](int old, int i) {
         int l = m.lane(m.old.edges[old].lanes.at(i));
         require(m.net.lanes[l].allows(x.vclass), "requested lane excludes ", x.id);
         return m.net.lanes[l].index;
     };
-    if (pending && x.departLane >= 0) x.departLane = ordinal(s.curEdge(v), x.departLane);
-    if (x.arrivalLaneMode == AL_GIVEN) x.arrivalLane = ordinal(s.routes[x.route].back(), x.arrivalLane);
+    if (pending && x.departLane >= 0) x.departLane = ordinal(live.curEdge(v), x.departLane);
+    if (x.arrivalLaneMode == AL_GIVEN) x.arrivalLane = ordinal(live.routes.at(x.route).back(), x.arrivalLane);
     s.resolveArrival(v);
     if (!active) return;
     const Lane& before = m.old.lanes[k.lane];
@@ -1185,7 +1273,17 @@ void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m) {
         remapVehicle(live, plan, m, v);
         const auto& x = s.veh[v];
         if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
-        auto result = repairRoute(s, v);
+        const auto removed = plan.removedAhead.find(v);
+        const bool replacement = removed != plan.removedAhead.end();
+        auto result = repairRoute(s, v, replacement);
+        if (replacement) {
+            require(result != Repair::Waiting, "no detour around removed road for ", x.id);
+            if (result == Repair::Valid) {
+                // The two surviving roads already connect directly.
+                ++s.veh[v].nReroutes;
+                result = Repair::Repaired;
+            }
+        }
         if (result == Repair::Valid) continue;
         const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
         if (result == Repair::Waiting)
@@ -1195,8 +1293,14 @@ void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m) {
                 << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
                 << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
                 << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
-                << json(future ? "deferred" : result == Repair::Waiting ? "waiting" : "repaired")
-                << ",\"edges\":[";
+                << json(result == Repair::Repaired ? "repaired" : future ? "deferred" : "waiting");
+        if (replacement) {
+            repairs << ",\"removedAhead\":[";
+            for (size_t i = 0; i < removed->second.size(); ++i)
+                repairs << (i ? "," : "") << json(m.old.edges[removed->second[i]].id);
+            repairs << ']';
+        }
+        repairs << ",\"edges\":[";
         bool comma = false;
         for (int e : s.routes[x.route]) {
             if (comma) repairs << ',';
@@ -1327,7 +1431,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDr
                 "unsupported signal ", tls.id);
     s.initTLS();
     carryLaneOverrides(live, s, request);
-    Correspondence m(live, s.net, request.mapping, keep ? &previewMap : nullptr);
+    Correspondence m(live, s.net, request.mapping, keep ? &previewMap : nullptr, *this);
     preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
     if (unchanged) return;
@@ -1353,7 +1457,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDr
                 "future attribute edit lost its lane ", lane.id);
         edit.target = target;
     }
-    guardCommitments(live, m);
+    guardCommitments(live, m, *this);
     if (live.replay) {
         // A new lane can shift the numeric indices of unrelated roads.
         // Retain stream ownership by stable lane ID and stage the entire
@@ -1380,6 +1484,10 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, NetworkDr
     const auto prior = leaders(live, request.maxDisplacement);
     placeQueues(live, *this, prior, request.maxDisplacement);
     restoreLaneOccupancy(live, s, m);
+    // Several publications can occur before the next step. Separation
+    // on an intermediate graph ends an exception even without motion.
+    // Edit only the staged copy, never the live set during a preview.
+    if (!contacts.empty()) retireConstructionContacts(s, contacts);
     checkGaps(live, *this, prior, request.maxDisplacement);
     checkBodies(live, *this);
 }

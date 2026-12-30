@@ -39,6 +39,17 @@ class Construction(unittest.TestCase):
         trips = {v.get("id"): v.attrib for v in ET.parse(self.d / "t.xml").findall("tripinfo")}
         return events, frames, trips
 
+    def test_same_boundary_separation_retires_contact(self):
+        old = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
+        self.scene(old, old.replace("0,4 20,4", "0,0 20,0"), car("stay", "a b", 10), car("move", "side", 10))
+        plan = ("0.2 0 build new.xml\n0.2 1 dryBuild old.xml\n0.2 1 build old.xml\n"
+                "0.2 2 dryBuild old.xml\n0.2 2 build new.xml\n")
+        events, frames, trips = self.simulate(plan)
+        self.assertEqual([e["status"] for e in events], ["published", "preview", "published", "preview", "published"])
+        self.assertEqual([e["physicalMigration"]["constructionContactCount"] for e in events], [1, 0, 0, 0, 1])
+        self.assertEqual(set(trips), {"move", "stay"})
+        self.assertEqual((events, frames, trips), self.simulate(plan, "--threads", 6))
+
     def test_move_onto_another_road_and_avoid_cross_mode_preview_reuse(self):
         before = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
         self.scene(before, before.replace("0,4 20,4", "0,0 20,0"),
@@ -123,6 +134,67 @@ class Construction(unittest.TestCase):
         self.assertEqual(set(trips), {"stay"})
         for limit in ("0", "nan", "101", "-1"):
             self.assertIn("displacement", self.simulate(f"1 0 build new.xml - {limit}\n", fail=True))
+
+    def test_replace_occupied_road_under_new_id(self):
+        old = road()
+        new = old.replace('"b"', '"replacement"').replace("b_0", "replacement_0")
+        future = car("future", "b", 8, 2, 4).replace('type="car"', 'type="car" departLane="0" arrivalLane="0"')
+        self.scene(old, new, car("active", "b", 15, 3), future)
+        (self.d / "mapping").write_text("b_0 replacement_0\n")
+        (self.d / "back").write_text("replacement_0 b_0\n")
+        (self.d / "wrong").write_text("b_0 a_0\n")
+        plan = ("0.2 0 publish new.xml mapping\n0.2 0 build new.xml\n0.2 0 build new.xml wrong\n"
+                "0.2 0 dryBuild new.xml mapping\n0.2 0 build new.xml mapping\n5 1 build old.xml back\n")
+        rows, frames, trips = self.simulate(plan, "--save-state.times", 1, "--save-state.files", "cut.xml.gz")
+        self.assertEqual([r["status"] for r in rows], ["rejected"] * 3 + ["preview", "published", "published"])
+        self.assertEqual(rows[3]["demandMigration"], rows[4]["demandMigration"])
+        self.assertEqual(rows[4]["demandMigration"]["replacedEdges"], [{"from": "b", "to": "replacement"}])
+        self.assertEqual(rows[4]["physicalMigration"]["changedHeadCount"], 1)
+        self.assertEqual(set(trips), {"active", "future"})
+        self.assertEqual(trips["active"]["departLane"], "b_0")
+        self.assertEqual(trips["future"]["departLane"], "replacement_0")
+        self.assertEqual(trips["future"]["arrivalLane"], "b_0")
+        self.assertTrue(any(b'replacement_0' in xml for t, xml in frames))
+        later = self.simulate(plan, "--threads", 4, "--load-state", "cut.xml.gz")
+        self.assertEqual(later, (rows[-1:], [item for item in frames if item[0] >= 1], trips))
+
+    @unittest.skipUnless(LIB.is_file(), "build the in-process library")
+    def test_replacement_cannot_redirect_subscriptions(self):
+        old = road()
+        new = old.replace('"b"', '"replacement"').replace("b_0", "replacement_0")
+        self.scene(old, new, car("one", "a b", 15, 3))
+        env = dict(self.env, PYTHONPATH=str(ROOT / "experimental/inprocess"), LIBSUMO_AS_TRACI="quiet")
+        subprocess.run([sys.executable, "-c", """
+import libsumo as sim
+from traci.constants import LAST_STEP_VEHICLE_NUMBER
+sim.start(["sumo", "-n", "old.xml", "-r", "cars.xml", "--step-length", 0.2])
+try:
+    sim.simulationStep(0.2)
+    sim.edge.subscribe("b", [LAST_STEP_VEHICLE_NUMBER])
+    trial = dict(expectedRevision=0, construction=True, laneReplacements={"b_0":"replacement_0"})
+    blocked = sim.publishNetwork("new.xml", **trial)
+    assert 'subscribed edge' in blocked['reason'] and sim.getNetworkRevision()==0, blocked
+    sim.simulationStep(0.4)
+    assert sim.edge.getSubscriptionResults("b")[LAST_STEP_VEHICLE_NUMBER] == 0
+    sim.edge.unsubscribe("b")
+    applied = sim.publishNetwork("new.xml", **trial)
+    assert applied["status"] == "published", applied
+    assert applied["physicalMigration"]["replannedApproachCount"] > 0, applied
+    assert tuple(sim.vehicle.getRoute("one")) == ("a","replacement")
+finally:
+    sim.close()
+"""], env=env, cwd=self.d, check=True, timeout=40)
+
+    def test_committed_approach_stays_protected(self):
+        old = road()
+        new = old.replace('"b"', '"replacement"').replace("b_0", "replacement_0")
+        self.scene(old, new, car("one", "a b", 95, 9))
+        (self.d / "mapping").write_text("b_0 replacement_0\n")
+        checks, *traffic = self.simulate("0.4 0 dryBuild new.xml mapping\n0.4 0 build new.xml mapping\n")
+        for result in checks:
+            self.assertEqual((result["status"], result["revision"]), ("rejected", 0))
+            self.assertIn("committed junction", result["reason"])
+        self.assertEqual(tuple(traffic), self.simulate("")[1:])
 
     @unittest.skipUnless(LIB.is_file(), "build the in-process library")
     def test_embedded(self):

@@ -103,7 +103,7 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
 
 // Preserve every usable segment. Bridge only a broken turn, rejoining as
 // early as possible and never skipping a mandatory stop/via occurrence.
-Repair repairRoute(Sim& s, int v) {
+Repair repairRoute(Sim& s, int v, bool replacePrivateRoute) {
     Veh& x = s.veh[v];
     const auto& route = s.routes.at(x.route);
     const int start = x.routeIdx, end = int(route.size()) - 1;
@@ -114,7 +114,7 @@ Repair repairRoute(Sim& s, int v) {
     int first = start;
     while (first < end && connected(first)) ++first;
     if (first == end) return Repair::Valid;
-    if (x.status == VehStatus::PENDING && x.depart > s.now) return Repair::Waiting;
+    if (!replacePrivateRoute && x.status == VehStatus::PENDING && x.depart > s.now) return Repair::Waiting;
 
     std::set<int> required{end};
     for (const auto& stop : x.stops) required.insert(stop.routeIdx);
@@ -135,7 +135,9 @@ Repair repairRoute(Sim& s, int v) {
             result.push_back(route[++i]);
         } else {
             std::vector<int> path;
-            const int limit = *required.upper_bound(i);
+            // Removing a future road must not silently skip any other
+            // surviving section of that vehicle's itinerary.
+            const int limit = replacePrivateRoute ? i + 1 : *required.upper_bound(i);
             int j = i + 1;
             for (; j <= limit; ++j) {
                 path.clear();
@@ -148,9 +150,15 @@ Repair repairRoute(Sim& s, int v) {
         }
         occurrence[i] = int(result.size()) - 1;
     }
-    // Do not mutate shared named routes or another vehicle's future intent.
-    s.routes.push_back(std::move(result));
-    x.route = int(s.routes.size()) - 1;
+    if (replacePrivateRoute) {
+        // The staging graph proved this is a private route. Keep the
+        // slot connected for subsequent edits and route queries too.
+        s.routes.at(x.route) = std::move(result);
+    } else {
+        // Do not mutate shared named routes or another vehicle's future intent.
+        s.routes.push_back(std::move(result));
+        x.route = int(s.routes.size()) - 1;
+    }
     for (Stop& stop : x.stops) stop.routeIdx = occurrence.at(stop.routeIdx);
     ++x.nReroutes;
     x.bestLanes.clear();
@@ -182,6 +190,7 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         out << ",\"bodyOverlapCount\":" << counts.overlaps
             << ",\"changedHeadCount\":" << counts.changedHeads
             << ",\"changedTailOnlyCount\":" << counts.changedTailsOnly
+            << ",\"replannedApproachCount\":" << counts.replannedApproaches
             << ",\"followingDeficitCount\":" << counts.deficits
             << ",\"newWidthExcessCount\":" << counts.newWidthExcesses
             << ",\"upstreamOverhangCount\":" << counts.overhangs
@@ -197,7 +206,9 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
             << ",\"largestDisplacement\":" << counts.largestDisplacement;
     }
     out << "},\"demandMigration\":{\"vehicles\":[" << (p ? p->repairs.str() : "")
-        << "],\"retiredRoutes\":[" << (p ? p->retired.str() : "") << "]}}";
+        << "],\"retiredRoutes\":[" << (p ? p->retired.str() : "") << ']';
+    if (r.construction()) out << ",\"replacedEdges\":[" << (p ? p->replacements.str() : "") << ']';
+    out << "}}";
     return out.str();
 }
 

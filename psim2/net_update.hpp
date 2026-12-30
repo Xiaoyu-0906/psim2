@@ -4,8 +4,9 @@
 #include <fstream>
 #include <memory>
 #include <optional>
-#include <zlib.h>
+#include <set>
 #include <sstream>
+#include <zlib.h>
 
 namespace ps {
 
@@ -30,6 +31,8 @@ struct NetworkRequest {
     }
 };
 
+using ConstructionContacts = std::set<std::pair<int, int>>;
+
 // The open receipt stream belongs to the receiving process.
 struct NetworkHistory {
     std::string sourcePath;
@@ -49,7 +52,7 @@ struct NetworkHistory {
     std::map<std::string, SVCPermissions> originalPermissions;
     // Unordered pairs of stable vehicle slots already touching at a
     // construction boundary. Retire each pair at its first separation.
-    std::set<std::pair<int, int>> constructionContacts;
+    ConstructionContacts constructionContacts;
 };
 
 struct NetworkUpdates : NetworkHistory {
@@ -67,11 +70,13 @@ inline bool sameGeometry(const Lane& a, const Lane& b) {
 std::string json(const std::string& value);
 SVCPermissions classMask(const std::string& list);
 void validatePaths(const Sim& s);
+void retireConstructionContacts(const Sim& s, ConstructionContacts& contacts);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
 struct PhysicalSummary {
     size_t vehicles = 0, gaps = 0, widthExcesses = 0;
     size_t overlaps = 0, deficits = 0, newWidthExcesses = 0, overhangs = 0;
     size_t changedHeads = 0, changedTailsOnly = 0;
+    size_t replannedApproaches = 0;
     double largestDisplacement = 0;
 };
 
@@ -102,12 +107,15 @@ struct Prepared {
     bool unchanged = false;
     bool construction = false;
     bool preloaded = false;
-    std::set<std::pair<int, int>> contacts;
+    ConstructionContacts contacts;
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
     std::vector<int> sensorLanes;
     OrderedRandom::LaneStreams streams;
-    std::ostringstream vehicles, gaps, repairs, retired;
+    std::ostringstream vehicles, gaps, repairs, retired, replacements;
+    // Staging only. A sole route owner can lose unvisited, optional
+    // intermediate edges if a connected detour is validated now.
+    std::map<int, std::vector<int>> removedAhead;
     void prepare(const Sim& live, const NetworkRequest& request, NetworkDraft* draft = nullptr);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
     bool matches(const Sim& live, const NetworkRequest& request) const;
@@ -126,6 +134,6 @@ std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, boo
                     NetworkDraft* draft = nullptr);
 
 enum class Repair { Valid, Repaired, Waiting };
-Repair repairRoute(Sim& s, int v);
+Repair repairRoute(Sim& s, int v, bool replacePrivateRoute = false);
 }  // namespace updates
 }  // namespace ps

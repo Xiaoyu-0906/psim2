@@ -299,6 +299,35 @@ Version checks, signal commitments, subscriptions, supported road
 types and the displacement bound still apply. A stale or invalid request
 does not replace the live graph.
 
+### Replacing or removing roads
+
+In construction mode a complete lane map can bind a removed road to
+one newly added road with the same directed endpoints. All old lanes
+of that road must map to the same new edge. For example,
+`{"old_0": "new_0", "old_1": "new_0"}` replaces a two-lane road with
+a new single-lane road. The receipt lists the old and new edge IDs
+under `demandMigration.replacedEdges`. Live and scheduled vehicles
+keep their journey slots. Completed departures retain their recorded
+lane names. A subscription to the removed edge or lane blocks the edit.
+
+An optional intermediate edge ahead of a vehicle may also disappear
+without a map. This requires a private route with one owner. The engine
+finds a connected path between each successive pair of surviving roads
+before committing, including for future departures. A missing path,
+shared or named route, current road, visited road, destination, stop or
+required via blocks implicit removal. Each affected journey reports
+`removedAhead` and its revised `edges`. Closing a connection while
+retaining the road still uses the existing wait-and-retry behavior.
+
+A far upstream pass request can be recomputed only for a surviving
+unsignalized turn from the current approach. Both the old and projected
+positions must leave more than the braking distance plus one step of
+travel at current speed and the standstill gap. The receipt reports
+`physicalMigration.replannedApproachCount`. Occupied changed internal
+movements and close commitments still block the edit. Multiple edits at
+one boundary retire an exception as soon as the pair separates, including
+when the second edit undoes the first.
+
 ## In-process publication
 
 Build `make -C psim2 -j2 inprocess` and use the [local adapter](INPROCESS.md).
@@ -536,7 +565,9 @@ the last attempted reinsertion and a connected route. The two lanes can
 differ on the same edge after a failed attempt. An expired implicit route named `!vehicleID` can be
 retired when its owner has finished and no active or pending vehicle needs
 it. Named routes, active histories and scheduled vehicles protect the edges
-they reference.
+they reference under strict publication. See the
+[construction rules](#replacing-or-removing-roads) for explicit replacements
+and private detours.
 
 A client can still assign a named route containing ordinary timed lane
 or edge stops after unrelated road changes. Preserve the whole route,
