@@ -33,6 +33,7 @@
 #include "pedrouter.hpp"
 #include "intermodal.hpp"
 #include "threadpool.hpp"
+#include "fcd_queue.hpp"
 
 namespace ps {
 
@@ -806,7 +807,7 @@ struct Options {
     bool noWarnings = false;
     bool lcOutput = true;
     bool gzip = false;  // the streamed outputs (fcd, person fcd, lane changes) are written gzip-compressed
-    bool fcd = false;
+    bool fcd = false, fcdStdout = false, fcdBuffered = false;
     bool fcdEvents = false;
     // Output settings belong to the current run, like the FCD paths. A reload
     // samples the restored clock, without resetting the sampling phase.
@@ -2288,6 +2289,7 @@ public:
     int traceVeh = -1;
     int tracePerson = -1;
     FILE* fcdFile = nullptr;
+    std::unique_ptr<FcdQueue> fcdQueue;
     std::ofstream fcdEvents;
     void writeFcd();
     // edge data per lane (normal lanes), summed to edges per interval

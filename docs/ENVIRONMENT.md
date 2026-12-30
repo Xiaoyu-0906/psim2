@@ -60,6 +60,38 @@ Do not infer a physical path through the time the vehicle was off the road.
 Ordinary parking does not create teleport events. The original five CSV
 columns and the optional sublane column stay in their usual order.
 
+## A streaming vehicle reader
+
+Use native `--fcd-stdout` to send the vehicle CSV to standard output.
+It replaces `--fcd` for this run. Other files, including the optional
+person CSV and transfer log, still use the output prefix. For example,
+this Bash pipeline records the same grid window as above and counts
+the rows without creating a named pipe.
+
+```bash
+set -o pipefail
+mkdir -p work/stream
+./psim2/psim2 examples/grid3x3/scene.psim2 --end 100 --threads 4 --out work/stream/ \
+    --fcd-stdout --device.fcd.begin 30 --device.fcd.period 1 --fcd-events |
+    python3 -c 'import csv, sys; print(sum(1 for row in csv.DictReader(sys.stdin)))'
+```
+
+Reserve stdout for the CSV. Keep diagnostics on stderr. Do not combine
+this mode with gzip, SUMO mode or an XML output targeting stdout. Without
+buffering the engine flushes every nonempty frame. A closed reader is a
+write error and the native process exits with a nonzero status. For an
+external packer, write into a temporary file and rename it only after
+both processes succeed.
+
+For a slow consumer, `--fcd-buffered` adds one I/O worker and a 32 MiB
+queue to plain native `--fcd` or `--fcd-stdout`. The simulation thread still
+chooses the records and their order. Only formatted bytes enter the queue.
+A full buffer blocks further writes. Shutdown drains pending bytes before
+checking stream errors and reporting elapsed simulation wall time. The
+worker is separate from the simulation threads requested by `--threads`.
+A consumer may lag behind the simulation. For control feedback use
+[TraCI](TRACI.md) or [the in-process interface](INPROCESS.md).
+
 For a separate native build, set `PSIM2_BIN` to its absolute executable
 path for `tests/test_runtime_edits.py` and `tools/sumotest.py`. The launcher
 continues to use the engine in its own installation.

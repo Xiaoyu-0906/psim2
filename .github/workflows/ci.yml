@@ -98,6 +98,8 @@ jobs:
           cmp "$out/fcd.csv" "$out/parallel/fcd.csv"
           cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_runtime_edits.py -v
+          "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=thread tests/fcd_queue.cpp -o "$RUNNER_TEMP/fcd_queue-tsan"
+          "$RUNNER_TEMP/fcd_queue-tsan"
 
   traci:
     runs-on: ubuntu-latest
@@ -131,6 +133,8 @@ jobs:
         run: |
           "${CXX:-c++}" -std=c++17 -Wall -Wextra -pthread tests/threadpool.cpp -o "$RUNNER_TEMP/threadpool"
           "$RUNNER_TEMP/threadpool"
+          "${CXX:-c++}" -std=c++17 -Wall -Wextra -pthread tests/fcd_queue.cpp -o "$RUNNER_TEMP/fcd_queue"
+          "$RUNNER_TEMP/fcd_queue"
           (cd tools && python3 -m unittest -v statcheck.test_statcheck)
       - name: Compare the official client and XML readers
         run: |

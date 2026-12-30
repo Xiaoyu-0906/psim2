@@ -1803,6 +1803,7 @@ std::vector<int> Sim::fcdVehicles() {
 void Sim::writeFcd() {
     const auto vs = fcdVehicles();
     if (vs.empty()) return;
+    const char* destination = opt.fcdStdout ? "FCD to stdout" : "fcd.csv";
     static const int precision = getenv("PSIM2_FCD_PRECISION") != nullptr ? std::atoi(getenv("PSIM2_FCD_PRECISION")) : 2;
     std::string time;
     appendFixed(time, STEPS2TIME(now), sumoPrecision());
@@ -1810,6 +1811,14 @@ void Sim::writeFcd() {
     // Keep the batch bounded even when the consumer is a slow FIFO reader.
     std::string buffer;
     buffer.reserve(fcdBatchBytes);
+    auto send = [&] {
+        if (fcdQueue) {
+            fcdQueue->append(buffer);
+            buffer.clear();
+        } else {
+            flushFcd(fcdFile, buffer, destination);
+        }
+    };
     for (int v : vs) {
         const Kin& k = kin[v];
         buffer += time;
@@ -1825,9 +1834,11 @@ void Sim::writeFcd() {
             appendFixed(buffer, k.posLat, precision);
         }
         buffer += '\n';
-        if (buffer.size() >= fcdBatchBytes) flushFcd(fcdFile, buffer, "fcd.csv");
+        if (buffer.size() >= fcdBatchBytes) send();
     }
-    flushFcd(fcdFile, buffer, "fcd.csv");
+    send();
+    if (!fcdQueue && opt.fcdStdout && std::fflush(fcdFile) != 0)
+        throw std::runtime_error("cannot flush FCD to stdout");
 }
 
 std::string formatSumoTime(double seconds) {
@@ -1929,9 +1940,12 @@ void Sim::beginRun() {
     xmlTrip.open(opt.xmlTripPath, "tripinfos", "tripinfo_file.xsd");
     xmlFcd.open(opt.xmlFcdPath, "fcd-export", "fcd_file.xsd");
     xmlSummary.open(opt.xmlSummaryPath, "summary", "summary_file.xsd");
-    if (opt.fcd) {
-        fcdFile = openOutput("fcd.csv", true);
+    if (opt.fcd || opt.fcdStdout) {
+        fcdFile = opt.fcdStdout ? stdout : openOutput("fcd.csv", true);
         std::fprintf(fcdFile, sublane ? "time,id,lane,pos,speed,posLat\n" : "time,id,lane,pos,speed\n");
+        if ((opt.fcdStdout || opt.fcdBuffered) && std::fflush(fcdFile) != 0)
+            throw std::runtime_error(opt.fcdStdout ? "cannot write FCD header to stdout" : "cannot write FCD header");
+        if (opt.fcdBuffered) fcdQueue = std::make_unique<FcdQueue>(fcdFile);
         if (!persons.empty()) {
             pfcdFile = openOutput("personfcd.csv", true);
             std::fprintf(pfcdFile, "time,id,edge,pos,x,y,angle,speed\n");
@@ -2026,12 +2040,19 @@ void Sim::finishRun() {
     const Time simulationEnd = now;
     // Native final reports use the index and timestamp of the last executed step.
     if (step > 0) { --step; now -= DELTA_T; }
+    bool queueFailed = false;
+    if (fcdQueue) {
+        const double beforeDrain = nowSec();
+        queueFailed = !fcdQueue->finish();
+        fcdQueue.reset();
+        tOther += nowSec() - beforeDrain;
+    }
     const double wall = nowSec() - runStarted;
     if (fcdFile != nullptr) {
-        const bool failed = std::ferror(fcdFile) != 0;
-        const int closed = std::fclose(fcdFile);
+        const bool failed = queueFailed || std::ferror(fcdFile) != 0;
+        const int closed = opt.fcdStdout ? std::fflush(fcdFile) : std::fclose(fcdFile);
         fcdFile = nullptr;
-        if (failed || closed) throw std::runtime_error("cannot finish fcd.csv");
+        if (failed || closed) throw std::runtime_error(opt.fcdStdout ? "cannot finish FCD on stdout" : "cannot finish fcd.csv");
     }
     if (pfcdFile != nullptr) {
         std::fclose(pfcdFile);

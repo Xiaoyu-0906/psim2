@@ -97,6 +97,8 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--ignore-junction-blocker") o.ignoreJunctionBlocker = std::stod(next());
         else if (a == "--time-to-impatience") o.timeToImpatience = std::stod(next());
         else if (a == "--fcd") o.fcd = true;
+        else if (a == "--fcd-stdout") o.fcdStdout = true;
+        else if (a == "--fcd-buffered") o.fcdBuffered = true;
         else if (a == "--fcd-events") o.fcdEvents = true;
         else if (a == "--device.fcd.begin") o.fcdBegin = optionTime(next(), "FCD begin");
         else if (a == "--device.fcd.period") o.fcdPeriod = optionTime(next(), "FCD period");
@@ -248,6 +250,20 @@ void ps::parseOptions(Options& o, int argc, const char* const* argv) {
     if (std::none_of(o.given.begin(), o.given.end(), [](const auto& arg) {
             return arg.front() == "--device.fcd.begin";
         })) o.fcdBegin = TIME2STEPS(o.begin);
+    if (o.fcdBuffered && ((!o.fcd && !o.fcdStdout) || o.gzip || o.sumoMode))
+        throw std::runtime_error("--fcd-buffered requires plain native --fcd or --fcd-stdout");
+    if (o.fcdStdout) {
+        // Reserve one plain CSV stream. Embedded and SUMO clients own
+        // their standard descriptors and have separate XML transports.
+        if (o.sumoMode || o.fcd || o.gzip)
+            throw std::runtime_error("--fcd-stdout requires native mode without --fcd or --gzip");
+        for (const auto& path : {o.xmlFcdPath, o.xmlTripPath, o.xmlSummaryPath, o.xmlStatisticsPath,
+                                o.xmlRoutePath, o.xmlChangePath, o.xmlStopPath, o.xmlPersonSummaryPath})
+            if (path == "stdout") throw std::runtime_error("--fcd-stdout conflicts with XML on stdout");
+        for (const auto& item : o.measurements)
+            if (Measurements::destination(item) == "stdout")
+                throw std::runtime_error("--fcd-stdout conflicts with measurements on stdout");
+    }
     if (!o.netReceiptsFile.empty() && o.netUpdatesFile.empty())
         throw std::runtime_error("--psim2.net-receipts requires --psim2.net-updates");
     if (!o.state.files.empty() && o.state.times.size() != o.state.files.size())
