@@ -25,6 +25,8 @@ A controller can request totals with
 Use [precompileNetwork](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs)
 to convert a proposed XML file while the original episode keeps running.
 `native=True` also builds its static road network in the background.
+`discardNetworkPreparation()` lets the owner abandon a preview and
+its native preload without stepping or changing traffic.
 For [construction with traffic](docs/NET_UPDATES.md#construction-with-traffic),
 `construction=True` permits overlapping vehicles at the edit boundary.
 Ordinary publications retain the strict checks.

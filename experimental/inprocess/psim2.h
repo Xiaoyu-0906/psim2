@@ -47,10 +47,15 @@ const char* psim2_network_revision(long long* result) PSIM2_NOEXCEPT;
 /* Optional one-slot preload. Reserve on the owner thread. The build
  * function alone may run on a worker, with the compiled .network file.
  * Replaced and closed tickets cannot publish results into a new session.
- * Drop can be called from a cancelled worker or its caller. */
+ * Drop can be called from a cancelled worker or its caller. Native
+ * parsing is serialized. Dropping or replacing a ticket can stop its
+ * in-progress read. Successful return alone does not imply publication. */
 const char* psim2_reserve_network(uint64_t* ticket) PSIM2_NOEXCEPT;
 const char* psim2_build_network(uint64_t ticket, const char* path) PSIM2_NOEXCEPT;
 const char* psim2_drop_network(uint64_t ticket) PSIM2_NOEXCEPT;
+/* Owner only. Release the current native draft and unpublished preview
+ * without changing the graph, revision, simulation clock or XML cache. */
+const char* psim2_discard_network_preparation(void) PSIM2_NOEXCEPT;
 /* All updates return JSON receipts. Use a compiled .network file and
  * pass "" for no lane map. preview and migrate are zero or one.
  * limit is the maximum displacement in metres. */

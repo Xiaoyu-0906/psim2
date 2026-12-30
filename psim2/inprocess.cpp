@@ -5,6 +5,7 @@
 #include "net_update.hpp"
 #include "traci.hpp"
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 namespace {
+using Draft = std::unique_ptr<ps::updates::NetworkDraft>;
 // An opt-in embedded preloader also has a single retirement slot.
 // A retired plan owns the old data after the no-throw graph exchange.
 // It never owns the episode's output streams or its worker pool.
@@ -33,24 +35,29 @@ public:
 
     // No allocation or waiting after the commit. On contention the
     // owner destroys this plan normally. Never queue another graph.
-    void offer(ps::updates::Preview& plan) noexcept {
+    void offer(ps::updates::Preview& plan) noexcept { retire(plan, pending); }
+    void offer(Draft& draft) noexcept { retire(draft, obsolete); }
+
+private:
+    template<class T> void retire(T& plan, T& target) noexcept {
         if (!plan || !mutex.try_lock()) return;
         std::lock_guard<std::mutex> lock(mutex, std::adopt_lock);
         if (busy) return;
         busy = true;
-        pending.swap(plan);
+        target.swap(plan);
         changed.notify_one();
     }
 
-private:
     void run() {
         std::unique_lock<std::mutex> lock(mutex);
         while (true) {
-            changed.wait(lock, [&] { return closing || pending; });
-            if (!pending) return;
+            changed.wait(lock, [&] { return closing || pending || obsolete; });
+            if (!pending && !obsolete) return;
             auto old = std::move(pending);
+            auto draft = std::move(obsolete);
             lock.unlock();
             old.reset();
+            draft.reset();
             lock.lock();
             busy = false;
         }
@@ -58,6 +65,7 @@ private:
     std::mutex mutex;
     std::condition_variable changed;
     ps::updates::Preview pending;
+    Draft obsolete;
     bool busy = false;
     bool closing = false;
     std::thread worker;
@@ -101,20 +109,39 @@ thread_local char diagnostic[2048];
 // pointer and never takes the access lock. Never hold this lock during a
 // parse, an exchange, a join or destruction of a large graph.
 struct Preload {
-    using Draft = std::unique_ptr<ps::updates::NetworkDraft>;
     std::mutex mutex;
-    uint64_t generation = 0;
+    // Only the build entry point takes reader. Do not make an owner
+    // step or cancellation wait for file parsing or graph construction.
+    std::mutex reader;
+    std::atomic<uint64_t> generation{0};
     Draft pending, ready;
 
-    void reset(uint64_t ticket = 0) {
-        Draft stale, built;
+    Draft reset(uint64_t ticket = 0) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (ticket && generation != ticket) return;
+        if (ticket && generation != ticket) return {};
         ++generation;
-        stale.swap(pending);
-        built.swap(ready);
+        // These slots are mutually exclusive. Destruction belongs to
+        // the caller and always occurs after releasing the mutex.
+        return pending ? std::move(pending) : std::move(ready);
     }
 } preload;
+
+// Native drafts are bound to their reservation revision. Closing an
+// editor or publishing a different revision retires the draft without
+// waiting for the reader. The public XML conversion can still finish.
+void discardDraft(Episode& e) {
+    if (!e.cleanup) return;
+    auto stale = preload.reset();
+    e.cleanup->offer(stale);
+}
+
+void publishLocal(Episode& e, const ps::NetworkRequest& request, const char** result) {
+    const auto version = e.sim.net.version;
+    e.clearPreview();
+    e.receipt = ps::updates::publish(e.sim, request, e.preview);
+    if (version != e.sim.net.version) discardDraft(e);
+    *result = e.receipt.c_str();
+}
 
 // The C boundary must never unwind through Python. Return a thread-local
 // error for exceptional failures. Normal TraCI errors travel in the reply.
@@ -177,7 +204,9 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         e.clearPreview();
         e.lastFrame.reset();
         e.framePoints.clear();
+        const auto version = e.sim.net.version;
         e.reply = e.session->dispatch(ps::wire::Reader(data, length));
+        if (version != e.sim.net.version) discardDraft(e);
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
         *result = e.reply.data.data();
@@ -192,7 +221,7 @@ extern "C" const char* psim2_reserve_network(uint64_t* ticket) noexcept {
         if (!ticket || e.failed) throw std::runtime_error("invalid network preload");
         if (!e.cleanup) e.cleanup = std::make_unique<RoadCleanup>();
         auto request = std::make_unique<ps::updates::NetworkDraft>(e.sim);
-        preload.reset();
+        discardDraft(e);
         std::lock_guard<std::mutex> lock(preload.mutex);
         *ticket = preload.generation;
         preload.pending = std::move(request);
@@ -202,14 +231,19 @@ extern "C" const char* psim2_reserve_network(uint64_t* ticket) noexcept {
 extern "C" const char* psim2_build_network(uint64_t ticket, const char* path) noexcept {
     return boundary([&] {
         if (!ticket || !path) throw std::runtime_error("invalid network preload arguments");
-        Preload::Draft job;
+        const auto superseded = [ticket] { return ticket != preload.generation.load(std::memory_order_acquire); };
+        if (superseded()) return;
+        // Bound native parse memory when an editor queues several
+        // candidates at once. Late workers recheck after acquiring reader.
+        std::lock_guard<std::mutex> oneReader(preload.reader);
+        Draft job;
         {
             std::lock_guard<std::mutex> lock(preload.mutex);
             if (ticket != preload.generation) return;  // superseded or closed
             if (!preload.pending) throw std::runtime_error("network preload already started");
             job.swap(preload.pending);
         }
-        job->read(path);
+        if (!job->read(path, superseded)) return;
         std::lock_guard<std::mutex> lock(preload.mutex);
         if (ticket == preload.generation) preload.ready = std::move(job);
     });
@@ -219,6 +253,15 @@ extern "C" const char* psim2_drop_network(uint64_t ticket) noexcept {
     return boundary([&] {
         if (!ticket) throw std::runtime_error("invalid network preload ticket");
         preload.reset(ticket);
+    });
+}
+
+extern "C" const char* psim2_discard_network_preparation() noexcept {
+    return guarded([] {
+        auto& e = episode();
+        if (e.failed) throw std::runtime_error("failed psim2 session");
+        e.clearPreview();
+        discardDraft(e);
     });
 }
 
@@ -239,7 +282,7 @@ extern "C" const char* psim2_publish_network_policy(const char* path, const char
         request.mapping = mapping;
         request.migrateOccupied = migrate != 0 || construction != 0;
         request.maxDisplacement = limit;
-        Preload::Draft draft;
+        Draft draft;
         if (base == e.sim.net.version) {
             std::lock_guard<std::mutex> lock(preload.mutex);
             draft.swap(preload.ready);
@@ -249,6 +292,7 @@ extern "C" const char* psim2_publish_network_policy(const char* path, const char
         e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get(), &retired);
         if (version != e.sim.net.version) e.framePoints.clear();
         if (e.cleanup) e.cleanup->offer(retired);
+        if (version != e.sim.net.version) discardDraft(e);
         *result = e.receipt.c_str();
     });
 }
@@ -388,8 +432,7 @@ static const char* laneAttributes(const char* mode, long long base, size_t count
                 request.permissions.emplace_back(ids[i], classes[i]);
             }
         }
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
-        *result = e.receipt.c_str();
+        publishLocal(e, request, result);
     });
 }
 
@@ -427,9 +470,7 @@ extern "C" const char* psim2_lane_offsets(long long base, int preview, size_t co
             if (!ids[i]) throw std::runtime_error("null lane ID");
             request.offsets.emplace_back(ids[i], ps::Pos{xy[2 * i], xy[2 * i + 1]});
         }
-        e.clearPreview();
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
-        *result = e.receipt.c_str();
+        publishLocal(e, request, result);
     });
 }
 
@@ -458,9 +499,7 @@ extern "C" const char* psim2_lane_shapes(long long base, int preview, size_t cou
             start += n;
         }
         if (start != points) throw std::runtime_error("extra lane shape points");
-        e.clearPreview();
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
-        *result = e.receipt.c_str();
+        publishLocal(e, request, result);
     });
 }
 
@@ -478,8 +517,7 @@ extern "C" const char* psim2_restore_lane_overrides(long long base, int preview,
             if (!ids[i]) throw std::runtime_error("null lane ID to restore");
             request.restoreLanes.emplace_back(ids[i]);
         }
-        e.receipt = ps::updates::publish(e.sim, request, e.preview);
-        *result = e.receipt.c_str();
+        publishLocal(e, request, result);
     });
 }
 

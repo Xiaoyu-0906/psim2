@@ -40,8 +40,12 @@ void reserveNetwork(Network& n, const Network& live) {
 // The detached parser may run concurrently with simulation steps.
 // Only records writing to its private network or signal areas are accepted.
 // In particular STEP would mutate the process-wide time base.
-void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
-                 const std::string& path, uint32_t& crc, std::string* text) {
+bool readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
+                 const std::string& path, uint32_t& crc, std::string* text,
+                 const std::function<bool()>& cancelled = {}) {
+    // Supersession is checked against one atomic generation. A direct
+    // synchronous publication has no cancellation callback.
+    constexpr size_t block = 256;
     static const std::unordered_set<std::string> tags = {
         "NETVERSION", "LEFTHAND", "NOINTERNAL", "EDGE", "ETYPE", "LANE", "LIMIT", "LANEZ",
         "LBIDI", "JUNC", "REQ", "CONN", "TLS", "TLPROGRAM", "PHASE", "ALTPHASE", "ROUNDABOUT",
@@ -63,8 +67,10 @@ void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
     bool inEdges = false, done = false;
     auto flush = [&] {
         std::vector<std::string> tokens;
-        for (const auto& block : pending) {
-            for (const auto& [index, line] : block.second) {
+        size_t parsed = 0;
+        for (const auto& entry : pending) {
+            for (const auto& [index, line] : entry.second) {
+                if (cancelled && parsed++ % block == 0 && cancelled()) return false;
                 splitSceneRecord(line, tokens);
                 s.loadRecord(tokens, index);
             }
@@ -73,9 +79,11 @@ void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
         deferred = nullptr;
         inEdges = false;
         done = true;
+        return true;
     };
     std::vector<std::string> fields;
     for (std::string line; std::getline(in, line);) {
+        if (cancelled && number % block == 0 && cancelled()) return false;
         ++number;
         fingerprint(crc, line);
         if (text) {
@@ -103,12 +111,13 @@ void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
             }
         } else if (inEdges && tag != "ETYPE" && tag != "LANE" && tag != "LIMIT" && tag != "LANEZ"
                    && tag != "ACCELLANE" && tag != "STOPOFFSET") {
-            flush();
+            if (!flush()) return false;
         }
         if (deferred) deferred->emplace_back(number, std::move(line));
         else s.loadRecord(fields, number);
     }
-    if (inEdges) flush();
+    if (inEdges && !flush()) return false;
+    if (cancelled && cancelled()) return false;
     require(in.eof() && !in.bad() && !n.edges.empty(), "incomplete candidate network");
     require(n.lanes.size() == n.laneIdx.size() && n.edges.size() == n.edgeIdx.size()
             && n.junctions.size() == n.junctionIdx.size() && n.tls.size() == n.tlsIdx.size(),
@@ -142,7 +151,9 @@ void readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
     }
     for (const auto& ref : n.pendingTL)
         require(ref.index <= int(n.links.size()), "signal index out of bounds");
+    if (cancelled && cancelled()) return false;
     n.finish(number);
+    return true;
 }
 
 bool sameProgram(const SignalProgram& a, const SignalProgram& b) {
@@ -1461,21 +1472,26 @@ NetworkDraft::NetworkDraft(const Sim& live)
     reserveNetwork(parser.net, live.net);
 }
 
-void NetworkDraft::read(const std::string& path) {
+bool NetworkDraft::read(const std::string& path, const std::function<bool()>& cancelled) {
+    require(source.empty(), "network draft already used");
     source = std::filesystem::absolute(path).string();
     require(std::filesystem::is_regular_file(source), "network preload expects a regular file");
-    readNetwork(parser, edgeOrder, source, checksum, &bytes);
+    if (!readNetwork(parser, edgeOrder, source, checksum, &bytes, cancelled) ||
+            (cancelled && cancelled())) return false;
     // The conflict graph and edge schedule depend on topology alone.
     // Recheck permissions on the owner if it applies a live overlay.
     parser.computeEdgeLevels();
+    complete = !cancelled || !cancelled();
+    return complete;
 }
 
 bool NetworkDraft::take(const Sim& live, Sim& target, const std::string& path, uint32_t& crc, std::string* snapshot) {
     // Rewinding can restore the same numeric version with a different
     // layout. A freshly built allowed-lane table also depends on demand.
-    if (source != path || revision != live.net.version || edgeOrder != live.net.edgeIdx ||
+    if (!complete || source != path || revision != live.net.version || edgeOrder != live.net.edgeIdx ||
             parser.net.usedClasses != live.net.usedClasses || parser.net.usedIgnoring != live.net.usedIgnoring ||
             bytes.empty() || !unchangedFile(path, bytes)) return false;
+    complete = false;
     target.net = std::move(parser.net);
     target.signalAreas = std::move(parser.signalAreas);
     swapLaneSchedule(parser, target);

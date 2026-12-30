@@ -58,6 +58,8 @@ _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_reserve_network.argtypes = (ct.POINTER(ct.c_uint64),)
 _lib.psim2_build_network.argtypes = (ct.c_uint64, ct.c_char_p)
 _lib.psim2_drop_network.argtypes = (ct.c_uint64,)
+_lib.psim2_discard_network_preparation.argtypes = ()
+_lib.psim2_discard_network_preparation.restype = ct.c_char_p
 for _function in (_lib.psim2_reserve_network, _lib.psim2_build_network, _lib.psim2_drop_network):
     _function.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
@@ -479,6 +481,14 @@ def precompileNetwork(networkXML, *, executor, native=False):
             _check(_lib.psim2_drop_network(token.value))
     job.add_done_callback(cancelled)
     return job
+
+
+def discardNetworkPreparation():
+    """Abandon the native preload and preview. Running XML conversion may still finish."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    _check(_lib.psim2_discard_network_preparation())
 
 
 def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,

@@ -2,6 +2,7 @@
 #pragma once
 #include "model.hpp"
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -99,13 +100,16 @@ struct PhysicalSummary {
 // survives the owner-thread capture.
 struct NetworkDraft {
     explicit NetworkDraft(const Sim& live);
-    void read(const std::string& path);
+    // A superseded read may stop between blocks, without producing
+    // a usable graph. The cancellation predicate must not touch a Sim.
+    bool read(const std::string& path, const std::function<bool()>& cancelled = {});
     bool take(const Sim& live, Sim& target, const std::string& path, uint32_t& crc, std::string* snapshot);
 private:
     const std::unordered_map<std::string, int> edgeOrder;
     const long long revision;
     Sim parser;
     uint32_t checksum = 0;
+    bool complete = false;
     std::string source, bytes;
 };
 

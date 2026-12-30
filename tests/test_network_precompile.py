@@ -1,4 +1,4 @@
-"""Only conversion can run on a worker. The owner rechecks current input and traffic."""
+"""Workers prepare static inputs. The owner rechecks current input and traffic."""
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +13,7 @@ from test_network_inputs import restriction
 
 
 def native_checks(api, start):
+    from traci.exceptions import FatalTraCIError
     case = unittest.TestCase()
     candidate = Path("annex.xml")
     original = candidate.read_text()
@@ -35,6 +36,16 @@ def native_checks(api, start):
             path = job.result(timeout=10)
             before = api.getVehicleFrame()
             case.assertEqual(before.revision, 0)
+            with case.assertRaises(FatalTraCIError):
+                workers.submit(api.discardNetworkPreparation).result(timeout=10)
+            case.assertTrue(request(0, True)["preloaded"])
+            build().result(timeout=10)
+            api.discardNetworkPreparation()
+            api.discardNetworkPreparation()
+            case.assertEqual(api.getVehicleFrame(), before)
+            case.assertNotIn("preloaded", request(0, True))
+            api.discardNetworkPreparation()
+            build().result(timeout=10)
             case.assertEqual(request(7)["status"], "rejected")
             row = request(0, True)
             case.assertTrue(row["preloaded"])

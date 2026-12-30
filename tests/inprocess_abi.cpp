@@ -114,6 +114,7 @@ int main(int argc, char** argv) try {
             long long n = -1;
             uint64_t ticket = 0;
             if (!psim2_reserve_network(&ticket)) return false;
+            if (!psim2_discard_network_preparation()) return false;
             for (int i = 0; i < 20; ++i) {
                 if (!psim2_network_revision(&n)) return false;
             }
@@ -121,6 +122,8 @@ int main(int argc, char** argv) try {
         });
         uint64_t obsolete = 0, ticket = 0;
         check(psim2_reserve_network(&obsolete));
+        check(psim2_discard_network_preparation());
+        check(psim2_discard_network_preparation());
         check(psim2_reserve_network(&ticket));
         check(psim2_build_network(obsolete, "superseded"));
         auto staged = std::async(std::launch::async, [ticket, network] {

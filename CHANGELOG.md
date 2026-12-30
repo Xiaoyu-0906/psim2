@@ -21,6 +21,7 @@
 
 ### Runtime road edits and trajectory output
 
+- Stop superseded native reads between record batches. Allow an editor to abandon unpublished work via `discardNetworkPreparation`. Keep current conversion errors visible and retire drafts on revision changes.
 - Allow bounded fixed-endpoint edits to flat lane polylines with `reshape`, `dryReshape` and `setLaneShapes`. Preserve longitudinal traffic and checkpoint original shapes in native revision 14.
 - Support atomic `offsets` and `dryOffsets` batches and `setLaneOffsets` in a live session. Restore translated geometry and pending operations from native revision 13.
 - Filter and encode large embedded frames on workers in ID order. Add `getVehicleFrameBytes` and reuse identical consecutive frame replies within one observation.

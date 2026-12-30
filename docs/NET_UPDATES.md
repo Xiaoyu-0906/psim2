@@ -558,14 +558,28 @@ Waiting for `job.result()` immediately can give up the overlap with
 simulation. A cold conversion of the same input in another worker is
 serialized using a per-key file lock.
 
+When the editor closes without publishing, the owner can call
+`sim.discardNetworkPreparation()`. This abandons the current native
+preload and any retained preview together. Repeating the call is safe.
+The simulation clock, revision and published traffic are unchanged.
+An accepted edit to a different revision also expires the native draft.
+
+Only one native worker reads a candidate at a time. Replacing or
+dropping a ticket can stop the old reader between groups of records
+and at the boundaries of graph preparation. A file read or a build
+phase already in progress can take time to return. This does not stop
+an XML conversion already running, delete its cache entry or turn a
+completed conversion into a published edit. Inspect the receipt after
+publication. A queued future can still be cancelled via `job.cancel()`.
+
 Migration, safety checks and the final decision always use current live
 state between steps. Independent leader queries, body outlines and
 replacement lane choices can use the existing worker pool. Reports and
 validation order stay deterministic.
 
 The first native preload enables one cleanup thread for the episode.
-After a successful graph exchange, it can free one old graph while the
-owner continues. When the slot is busy, disposal runs synchronously.
+It can free one retired graph, abandoned draft or retained preview
+while the owner continues. When the slot is busy, disposal runs synchronously.
 Closing joins the thread. No cleanup task can touch the client or
 advance a simulation. The background work trades extra memory and CPU
 contention for a shorter pause on the owner thread. The application must

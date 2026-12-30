@@ -4,6 +4,7 @@
 #include "state.hpp"
 
 #include <iostream>
+#include <filesystem>
 #include <stdexcept>
 #include <tuple>
 
@@ -37,6 +38,36 @@ void writeGrid(const std::string& example) {
     initial.close();
     candidate.close();
     require(source.eof() && initial && candidate, "fixture creation failed");
+}
+
+void checkCancellation(const ps::Sim& live) {
+    // Cancel during a read, before the invalid trailer. A current
+    // caller must still see that error. No sleeps or thread timing.
+    const auto source = std::filesystem::absolute("stale.network").string();
+    std::ofstream file(source);
+    for (int i = 0; i < 2048; ++i) file << "# unused record\n";
+    file << "STEP 0.5\n";
+    file.close();
+    require(bool(file), "could not write cancellation fixture");
+    int calls = 0;
+    ps::updates::NetworkDraft obsolete(live);
+    require(!obsolete.read(source, [&] { return ++calls >= 2; }) && calls == 2, "read ignored cancellation");
+    ps::Sim target(ps::Options{});
+    uint32_t crc = 0;
+    require(!obsolete.take(live, target, source, crc, nullptr), "cancelled draft was eligible for publication");
+    bool refused = false;
+    try {
+        ps::updates::NetworkDraft current(live);
+        current.read(source);
+    } catch (const std::runtime_error& error) {
+        refused = std::string(error.what()).find("expected network-only") != std::string::npos;
+    }
+    require(refused, "invalid current candidate accepted");
+    const auto good = std::filesystem::absolute("without.network").string();
+    ps::updates::NetworkDraft ready(live);
+    require(ready.read(good), "uncontested draft cancelled");
+    require(ready.take(live, target, good, crc, nullptr), "complete draft not delivered");
+    require(!ready.take(live, target, good, crc, nullptr), "draft delivered twice");
 }
 
 // A chain longer than a small worker stack can hold recursively. Two
@@ -79,6 +110,7 @@ int main(int argc, char** argv) try {
     opt.threads = 4;
     ps::Sim sim(opt);
     sim.load("initial.psim2");
+    checkCancellation(sim);
     sim.beginRun();
     int crossing = 0, waiting = 0;
     while (!crossing || !waiting) {

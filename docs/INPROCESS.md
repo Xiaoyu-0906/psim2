@@ -189,7 +189,9 @@ points always use the strict policy. For optional preloading, call
 `psim2_reserve_network` on the owner and pass the ticket and the compiled
 file path to `psim2_build_network` on a worker. `psim2_drop_network`
 discards a cancelled request. Those last two functions can run off the
-owner thread. No other simulation entry point gains worker access.
+owner thread. The owner may use `psim2_discard_network_preparation`
+to release the preview and cancel the current preload together. No
+other simulation entry point gains worker access.
 
 `psim2_vehicle_frame` returns network-order integers and IEEE binary64
 values as specified in the header. Check sizes before decoding. A slot
