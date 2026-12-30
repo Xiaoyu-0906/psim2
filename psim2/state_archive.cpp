@@ -14,6 +14,7 @@
 namespace ps::state {
 inline void fields(Codec& a, NetworkRequest& x) {
     a(x.at, x.deadline, x.base, x.mode, x.path, x.mapping, x.sources, x.migrateOccupied, x.maxDisplacement, x.limits);
+    if (x.isAccess()) a(x.permissions);
 }
 
 namespace {
@@ -23,8 +24,13 @@ constexpr uint32_t collisionRevision = 5;
 constexpr uint32_t delayRevision = 6;
 constexpr uint32_t combinedRevision = 7;
 constexpr uint32_t signalObservationRevision = 8;
+constexpr uint32_t permissionRevision = 9;
 
 uint32_t revision(const Sim& s) {
+    // Applied overrides use the existing ledger. Only unprocessed
+    // permission requests need to carry an extra list of class names.
+    if (s.netUpdates && std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
+            [](const NetworkRequest& r) { return r.isAccess(); })) return permissionRevision;
     if (!s.signalAreas.empty() || !s.arrivalLoops.empty()) return signalObservationRevision;
     if (!s.delaySignals.empty()) return s.opt.collisionStopTime > 0 ? combinedRevision : delayRevision;
     if (s.opt.collisionStopTime > 0) return collisionRevision;
@@ -130,9 +136,9 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > signalObservationRevision) {
+    if (version < sceneRevision || version > permissionRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(signalObservationRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(permissionRevision));
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     require(scene == s.sceneCRC, "scene fingerprint mismatch");
@@ -153,7 +159,7 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     // follow the same order when both controllers are enabled.
     bool collisionClock = version == collisionRevision || version == combinedRevision;
     bool delayClock = version == delayRevision || version == combinedRevision;
-    if (version == signalObservationRevision) {
+    if (version >= signalObservationRevision) {
         collisionClock = s.opt.collisionStopTime > 0;
         delayClock = !s.delaySignals.empty();
         a(collisionClock, delayClock);
@@ -163,7 +169,7 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
         a(s.opt.collisionStopTime);
         require(s.opt.collisionStopTime > 0, "invalid collision duration");
     } else if (a.loading()) s.opt.collisionStopTime = 0;
-    if (delayClock || collisionClock || version == signalObservationRevision) {
+    if (delayClock || collisionClock || version >= signalObservationRevision) {
         hasNetwork = bool(s.netUpdates);
         a(hasNetwork);
     }
@@ -178,11 +184,14 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
         require(!s.delaySignals.empty() && std::isfinite(s.opt.tlsDelayRange) && s.opt.tlsDelayRange > 0,
                 "invalid delay-based controller settings");
     }
-    if (version == signalObservationRevision) {
+    if (version >= signalObservationRevision) {
         a(s.signalAreas, s.arrivalLoops);
-        require(!s.signalAreas.empty() || !s.arrivalLoops.empty(), "missing signal observations");
+        require(version == permissionRevision || !s.signalAreas.empty() || !s.arrivalLoops.empty(),
+                "missing signal observations");
     }
     if (hasNetwork) history(a, s, live);
+    require(version != permissionRevision || (hasNetwork && revision(s) == permissionRevision),
+            "missing scheduled permission change");
     a.finish();
 }
 

@@ -5,6 +5,7 @@
 ### Runtime road edits and trajectory output
 
 - Add [network update plans](docs/NET_UPDATES.md) and the in-process calls `getNetworkRevision`, `setLaneSpeeds` and `publishNetwork`. Stage replacements before committing. Preserve compatible actuated signals, ongoing transfers and timed stops. Checkpoint pending updates, including holds at multiple entry roads, separately from ordinary format-3 saves.
+- Add versioned batches for permanent road lane allow-lists, with preview, error rollback and scheduled restart. Use `setLanePermissions` or a plan containing `dryAccess` and `access`.
 - Keep all 33 vehicle-class bits when planning continuations and checking lane changes. The previous 32-bit local variables caused `custom1` and `custom2` to miss a required lane change.
 - Keep an existing width deficit only for an unchanged vehicle pose and lane. Report it in the migration receipt. Flush transfer events before a sampled FCD frame reaches a FIFO reader.
 - Retain waiting as well as passing registrations at unchanged merges. Rebind the vehicle's link references so an immediate removal can release them.

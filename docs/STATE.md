@@ -42,8 +42,9 @@ requires the same candidate inputs and converter. Explicit lane maps and
 in-process source files must remain available. The older experimental network prototype used a different
 layout under the number 3. Its network images cannot be loaded here.
 
-The engine selects an extended record only for [additional controller state](ROAD_CONTROL.md).
-Each extended record carries its own network-history flag.
+The engine selects an extended record for [additional controller state](ROAD_CONTROL.md)
+or pending permissions in the road update plan. Each extended record carries
+its own network-history flag.
 
 | Format | Extra state |
 |---|---|
@@ -51,6 +52,11 @@ Each extended record carries its own network-history flag.
 | 6 | Delay detectors, their range, current occupants and accumulated loss |
 | 7 | Both sets of data |
 | 8 | Custom E2 signal observations or E1 arrival-delay history, with flags for optional collision and delay clocks |
+| 9 | Pending `access` or `dryAccess` requests with per-lane class lists, together with any active signal and collision state |
+
+After the last permission request has run, the permanent changes fit the
+existing network ledger. Later saves use the format required by the remaining
+state. An older engine cannot read a format-9 checkpoint.
 
 Reopening a checkpoint uses the saved collision duration and detector range.
 If either setting was active, an explicitly conflicting value fails.

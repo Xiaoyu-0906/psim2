@@ -1,5 +1,6 @@
 // Single-writer, step-boundary road publication. See docs/NET_UPDATES.md.
 #include "net_update.hpp"
+#include "permission_batch.hpp"
 #include "scene.hpp"
 
 #include <cerrno>
@@ -45,13 +46,16 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
     r.base = sceneInteger<long long>(base, "graph version");
     if (r.base < 0) throw std::runtime_error("negative graph version");
     if (r.mode == "cancel" && !(in >> extra)) return r;
-    if (r.isLimits()) {
+    if (r.isLimits() || r.isAccess()) {
         std::string lane, value;
         while (in >> std::ws && !in.eof()) {
-            if (!(in >> std::quoted(lane) >> value)) throw std::runtime_error("expected LANE SPEED pairs");
-            r.limits.emplace_back(lane, sceneNumber(value, "lane speed"));
+            if (!(in >> std::quoted(lane) >> value))
+                throw std::runtime_error(r.isAccess() ? "expected LANE CLASSES pairs" : "expected LANE SPEED pairs");
+            if (r.isAccess()) r.permissions.emplace_back(lane, value);
+            else r.limits.emplace_back(lane, sceneNumber(value, "lane speed"));
         }
-        if (r.limits.empty()) throw std::runtime_error("missing lane limits");
+        if (r.limits.empty() && r.permissions.empty())
+            throw std::runtime_error(r.isAccess() ? "missing lane permissions" : "missing lane limits");
         return r;
     }
     if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain")
@@ -142,8 +146,9 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
         << ",\"revision\":" << s.net.version + (status == "published")
         << ",\"dryRun\":" << (r.preview() ? "true" : "false")
         << ",\"status\":" << json(status) << ",\"reason\":" << json(reason)
-        << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size())
-        << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
+        << ",\"laneLimitCount\":" << (p ? p->speedChanges.size() : r.limits.size());
+    if (r.isAccess()) out << ",\"lanePermissionCount\":" << r.permissions.size();
+    out << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
         << ",\"unchanged\":" << (p && p->unchanged ? "true" : "false")
         << ",\"physicalMigration\":{\"policy\":\"lane-correspondence-relative-length\""
         << ",\"time\":" << STEPS2TIME(s.now) << ",\"maxDisplacement\":" << r.maxDisplacement
@@ -204,6 +209,7 @@ struct Limits {
 static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot, bool detailed = true) {
     Preview cached = std::move(slot), plan;
     Limits limits;
+    PermissionBatch access;
     std::string result;
     try {
         if (r.base != s.net.version) throw std::runtime_error("stale graph version");
@@ -211,6 +217,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (!s.pendingEdits.empty()) throw std::runtime_error("pending attribute edits");
         if (r.isLimits()) {
             limits.prepare(s, state, r);
+        } else if (r.isAccess()) {
+            access.prepare(s, state, r.permissions);
         } else {
             if (s.net.version - state.published != state.attributeBatches)
                 throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
@@ -232,6 +240,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         if (plan && plan->reusable()) slot = std::move(plan);
     } else if (plan) {
         plan->commit(s, state);
+    } else if (r.isAccess()) {
+        access.commit(s, state);
     } else {
         limits.commit(s, state);
     }
@@ -355,7 +365,7 @@ void Sim::openUpdateLogs() {
 }
 
 std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed) {
-    if (request.isLimits()) slot.reset();
+    if (request.isLimits() || request.isAccess()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
     auto result = attempt(live, *state, request, slot, detailed);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);

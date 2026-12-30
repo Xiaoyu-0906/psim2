@@ -54,6 +54,9 @@ _lib.psim2_network_revision.restype = ct.c_char_p
 _lib.psim2_lane_limits.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                   ct.POINTER(ct.c_double), ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_limits.restype = ct.c_char_p
+_lib.psim2_lane_permissions.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
+                                       ct.POINTER(ct.c_char_p), ct.POINTER(ct.c_char_p))
+_lib.psim2_lane_permissions.restype = ct.c_char_p
 for _function in (_lib.psim2_start, _lib.psim2_exchange, _lib.psim2_finish):
     _function.restype = ct.c_char_p
 
@@ -252,6 +255,34 @@ def setLaneSpeeds(limits, *, expectedRevision, dryRun=False):
     values = (ct.c_double * count)(*(value for _, value in items))
     result = ct.c_char_p()
     _check(_lib.psim2_lane_limits(expectedRevision, dryRun, count, ids, values, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def setLanePermissions(allowed, *, expectedRevision, dryRun=False):
+    """Replace lane allow-lists together. An empty list closes a lane, ["all"] opens it."""
+    _validate_update(expectedRevision, dryRun)
+    if not isinstance(allowed, dict) or not allowed:
+        raise ValueError("allowed must be a nonempty lane permission dictionary")
+    ids, masks = [], []
+    # Many lanes share the same classes. Cache only within this call.
+    # A caller can mutate a list and reuse it for a later transaction.
+    encoded = {}
+    for lane, classes in allowed.items():
+        if not isinstance(lane, str) or not lane or "\0" in lane:
+            raise ValueError("Invalid lane ID")
+        if not isinstance(classes, (list, tuple)) or not all(isinstance(item, str) for item in classes):
+            raise ValueError("Expected a list of vehicle class names")
+        names = tuple(classes)
+        if names not in encoded:
+            if any(not item or "," in item or "\0" in item or any(c.isspace() for c in item) for item in names):
+                raise ValueError("Expected a list of vehicle class names")
+            encoded[names] = (",".join(names) or "none").encode("utf-8")
+        ids.append(lane.encode("utf-8"))
+        masks.append(encoded[names])
+    array = ct.c_char_p * len(ids)
+    result = ct.c_char_p()
+    _check(_lib.psim2_lane_permissions(expectedRevision, dryRun, len(ids), array(*ids), array(*masks),
+                                      ct.byref(result)))
     return json.loads(result.value)
 
 

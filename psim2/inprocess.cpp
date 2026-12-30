@@ -185,6 +185,26 @@ extern "C" const char* psim2_lane_limits(long long base, int preview, size_t cou
     });
 }
 
+extern "C" const char* psim2_lane_permissions(long long base, int preview, size_t count,
+                                              const char* const* ids, const char* const* classes,
+                                              const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !ids || !classes || e.failed) throw std::runtime_error("invalid lane permissions");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryAccess" : "access";
+        request.permissions.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!ids[i] || !classes[i]) throw std::runtime_error("null lane permission field");
+            request.permissions.emplace_back(ids[i], classes[i]);
+        }
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
+        *result = e.receipt.c_str();
+    });
+}
+
 extern "C" const char* psim2_finish() noexcept {
     return guarded([] {
         if (!current) return;

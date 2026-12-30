@@ -1,6 +1,7 @@
 // Check both halves of a junction registration at a live publication boundary.
 // The public grid supplies real requests and lane changes, without private inputs.
 #include "net_update.hpp"
+#include "state.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -112,6 +113,29 @@ int main(int argc, char** argv) try {
             require(now && fields(*now) == fields(a), a.willPass ? "lost commitment" : "lost waiting registration");
         }
     }
+    // A completed proposal must be reversible even if the receipt sink
+    // fails only after building the new allowed lanes and vehicle choices.
+    ps::NetworkRequest access;
+    access.base = sim.net.version;
+    access.permissions = {{"A1B1_0", "bus"}, {"B1C1_0", "none"}};
+    const auto original = ps::state::encode(sim);
+    access.mode = "dryAccess";
+    const auto trial = ps::updates::publish(sim, access, preview);
+    require(trial.find("\"status\":\"preview\"") != std::string::npos, trial);
+    require(original == ps::state::encode(sim), "preview changed live state");
+    access.mode = "access";
+    auto& log = sim.netUpdates->receipts;
+    log.open("failed-receipts");
+    require(log.is_open(), "cannot create failing receipt stream");
+    log.setstate(std::ios::badbit);
+    bool rejected = false;
+    try {
+        ps::updates::publish(sim, access, preview);
+    } catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()).find("receipt") != std::string::npos;
+    }
+    log.close();
+    require(rejected && original == ps::state::encode(sim), "receipt failure changed live state");
     for (int v : sim.running) sim.removeApproaches(v);
     for (const auto& list : sim.approaching) require(list.empty(), "vehicle removal left a stale registration");
     sim.finishRun();

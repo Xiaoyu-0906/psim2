@@ -17,8 +17,10 @@ struct NetworkRequest {
     bool migrateOccupied = true;
     double maxDisplacement = 10.;
     std::vector<std::pair<std::string, double>> limits;
+    std::vector<std::pair<std::string, std::string>> permissions;
+    bool isAccess() const { return mode == "access" || mode == "dryAccess"; }
     bool isLimits() const { return mode == "limits" || mode == "dryLimits"; }
-    bool preview() const { return mode == "dryRun" || mode == "dryLimits"; }
+    bool preview() const { return mode == "dryRun" || mode == "dryLimits" || mode == "dryAccess"; }
 };
 
 // The open receipt stream belongs to the receiving process.
@@ -53,6 +55,7 @@ inline bool sameGeometry(const Lane& a, const Lane& b) {
     return a.shape == b.shape && a.length == b.length && a.width == b.width && a.z == b.z;
 }
 std::string json(const std::string& value);
+SVCPermissions classMask(const std::string& list);
 void validatePaths(const Sim& s);
 void checkStatePath(const NetworkUpdates& state, const std::string& path);
 struct PhysicalSummary {

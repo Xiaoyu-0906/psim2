@@ -562,6 +562,11 @@ def network_schedule(v, measurements, original_inputs=()):
                     raise ValueError("expected LANE SPEED pairs")
                 if not all(math.isfinite(float(speed)) for speed in fields[4::2]):
                     raise ValueError("invalid lane speed")
+            elif action in ("dryAccess", "access"):
+                if len(fields) < 5 or len(fields) % 2 == 0 or any(
+                        not item or any(c.isspace() for c in item)
+                        for classes in fields[4::2] for item in classes.split(",")):
+                    raise ValueError("expected LANE CLASSES pairs")
             elif action in ("dryRun", "publish", "drain"):
                 if action == "drain":
                     if len(fields) < 7 or not float(at) < float(fields[-1]) <= 9e15:
@@ -601,7 +606,7 @@ def candidate_schedule(schedule, rows, options):
         action = fields[2]
         if action == "cancel":
             continue
-        if action in ("limits", "dryLimits"):
+        if action in ("limits", "dryLimits", "access", "dryAccess"):
             fields[3::2] = map(quoted, fields[3::2])
             continue
         source = schedule.parent / fields[3]

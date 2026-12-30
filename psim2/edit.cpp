@@ -18,7 +18,7 @@
 
 namespace ps {
 
-static SVCPermissions classMask(const std::string& list) {
+SVCPermissions updates::classMask(const std::string& list) {
     if (list == "none") {
         return 0;
     }
@@ -93,7 +93,7 @@ void Sim::loadEdits(const std::string& file, bool restart) {
                 if (e.value < 0) throw std::runtime_error("negative lane speed");
             } else if (kind == "LANE_PERMISSIONS") {
                 e.kind = EditRequest::LANE_PERMISSIONS;
-                e.value = classMask(value);
+                e.value = updates::classMask(value);
             } else {
                 throw std::runtime_error("unsupported edit " + kind);
             }

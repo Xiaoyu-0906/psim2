@@ -14,7 +14,8 @@ psim2 is an independent, experimental project. It is not affiliated with the Ecl
 
 For [live road edits](docs/NET_UPDATES.md), use the standard TraCI lane or
 edge setters, a batch plan (`--psim2.net-updates FILE`) or the in-process
-adapter. `setLaneSpeeds` applies a group of limits in one call. Experimental
+adapter. `setLaneSpeeds` and `setLanePermissions` apply a group of limits
+or allow-lists in one call. Experimental
 `publishNetwork` stages a replacement road graph between steps and returns
 a revisioned receipt. Compatible subscriptions, detector histories and
 open lane or edge intervals can continue across a publication.

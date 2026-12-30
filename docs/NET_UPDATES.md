@@ -7,6 +7,7 @@ There are three interfaces.
 |---|---|---|
 | One lane or edge under a standard SUMO client | TraCI `lane.setMaxSpeed`, `edge.setMaxSpeed`, `setAllowed`, `setDisallowed` | Each command applies once. Read back `lane.getAllowed` and `lane.getDisallowed`. |
 | Several ordinary lane speed limits together | Scheduled `limits` or in-process `setLaneSpeeds` | One revision check and one batch. Only the requested lanes and their braking bounds change. |
+| Multiple lane allow-lists | Scheduled `access` or in-process `setLanePermissions` | Check one revision. Refresh the affected edges and their predecessors together. |
 | Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
 
 The native [edits file](ENVIRONMENT.md) also accepts timed lane speeds and
@@ -96,6 +97,8 @@ revision, lane mappings and the proposed geometry.
 ```text
 SECONDS EXPECTED_REVISION dryLimits LANE SPEED [LANE SPEED ...]
 SECONDS EXPECTED_REVISION limits LANE SPEED [LANE SPEED ...]
+SECONDS EXPECTED_REVISION dryAccess LANE CLASSES [LANE CLASSES ...]
+SECONDS EXPECTED_REVISION access LANE CLASSES [LANE CLASSES ...]
 SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION publish NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION drain NETWORK LANE_MAP_OR_DASH SOURCE_EDGE [SOURCE_EDGE ...] DEADLINE_SECONDS
@@ -125,6 +128,53 @@ Limits must be finite and nonnegative. Duplicate IDs, a missing lane,
 an internal lane or a negative limit reject the batch. Invalid syntax
 can abort the schedule at load. Existing variable speed signs prevent
 a sparse limit batch. A preview does not reserve the revision or lane.
+
+For a change to the classes that may use a lane, give one comma-separated
+list per ordinary lane. Use `none` to disallow every regular class and
+`all` to allow every class. Save the earlier allow-list if the original
+lane was already restricted. For example, a single batch on two lanes of
+the example network can be previewed, applied, then reopened.
+
+```text
+2 0 dryAccess A1B1_0 passenger,bus B1C1_0 bus
+2 0 access A1B1_0 passenger,bus B1C1_0 bus
+7 1 access A1B1_0 all B1C1_0 all
+```
+
+In process, the same operation uses a dictionary of lane IDs and lists or
+tuples of class names. An empty list closes the lane. The dictionary must
+contain at least one lane.
+
+```python
+classes = {"A1B1_0": ["passenger", "bus"], "B1C1_0": ["bus"]}
+revision = sim.getNetworkRevision()
+trial = sim.setLanePermissions(classes, expectedRevision=revision, dryRun=True)
+if trial["status"] == "preview":
+    result = sim.setLanePermissions(classes, expectedRevision=revision)
+```
+
+The receipt reports `lanePermissionCount`. A duplicate or missing target,
+an unknown class, a pending edit, an active construction hold or a stale
+revision rejects the entire batch. The controller stages the new lane
+tables and vehicle choices at a step boundary. It restores the original
+view before reporting or committing. A failed receipt write cannot publish
+the change. A successful batch advances the revision once. The update
+keeps existing vehicle positions and preserves previously granted turns.
+As with the TraCI setters, permission changes do not forcibly evacuate
+vehicles or guarantee a new route.
+
+Individual TraCI setters take effect one at a time. On nearby roads a
+vehicle may refresh its lane choice while a downstream restriction is
+still in force. Changing the order of the setters can change the next
+step, even with no step between commands. Use one batch when all lanes
+must become effective together. There is no speed guarantee for a small
+batch.
+
+Batches support permanent lane permissions in discrete road traffic.
+They reject rail traffic, sublanes, continuous lane changes, variable
+speed signs, routing devices, adapted weights and rerouter closures.
+Use the existing TraCI commands or the ordinary edits file when those
+controls must operate with their own devices.
 
 Stable edge and lane IDs are the default correspondence. To merge lanes
 on an edge, list every old lane on that edge, one old/new pair per line.
@@ -249,7 +299,7 @@ requires another validation.
 
 In batch mode the plan lives only inside that step's command loop. In
 process, querying the revision is safe between calls. Any TraCI exchange
-(including a read, step or checkpoint load), a batch of limits or closing
+(including a read, step or checkpoint load), a lane attribute batch or closing
 the session discards the plan. A different request goes through normal
 validation. Previews are never serialized into a checkpoint.
 

@@ -23,6 +23,8 @@
 
 namespace ps {
 
+namespace updates { struct PermissionBatch; }
+
 // LinkState (SUMOXMLDefinitions.h)
 enum : char {
     LS_GREEN_MAJOR = 'G', LS_GREEN_MINOR = 'g', LS_RED = 'r', LS_REDYELLOW = 'u', LS_YELLOW_MAJOR = 'Y',
@@ -445,6 +447,7 @@ private:
     std::vector<std::pair<int, int>> myRecheck;
     // allowed lanes per (edge, successor edge, vclass): MSEdge::myAllowedLanes / myAllowed,
     // computed before the simulation (and after edits) so that threads only read them
+    friend struct updates::PermissionBatch;
     struct AllowedSet {
         int dest;
         SVCPermissions vclass;
