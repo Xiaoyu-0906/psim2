@@ -16,8 +16,10 @@ use FCD. Continuous and sublane maneuvers cannot be exported with
 Both modes track the portion of a vehicle that overlaps the next lane
 and the lanes under its tail. A long vehicle can span several short edges.
 If two lane changers in the same parallel stage could both move it, the
-engine processes that step's lane changes serially. This keeps the same
-ordering for different thread counts within one schedule.
+engine runs that stage serially. Other stages keep their worker schedule
+and wait for publication of the preceding stage. The whole step uses
+serial lane changes when the vehicle or its shadow extends across more
+than 12 upstream lanes. Both paths keep the ordering within one schedule.
 
 ## Comparison with SUMO
 

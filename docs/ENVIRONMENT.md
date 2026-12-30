@@ -76,6 +76,9 @@ bidirectional, continuous lane-change and timed collision handling use
 the full path when relevant. Compare `vehSteps` and output hashes as
 well as wall time when changing worker counts.
 
+`lcScheduleConflicts` counts pairs of edges swept in the same stage
+that share an occupant. The fallback applies to the affected stage.
+Other stages can proceed in parallel once the preceding stage is published.
 `furtherOverflow` counts occupied lanes beyond the historical 12-lane
 threshold. It is cumulative. A long tail forces serial lane changes while
 present. Once clear, unrelated steps can resume parallel work, including

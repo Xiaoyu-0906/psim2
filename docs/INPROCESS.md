@@ -207,9 +207,9 @@ from the same revision.
   the submitting thread executes all regions in order. The thread count
   still controls chunk layout. The native option `--parallel-min-vehicles 0`
   disables this shortcut for profiling and sanitizer runs.
-- Independent of this threshold, the engine runs lane-change stages
-  serially for the step if one vehicle occupies two edges of the same
-  stage. The engine retains every lane under a long vehicle. Spanning
+- Independent of this threshold, the engine runs a lane-change stage
+  serially if one vehicle occupies two edges in that stage. Other stages
+  can still run in parallel. All lanes under the vehicle are kept. Spanning
   more than 12 upstream lanes with the vehicle or its shadow selects
   serial lane-change stages for the affected step. The cumulative native
   `furtherOverflow` diagnostic survives a checkpoint. The scheduler

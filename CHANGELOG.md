@@ -4,6 +4,7 @@
 
 ### Parallel phases and reference comparisons
 
+- Keep independent lane-change stages parallel when a shared vehicle requires another stage to run serially.
 - Sample continuation ties on the current lane's reference stream. Preserve the draw sequence across discarded previews, rejected updates and parallel reroutes.
 - Match creation-order routing equipment, rerouter choices and selected parking draws in the reference mode. Preserve the original departure order and private route slots.
 - Add `tools/threadbench.py` for repeated worker scaling tests with output and workload comparisons.

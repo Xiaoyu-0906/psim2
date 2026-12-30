@@ -612,7 +612,10 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
     // copy of the vehicle state for reads across edges, the stage of each vehicle's edge,
     // the check of the stage assumption
     pool.setTag(ThreadPool::T_LC_SNAP);
-    const auto conflictsBefore = nLcScheduleConflicts.load(std::memory_order_relaxed);
+    // No two stages execute together. Several snapshots can report
+    // the same stage, so each flag can have multiple concurrent writers.
+    std::vector<std::atomic<bool>> conflicts(sched.size());
+    for (auto& flag : conflicts) flag.store(false, std::memory_order_relaxed);
     std::atomic<bool> longFootprint{false};
     pool.parallel_for((int)running.size(), [&](int i) {
         const int v = running[i];
@@ -628,15 +631,12 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
             lcSpeedLatSnap[v] = veh[v].lc.speedLat;
         }
         lcSnapStage[v] = schedPos[net.lanes[kin[v].lane].edge];
-        checkLCSchedule(v);
+        checkLCSchedule(v, conflicts);
     }, 256);
-    // A long vehicle can span multiple tasks in one color (or in --lc-single).
-    // Keep this step's snapshots and publish order, but never run its edge
-    // tasks concurrently if the footprint test failed or exceeded the old limit.
-    // nFurtherOverflow is cumulative and survives checkpoints. Only a
-    // footprint present in this step needs the conservative fallback.
-    const bool serialEdges = longFootprint.load(std::memory_order_relaxed) ||
-                             nLcScheduleConflicts.load(std::memory_order_relaxed) != conflictsBefore;
+    // Preserve the all-stage fallback for oversized footprints. A
+    // conflict within one stage cannot involve tasks from another one:
+    // its workers join and all lane lists are published before the next.
+    const bool serialStep = longFootprint.load(std::memory_order_relaxed);
     snapshotBrutto(*occupied);
     lcCurStage = 0;
     kview = kinSnap.data();
@@ -656,6 +656,7 @@ void Sim::changeLanes(const std::vector<int>* occupied, std::vector<int>* touche
         // Allocate outside the parallel region. Each task writes one slot.
         if (lcWork.size() < todo.size()) lcWork.resize(todo.size());
         lcCurStage = (int)k;
+        const bool serialEdges = serialStep || conflicts[k].load(std::memory_order_relaxed);
         pool.setTag(ThreadPool::T_LC);
         pool.parallel_for((int)todo.size(), [&](int i) {
             const int e = todo[i];
@@ -844,7 +845,7 @@ void Sim::snapshotBrutto(const std::vector<int>& occupied) {
 
 // run-time check of the assumption behind the lane-changing stages: no vehicle reaches onto two
 // lane-changing edges of the same stage (they would both read and move it). Called in parallel.
-void Sim::checkLCSchedule(int v) {
+void Sim::checkLCSchedule(int v, std::vector<std::atomic<bool>>& conflicts) {
     const Kin& k = kin[v];
     if (k.nFurther() == 0 && k.shadowLane < 0) {
         return;
@@ -868,7 +869,9 @@ void Sim::checkLCSchedule(int v) {
     }
     for (int a = 0; a < n; ++a) {
         for (int b = a + 1; b < n; ++b) {
-            if (edges[a] != edges[b] && lcSchedPos[edges[a]] >= 0 && lcSchedPos[edges[a]] == lcSchedPos[edges[b]]) {
+            const int stage = lcSchedPos[edges[a]];
+            if (stage >= 0 && stage == lcSchedPos[edges[b]]) {
+                conflicts[stage].store(true, std::memory_order_relaxed);
                 nLcScheduleConflicts.fetch_add(1, std::memory_order_relaxed);
             }
         }

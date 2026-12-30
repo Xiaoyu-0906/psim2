@@ -2246,7 +2246,7 @@ public:
     std::atomic<long long> nLcScheduleConflicts{0};  // vehicles reaching onto two edges of one stage
     std::atomic<int> lcMaxSpanEdges{0};              // most edges a vehicle occupies at once
     long long nFurtherOverflow = 0;              // lanes beyond the old limit (now retained)
-    void checkLCSchedule(int v);
+    void checkLCSchedule(int v, std::vector<std::atomic<bool>>& conflicts);
     std::vector<int> lcOccupied;                 // fallback after a collision or a reordered scan
     struct LaneChangeWork {
         std::vector<std::vector<int>> lanes;
