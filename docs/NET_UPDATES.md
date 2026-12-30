@@ -638,8 +638,8 @@ process, querying the revision, reading vehicle frames or inspecting the
 [committed map](INPROCESS.md#reading-the-live-map) preserves a plan.
 The first vehicle frame also initializes continuity for any new slots
 on the staged graph. The listed scalar view queries keep the preview.
-Any other TraCI exchange, a local edit
-batch or closing the session discards the plan. This includes advancing
+Any other TraCI exchange, a local edit batch or closing the session
+discards the plan. This includes advancing
 time or loading state in the same packet as a shape query. A different
 request goes through normal validation. Checkpoints omit previews.
 

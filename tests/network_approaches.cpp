@@ -3,6 +3,7 @@
 #include "net_update.hpp"
 #include "state.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <filesystem>
 #include <stdexcept>
@@ -38,6 +39,44 @@ void writeGrid(const std::string& example) {
     initial.close();
     candidate.close();
     require(source.eof() && initial && candidate, "fixture creation failed");
+}
+
+void checkActivationOrder() {
+    ps::Options options;
+    options.embedded = true;
+    ps::Sim sim(options);
+    constexpr int count = 1024;
+    sim.lanes.resize(count);
+    sim.net.lanes.resize(count);
+    sim.net.edges.resize(count);
+    sim.amActive.assign(count, 0);
+    for (int i = 0; i < count; ++i) {
+        sim.net.lanes[i].edge = i;
+        sim.net.edges[i].hasLaneChanger = i % 3 != 1;
+    }
+    std::vector<int> expected;
+    for (int tick = 0; tick < 13; ++tick) {
+        for (int i = count - 1; i >= 0; --i) {
+            if ((i + tick) % 5) sim.lanes[i].vehs.assign(1, i);
+            else sim.lanes[i].vehs.clear();
+            sim.changedState.push_back(i);
+            sim.changedState.push_back(i);
+        }
+        // Reference: one insertion at a time in numeric lane order.
+        for (int i = 0; i < count; ++i) {
+            if (sim.lanes[i].vehs.empty() || sim.amActive[i]) continue;
+            if (sim.net.edges[i].hasLaneChanger) expected.insert(expected.begin(), i);
+            else expected.push_back(i);
+        }
+        sim.activePatch();
+        require(sim.changedState.empty() && sim.activeList == expected, "activation order");
+        sim.activeRemoveEmpty();
+        expected.erase(std::remove_if(expected.begin(), expected.end(),
+            [&](int i) { return sim.lanes[i].vehs.empty(); }), expected.end());
+        require(expected == sim.activeList, "active removal order");
+        for (int i = 0; i < count; ++i)
+            require(bool(sim.amActive[i]) == !sim.lanes[i].vehs.empty(), "lane membership");
+    }
 }
 
 void checkCancellation(const ps::Sim& live) {
@@ -124,6 +163,7 @@ void checkLongChain() {
 
 int main(int argc, char** argv) try {
     require(argc == 2, "pass the grid3x3 scene and run in a temporary directory");
+    checkActivationOrder();
     checkLongChain();
     writeGrid(argv[1]);
     ps::Options opt;

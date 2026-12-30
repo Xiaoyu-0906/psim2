@@ -1509,7 +1509,6 @@ void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m, Thre
                 s.amActive[j] = 1;
             }
         }
-        for (int v : s.running) s.changedState.push_back(s.kin[v].lane);
     }
     // Preserve the accumulated lengths exactly when the same vehicles
     // occupy an unchanged lane. Seed a real occupancy snapshot for the
@@ -1524,6 +1523,9 @@ void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m, Thre
     }
     for (size_t i = 0; i < s.lanes.size(); ++i) {
         if (s.lanes[i].vehs.empty()) continue;
+        // Queue each newly occupied lane once. Already retained lanes
+        // keep their previous relative order, also on the first step.
+        if (live.trackActiveList && !s.amActive[i]) s.changedState.push_back(int(i));
         s.bruttoSnap[i] = s.lanes[i].brutto;
         s.markBruttoSnap(int(i));
     }

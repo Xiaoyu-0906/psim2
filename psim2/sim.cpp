@@ -1314,13 +1314,45 @@ void Sim::rebuildPartials() {
     }, 64);
 }
 
-void Sim::integrate() {
-    // stop and detector events in lane order
-    std::vector<DetEvent> det;
-    for (size_t i = 0; i < activeLanes.size(); ++i) {
-        det.insert(det.end(), laneDet[i].begin(), laneDet[i].end());
+// SUMO places newly active lane changers before the current list, and
+// appends all other lanes. Mark each lane once and defer just the former.
+static bool activateOrDefer(Sim& s, int l) {
+    if (s.amActive[l]) return false;
+    s.amActive[l] = 1;
+    if (s.net.edges[s.net.lanes[l].edge].hasLaneChanger) return true;
+    s.activeList.push_back(l);
+    return false;
+}
+
+void Sim::activeAdd(int l) {
+    if (activateOrDefer(*this, l)) activeList.insert(activeList.begin(), l);
+}
+
+static void activateLanes(Sim& s, std::vector<int>& ordered) {
+    if (ordered.size() == 1) {
+        s.activeAdd(ordered.front());
+        ordered.clear();
+        return;
     }
-    applyDetEvents(det);
+    // Compact the front insertions into the already consumed prefix.
+    // Prepending in reverse once preserves repeated push-front order.
+    size_t prepend = 0;
+    for (int lane : ordered) {
+        if (activateOrDefer(s, lane)) ordered[prepend++] = lane;
+    }
+    ordered.resize(prepend);
+    if (prepend) s.activeList.insert(s.activeList.begin(), ordered.rbegin(), ordered.rend());
+    ordered.clear();
+}
+
+void Sim::integrate() {
+    // Movement workers have joined. Consume each detector buffer in
+    // lane order without concatenating the buffers on the owner thread.
+    if (!loops.empty()) {
+        for (auto& events : laneDet) {
+            if (!events.empty()) applyDetEvents(events);
+        }
+    }
     if (sensors.active()) sensors.collect(*this);
     if (edFile != nullptr) {
         for (size_t i = 0; i < activeLanes.size(); ++i) {
@@ -1332,8 +1364,10 @@ void Sim::integrate() {
         }
     }
     std::vector<StopEvent> stopEv;
-    for (size_t i = 0; i < activeLanes.size(); ++i) {
-        stopEv.insert(stopEv.end(), laneStop[i].begin(), laneStop[i].end());
+    if (!busStops.empty()) {
+        for (const auto& events : laneStop) {
+            if (!events.empty()) stopEv.insert(stopEv.end(), events.begin(), events.end());
+        }
     }
     std::stable_sort(stopEv.begin(), stopEv.end(), [](const StopEvent& a, const StopEvent& b) { return a.veh < b.veh; });
     for (const StopEvent& ev : stopEv) {
@@ -1482,17 +1516,17 @@ void Sim::integrate() {
         writeTripinfo(v);
         releaseVehicle(v);
     }
-    // MSLane::integrateNewVehicles, lanes in id order (only SUMO's active-lane list depends on it)
+    // Only newly occupied lanes need the lexical ID order of
+    // MSLane::integrateNewVehicles. Merge buffers remain lane-local.
     if (trackActiveList) {
-        std::sort(incomingLanes.begin(), incomingLanes.end(), [&](int a, int b) { return net.lanes[a].id < net.lanes[b].id; });
         activeRemoveEmpty();
-    }
-    if (trackActiveList) {
+        std::vector<int> activating;
+        activating.reserve(incomingLanes.size());
         for (int lane : incomingLanes) {
-            if (lanes[lane].vehs.empty()) {
-                activeAdd(lane);
-            }
+            if (lanes[lane].vehs.empty()) activating.push_back(lane);
         }
+        std::sort(activating.begin(), activating.end(), [&](int a, int b) { return net.lanes[a].id < net.lanes[b].id; });
+        activateLanes(*this, activating);
     }
     // each lane takes its new vehicles behind its own, sorted by the position of their backs, then by vehicle
     // index (MSLane::vehicle_position_sorter): the order decides which of two overlapping vehicles follows
@@ -1540,14 +1574,11 @@ void Sim::integrate() {
 }
 
 void Sim::activePatch() {
+    changedState.erase(std::remove_if(changedState.begin(), changedState.end(),
+        [&](int l) { return amActive[l] || lanes[l].vehs.empty(); }), changedState.end());
+    // Repeated notifications become no-ops when the first one sets amActive.
     std::sort(changedState.begin(), changedState.end());
-    changedState.erase(std::unique(changedState.begin(), changedState.end()), changedState.end());
-    for (int l : changedState) {
-        if (!amActive[l] && !lanes[l].vehs.empty()) {
-            activeAdd(l);
-        }
-    }
-    changedState.clear();
+    activateLanes(*this, changedState);
 }
 
 void Sim::activeRemoveEmpty() {
@@ -1560,18 +1591,6 @@ void Sim::activeRemoveEmpty() {
         }
     }
     activeList.resize(keep);
-}
-
-void Sim::activeAdd(int l) {
-    if (amActive[l]) {
-        return;
-    }
-    amActive[l] = 1;
-    if (net.edges[net.lanes[l].edge].hasLaneChanger) {
-        activeList.insert(activeList.begin(), l);
-    } else {
-        activeList.push_back(l);
-    }
 }
 
 void Sim::updateActiveLanes() {

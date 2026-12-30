@@ -23,6 +23,16 @@ than 12 upstream lanes. Both paths keep the ordering within one schedule.
 
 ## Grouped lane changes
 
+Schedules that track SUMO's active lanes put newly active lane
+changers first. Vehicle insertions activate lanes in numeric order.
+Incoming traffic after movement activates lanes in lane ID order.
+For either source the changing lanes enter the front in reverse
+order, ahead of retained lanes. Other lanes append in forward order.
+Batch insertion avoids moving the retained list once per new lane.
+When a replacement graph preserves an active lane, it retains that
+lane's place within its class. Newly occupied lanes enter through the
+ordinary activation step.
+
 The experimental `--psim2.grouped-parallel` launcher mode keeps
 ordered vehicle movement. Workers read each occupied road's upstream
 tails and best continuations, including intermediate connections.
