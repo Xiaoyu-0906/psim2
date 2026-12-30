@@ -17,6 +17,7 @@
 - Support `--device.fcd.begin` and `--device.fcd.period` for trajectory sampling. Batch native FCD writes and reuse the vehicle ID order on dense frames. The opt-in native `--fcd-events` sidecar reports transfers without changing the CSV layout.
 - Reject invalid controller periods while staging, before switching or using the cycle clock. Protect plans, network files and lane maps from conflicting output paths. Reuse candidate conversion within a schedule.
 - Keep ordinary named route stop templates available to later client assignments when their roads survive unchanged.
+- Check signal inputs against the initial episode while retaining a client’s current static program, phase and clock across compatible road changes.
 - Preserve an occupied roadside bus stop on an unchanged road. Keep both the detector lane and the lane of a failed re-entry attempt during a transfer.
 - Add `vehicle.getNextLinks`, `lane.getLinkNumber` and `lane.getLinks`. Honor explicit runner paths in a relocated SUMO test suite. Use `--expect-count` to detect missing tests.
 - Guard thread pool chunk sizes and avoid signed overflow on a final claim near the integer limit. Keep the existing scheduling and worker-completion strategy.

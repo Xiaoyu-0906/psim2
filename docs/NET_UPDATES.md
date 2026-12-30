@@ -334,6 +334,15 @@ A change to only the detector still goes through this check. Occupancy,
 queue timers and recent E1 arrival-delay entries survive a compatible
 replacement.
 
+An embedded client can switch to a secondary fixed-time program, set
+the lights manually or install a static program with a new or existing
+ID before a replacement. Keep the original signal definitions in the
+candidate. The simulator checks the original active and alternate
+definitions, their order and the controlled movements, then carries the
+client's active program and its current clock forward. A rewind reloads
+the program in the checkpoint without changing which input definitions
+are accepted. This does not extend to inactive actuated controllers.
+
 The engine can bridge a broken connection while retaining the route prefix,
 destination, mandatory stops and via edges. An unreachable journey retries
 after one simulation second. Future departures defer their retry until due.

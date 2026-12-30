@@ -1148,6 +1148,9 @@ public:
     std::vector<std::vector<int>> approachTouchedOf;  // per link partition: links with registrations
     int approachParts = 0, approachNLinks = 0;
     std::vector<TLSRT> tlsRT;
+    // Immutable episode inputs for embedded road edits. Reload from the
+    // original scene, even when restoring a live program from a checkpoint.
+    std::vector<SignalProgram> initialPrograms;
     std::map<int, DelaySignal> delaySignals;
     std::map<std::string, SignalArea> signalAreas;
     // Only E1 loops used in a d: expression need last-step passers.

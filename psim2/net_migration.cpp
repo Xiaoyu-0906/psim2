@@ -180,7 +180,7 @@ struct Correspondence {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
                                                   [&](int i, int j) { return lanes[i] == j; });
     }
-    void signals() {
+    void signals(const Sim& live) {
         require(net.tls.size() == old.tls.size(), "signal set changed");
         require(net.signalLoops.size() == old.signalLoops.size(), "signal detector set changed");
         for (const auto& [name, loop] : old.signalLoops) {
@@ -190,9 +190,14 @@ struct Correspondence {
                     loop.vTypes == it->second.vTypes, "signal detector changed: " + name);
         }
         for (size_t t = 0; t < net.tls.size(); ++t) {
-            auto& a = old.tls[t];
+            const auto& a = old.tls[t];
             auto& b = net.tls[t];
-            require(a.id == b.id && sameProgram(a, b) && a.alternatives.size() == b.alternatives.size()
+            // The live definition may already have been replaced by a
+            // client, even under the very same ID. Check the input against
+            // the original program before restoring the effective one.
+            const SignalProgram& base = live.initialPrograms.empty()
+                ? static_cast<const SignalProgram&>(a) : live.initialPrograms.at(t);
+            require(a.id == b.id && sameProgram(base, b) && a.alternatives.size() == b.alternatives.size()
                     && std::equal(a.alternatives.begin(), a.alternatives.end(), b.alternatives.begin(), sameProgram)
                     && a.links.size() == b.links.size(), "signal program or index changed: " + a.id);
             for (size_t i = 0; i < a.links.size(); ++i) {
@@ -201,6 +206,11 @@ struct Correspondence {
                 std::sort(mapped.begin(), mapped.end());
                 std::sort(current.begin(), current.end());
                 require(mapped == current, "controlled movement changed: " + a.id);
+            }
+            if (!live.initialPrograms.empty() && !sameProgram(a, b)) {
+                require(base.type == "static" && a.type == "static",
+                        "incompatible live signal program: " + a.id);
+                static_cast<SignalProgram&>(b) = a;
             }
         }
     }
@@ -338,7 +348,7 @@ struct Correspondence {
                 }
             }
         }
-        signals();
+        signals(live);
         explicitLanes(mapping);
         identical = identical && changed.empty();
         for (size_t i = 0; i < old.edges.size(); ++i) {
@@ -1126,7 +1136,12 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.edgeDelayed.resize(ne);
     for (size_t i = 0; i < m.edges.size(); ++i) {
         if (m.edges[i] >= 0) s.edgeDelayed[m.edges[i]] = live.edgeDelayed.at(i);
-        if (m.stable[i]) s.edgesRT[m.edges[i]] = live.edgesRT.at(i);
+        if (m.stable[i]) {
+            s.edgesRT[m.edges[i]] = live.edgesRT.at(i);
+            // initTLS derives this bit from the signal at initial load,
+            // which can differ from the color at publication time.
+            s.net.edges[m.edges[i]].allowsChanging = live.net.edges[i].allowsChanging;
+        }
     }
     s.edgePersons.resize(ne);
     s.laneParkingAreas.resize(nl);

@@ -680,6 +680,10 @@ void Sim::load(const std::string& file) {
     }
     now = TIME2STEPS(opt.begin);
     initTLS();
+    if (opt.embedded) {
+        initialPrograms.reserve(net.tls.size());
+        for (const auto& signal : net.tls) initialPrograms.push_back(signal);
+    }
     if (opt.sumoMode && !opt.noWarnings) {
         // MSVehicleType checks the requested headway once per declared type.
         // Per-vehicle type copies share its ID and must not repeat the warning.
