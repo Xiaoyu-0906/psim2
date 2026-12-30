@@ -1032,6 +1032,160 @@ void checkBodies(const Sim& live, const Sim& s) {
         }
     }
 }
+
+void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) {
+    if (!live.netUpdates) return;
+    const auto& history = *live.netUpdates;
+    auto overrideLane = [&](const std::string& id) -> Lane& {
+        require(request.mapping.empty(), "lane mapping cannot carry edited attributes");
+        const auto target = s.net.laneIdx.find(id);
+        require(target != s.net.laneIdx.end(), "missing edited lane ", id);
+        const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+        auto& b = s.net.lanes.at(target->second);
+        require(b.isNormal() && sameGeometry(a, b) && a.index == b.index &&
+                live.net.edges[a.edge].id == s.net.edges[b.edge].id, "changed edited lane ", id);
+        return b;
+    };
+    for (const auto& [id, base] : history.originalSpeed) {
+        auto& b = overrideLane(id);
+        const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+        require(b.speed == base || b.speed == a.speed, "conflicting speed on ", id);
+        b.speed = a.speed;
+        b.speedModified = a.speedModified;
+    }
+    for (const auto& [id, base] : history.originalPermissions) {
+        auto& b = overrideLane(id);
+        const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
+        require(b.permissions == base || b.permissions == a.permissions, "conflicting permissions on ", id);
+        b.origPermissions = b.permissions = a.permissions;
+    }
+    if (!history.originalPermissions.empty()) {
+        s.net.edgeVersionPermissions = true;
+        for (auto& link : s.net.links)
+            link.permissions |= s.net.lanes[link.laneBefore].permissions & s.net.lanes[link.lane].permissions &
+                                (link.via < 0 ? VC_ALL : s.net.lanes[link.via].permissions);
+        s.net.computeAllowedLanes();
+    }
+}
+
+void preserveApproaches(const Sim& live, Sim& s, const Correspondence& m) {
+    // The next plan reads the previous registrations before replacing them.
+    // At a merge leaderInfo treats an unknown foe as passing. A known
+    // waiting foe must therefore survive too. Changed junctions have no
+    // outstanding commitments (guardCommitments) and must re-plan.
+    for (size_t i = 0; i < live.approaching.size(); ++i) {
+        if (live.approaching[i].empty()) continue;
+        const int link = m.previousLink(int(i));
+        if (link < 0) continue;
+        auto& target = s.approaching[link];
+        for (auto a : live.approaching[i]) {
+            if (live.veh[a.veh].status != VehStatus::RUNNING) continue;
+            if (!a.willPass && a.lane >= 0 && m.lanes.at(a.lane) < 0) continue;
+            a.lane = m.lane(a.lane);
+            target.push_back(a);
+        }
+    }
+}
+
+void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m) {
+    const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
+    s.lanes.resize(nl);
+    s.edgesRT.resize(ne);
+    s.edgeDelayed.resize(ne);
+    for (size_t i = 0; i < m.edges.size(); ++i) {
+        if (m.edges[i] >= 0) s.edgeDelayed[m.edges[i]] = live.edgeDelayed.at(i);
+        if (m.stable[i]) {
+            s.edgesRT[m.edges[i]] = live.edgesRT.at(i);
+            // initTLS derives this bit from the signal at initial load,
+            // which can differ from the color at publication time.
+            s.net.edges[m.edges[i]].allowsChanging = live.net.edges[i].allowsChanging;
+        }
+    }
+    s.edgePersons.resize(ne);
+    s.laneParkingAreas.resize(nl);
+    // laneRerouters stays empty. Its outer vector is the hasRerouters() sentinel.
+    s.approaching.resize(s.net.links.size());
+    preserveApproaches(live, s, m);
+    s.laneActive.resize(nl);
+    s.amActive.resize(nl);
+    s.bruttoSnap.resize(nl);
+    s.bruttoSnapMark.resize(nl);
+    s.lcMessages.resize(ne);
+    s.lcApproaches.resize(ne);
+    s.lcEventsPerEdge.resize(ne);
+    s.lcShadowPerEdge.resize(ne);
+    s.kinSnap.resize(s.kin.size());
+    s.lcSnapStage.assign(s.veh.size(), -1);
+    s.maxSpeedFactor = live.maxSpeedFactor;
+    s.maxMinGap = live.maxMinGap;
+    s.minDecel = live.minDecel;
+    s.updateMaxBrakeDist();
+    s.computeEdgeLevels();
+    s.buildRoutingGraph();
+}
+
+void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m) {
+    auto& s = plan.next;
+    auto& repairs = plan.repairs;
+    for (int v = 0; v < int(s.veh.size()); ++v) {
+        remapVehicle(live, plan, m, v);
+        const auto& x = s.veh[v];
+        if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
+        auto result = repairRoute(s, v);
+        if (result == Repair::Valid) continue;
+        const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
+        if (result == Repair::Waiting)
+            plan.waiting.emplace(v, future ? x.depart : s.now + TIME2STEPS(1));
+        if (repairs.tellp() > 0) repairs << ',';
+        repairs << "{\"id\":" << json(x.id) << ",\"departed\":" << (x.status == VehStatus::RUNNING ? "true" : "false")
+                << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
+                << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
+                << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
+                << json(future ? "deferred" : result == Repair::Waiting ? "waiting" : "repaired")
+                << ",\"edges\":[";
+        bool comma = false;
+        for (int e : s.routes[x.route]) {
+            if (comma) repairs << ',';
+            repairs << json(s.net.edges[e].id);
+            comma = true;
+        }
+        repairs << "]}";
+    }
+}
+
+void restoreLaneOccupancy(const Sim& live, Sim& s, const Correspondence& m) {
+    // Keep previously active lanes in relative order within each class.
+    // Newly split lanes enter through the usual changedState path.
+    if (live.trackActiveList) {
+        for (bool changers : {true, false}) for (int l : live.activeList) {
+            const int j = m.lanes.at(l);
+            if (j >= 0 && !s.amActive[j] && !s.lanes[j].vehs.empty() &&
+                    s.net.edges[s.net.lanes[j].edge].hasLaneChanger == changers) {
+                s.activeList.push_back(j);
+                s.amActive[j] = 1;
+            }
+        }
+        for (int v : s.running) s.changedState.push_back(s.kin[v].lane);
+    }
+    // Preserve the accumulated lengths exactly when the same vehicles
+    // occupy an unchanged lane. Seed a real occupancy snapshot for the
+    // choices that do require replanning, including internal continuations.
+    for (size_t i = 0; i < m.lanes.size(); ++i) {
+        if (m.lanes[i] < 0 || !m.stable[live.net.lanes[i].edge]) continue;
+        auto& lane = s.lanes[m.lanes[i]];
+        if (live.lanes[i].vehs == lane.vehs) {
+            lane.brutto = live.lanes[i].brutto;
+            lane.netto = live.lanes[i].netto;
+        }
+    }
+    for (size_t i = 0; i < s.lanes.size(); ++i) {
+        if (s.lanes[i].vehs.empty()) continue;
+        s.bruttoSnap[i] = s.lanes[i].brutto;
+        s.markBruttoSnap(int(i));
+    }
+    for (int v : s.running) if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
+}
+
 }  // namespace
 
 Prepared::Prepared(const Sim& live, bool includeDetails)
@@ -1078,39 +1232,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
         require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
                 "unsupported signal ", tls.id);
     s.initTLS();
-    if (live.netUpdates) {
-        const auto& history = *live.netUpdates;
-        auto overrideLane = [&](const std::string& id) -> Lane& {
-            require(request.mapping.empty(), "lane mapping cannot carry edited attributes");
-            const auto target = s.net.laneIdx.find(id);
-            require(target != s.net.laneIdx.end(), "missing edited lane ", id);
-            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
-            auto& b = s.net.lanes.at(target->second);
-            require(b.isNormal() && sameGeometry(a, b) && a.index == b.index &&
-                    live.net.edges[a.edge].id == s.net.edges[b.edge].id, "changed edited lane ", id);
-            return b;
-        };
-        for (const auto& [id, base] : history.originalSpeed) {
-            auto& b = overrideLane(id);
-            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
-            require(b.speed == base || b.speed == a.speed, "conflicting speed on ", id);
-            b.speed = a.speed;
-            b.speedModified = a.speedModified;
-        }
-        for (const auto& [id, base] : history.originalPermissions) {
-            auto& b = overrideLane(id);
-            const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
-            require(b.permissions == base || b.permissions == a.permissions, "conflicting permissions on ", id);
-            b.origPermissions = b.permissions = a.permissions;
-        }
-        if (!history.originalPermissions.empty()) {
-            s.net.edgeVersionPermissions = true;
-            for (auto& link : s.net.links)
-                link.permissions |= s.net.lanes[link.laneBefore].permissions & s.net.lanes[link.lane].permissions &
-                                    (link.via < 0 ? VC_ALL : s.net.lanes[link.via].permissions);
-            s.net.computeAllowedLanes();
-        }
-    }
+    carryLaneOverrides(live, s, request);
     Correspondence m(live, s.net, request.mapping);
     preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
@@ -1146,111 +1268,11 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.running = live.running;
     remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
-    const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
-    s.lanes.resize(nl);
-    s.edgesRT.resize(ne);
-    s.edgeDelayed.resize(ne);
-    for (size_t i = 0; i < m.edges.size(); ++i) {
-        if (m.edges[i] >= 0) s.edgeDelayed[m.edges[i]] = live.edgeDelayed.at(i);
-        if (m.stable[i]) {
-            s.edgesRT[m.edges[i]] = live.edgesRT.at(i);
-            // initTLS derives this bit from the signal at initial load,
-            // which can differ from the color at publication time.
-            s.net.edges[m.edges[i]].allowsChanging = live.net.edges[i].allowsChanging;
-        }
-    }
-    s.edgePersons.resize(ne);
-    s.laneParkingAreas.resize(nl);
-    // An empty outer vector is the hasRerouters() sentinel.
-    s.approaching.resize(s.net.links.size());
-    // The next plan reads the previous registrations before replacing them.
-    // At a merge leaderInfo treats an unknown foe as passing. A known
-    // waiting foe must therefore survive too. Changed junctions have no
-    // outstanding commitments (guardCommitments) and must re-plan.
-    for (size_t i = 0; i < live.approaching.size(); ++i) {
-        if (live.approaching[i].empty()) continue;
-        const int link = m.previousLink(int(i));
-        if (link < 0) continue;
-        auto& target = s.approaching[link];
-        for (auto a : live.approaching[i]) {
-            if (live.veh[a.veh].status != VehStatus::RUNNING) continue;
-            if (!a.willPass && a.lane >= 0 && m.lanes.at(a.lane) < 0) continue;
-            a.lane = m.lane(a.lane);
-            target.push_back(a);
-        }
-    }
-    s.laneActive.resize(nl);
-    s.amActive.resize(nl);
-    s.bruttoSnap.resize(nl);
-    s.bruttoSnapMark.resize(nl);
-    s.lcMessages.resize(ne);
-    s.lcApproaches.resize(ne);
-    s.lcEventsPerEdge.resize(ne);
-    s.lcShadowPerEdge.resize(ne);
-    s.kinSnap.resize(s.kin.size());
-    s.lcSnapStage.assign(s.veh.size(), -1);
-    s.maxSpeedFactor = live.maxSpeedFactor;
-    s.maxMinGap = live.maxMinGap;
-    s.minDecel = live.minDecel;
-    s.updateMaxBrakeDist();
-    s.computeEdgeLevels();
-    s.buildRoutingGraph();
-    for (int v = 0; v < int(s.veh.size()); ++v) {
-        remapVehicle(live, *this, m, v);
-        const auto& x = s.veh[v];
-        if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) continue;
-        auto result = repairRoute(s, v);
-        if (result == Repair::Valid) continue;
-        const bool future = x.status == VehStatus::PENDING && x.depart > s.now;
-        if (result == Repair::Waiting)
-            waiting.emplace(v, future ? x.depart : s.now + TIME2STEPS(1));
-        if (repairs.tellp() > 0) repairs << ',';
-        repairs << "{\"id\":" << json(x.id) << ",\"departed\":" << (x.status == VehStatus::RUNNING ? "true" : "false")
-                << ",\"detoured\":" << (result == Repair::Repaired ? "true" : "false")
-                << ",\"stops\":" << x.stops.size() << ",\"historyEdges\":" << x.routeIdx
-                << ",\"arrivalTo\":" << json(s.net.edges[s.routes[x.route].back()].id) << ",\"result\":"
-                << json(future ? "deferred" : result == Repair::Waiting ? "waiting" : "repaired")
-                << ",\"edges\":[";
-        bool comma = false;
-        for (int e : s.routes[x.route]) {
-            if (comma) repairs << ',';
-            repairs << json(s.net.edges[e].id);
-            comma = true;
-        }
-        repairs << "]}";
-    }
+    prepareRoadTables(live, s, m);
+    migrateJourneys(live, *this, m);
     const auto prior = leaders(live, request.maxDisplacement);
     placeQueues(live, *this, prior, request.maxDisplacement);
-    // Keep previously active lanes in relative order within each class.
-    // Newly split lanes enter through the usual changedState path.
-    if (live.trackActiveList) {
-        for (bool changers : {true, false}) for (int l : live.activeList) {
-            const int j = m.lanes.at(l);
-            if (j >= 0 && !s.amActive[j] && !s.lanes[j].vehs.empty() &&
-                    s.net.edges[s.net.lanes[j].edge].hasLaneChanger == changers) {
-                s.activeList.push_back(j);
-                s.amActive[j] = 1;
-            }
-        }
-        for (int v : s.running) s.changedState.push_back(s.kin[v].lane);
-    }
-    // Preserve the accumulated lengths exactly when the same vehicles
-    // occupy an unchanged lane. Seed a real occupancy snapshot for the
-    // choices that do require replanning, including internal continuations.
-    for (size_t i = 0; i < m.lanes.size(); ++i) {
-        if (m.lanes[i] < 0 || !m.stable[live.net.lanes[i].edge]) continue;
-        auto& lane = s.lanes[m.lanes[i]];
-        if (live.lanes[i].vehs == lane.vehs) {
-            lane.brutto = live.lanes[i].brutto;
-            lane.netto = live.lanes[i].netto;
-        }
-    }
-    for (size_t i = 0; i < s.lanes.size(); ++i) {
-        if (s.lanes[i].vehs.empty()) continue;
-        s.bruttoSnap[i] = s.lanes[i].brutto;
-        s.markBruttoSnap(int(i));
-    }
-    for (int v : s.running) if (s.veh[v].bestLanes.empty()) s.updateBestLanes(v, true);
+    restoreLaneOccupancy(live, s, m);
     checkGaps(live, *this, prior, request.maxDisplacement);
     checkBodies(live, s);
 }
