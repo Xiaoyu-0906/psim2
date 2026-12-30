@@ -167,7 +167,29 @@ def owner():
         sim.setLaneSpeeds({"a_0": 5}, expectedRevision=0)
         case.assertEqual(struct.unpack_from("!QQQI", sim.getVehicleFrameBytes()), (600, 1, rewind.epoch, n))
         case.assertEqual(sim.getVehicleFrame().vehicles, frame.vehicles)
+        away = (0, 2, 500, 4)
+        original = sim.getVehicleFrame(bounds=inside)
+        case.assertTrue(original.vehicles)
+        case.assertFalse(sim.getVehicleFrame(bounds=away).vehicles)
+        for i in range(4):
+            rev = i + 1
+            dy = 0 if i % 2 else 3
+            cmd = {"a_0": (0, dy)}
+            before = sim.getVehicleFrame(bounds=inside)
+            case.assertEqual(sim.setLaneOffsets(cmd, expectedRevision=rev, dryRun=True)["status"], "preview")
+            case.assertEqual(sim.getVehicleFrame(bounds=inside), before)
+            case.assertEqual(sim.setLaneOffsets(cmd, expectedRevision=rev)["revision"], rev + 1)
+            case.assertFalse(sim.getVehicleFrame(bounds=inside if dy else away).vehicles)
+            sample = sim.getVehicleFrame(bounds=away if dy else inside)
+            case.assertEqual(sample.vehicles, tuple(r._replace(y=r.y + dy, segment=r.segment + rev)
+                                                    for r in original.vehicles))
+        sim.simulation.loadState("large.xml")
+        case.assertEqual(sim.getVehicleFrame(bounds=inside).vehicles, original.vehicles)
+        case.assertFalse(sim.getVehicleFrame(bounds=away).vehicles)
         sim.simulationStep()
+        full = sim.getVehicleFrame()
+        case.assertGreater(full.timeMs, frame.timeMs)
+        case.assertEqual(sim.getVehicleFrame(bounds=inside).vehicles, tuple(v for v in full.vehicles if v.x <= 500))
         case.assertNotEqual(sim.getVehicleFrameBytes(), first)
     finally:
         sim.close()

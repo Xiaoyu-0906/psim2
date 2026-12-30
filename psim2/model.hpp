@@ -2352,7 +2352,13 @@ public:
     void writeXmlPersonTrip(int pi, Time outputTime);
     void writeXmlFcd();
     void writeXmlSummary();
-    std::vector<int> fcdVehicles(const geom::Boundary* window = nullptr);
+    struct FramePoint {
+        int slot = -1;
+        uint64_t segment = 0;
+        Pos point;
+    };
+    std::vector<int> fcdVehicles(const geom::Boundary* window = nullptr,
+                                 std::vector<FramePoint>* points = nullptr);
     Pos visiblePosition(int v) const {
         return veh[v].status == VehStatus::PARKING ? vehPositionParked(v) : vehPosition(v);
     }
@@ -2607,6 +2613,7 @@ public:
     Pos vehPosition(int v) const;
     Pos vehBackPosition(int v) const;
     double vehAngle(int v) const;
+    double vehAngle(int v, const Pos& front) const;
     double lcAngleOffset(int v) const;
     Pos vehPositionAtOffset(int v, double offset) const;
     void checkWalkingAreaFoe(int ego, int link, int foeLane, std::vector<LinkLeader>& result) const;

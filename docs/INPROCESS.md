@@ -154,6 +154,12 @@ a new reply. Every TraCI exchange, including a same-time vehicle edit,
 invalidates the reply. Large filters and encodings can use the simulation
 workers. They join before the owner receives the bytes.
 
+For large views the adapter keeps one XY point per visible vehicle
+between commands. It still tests each point against the requested
+rectangle. Panning can reuse those points. After a lane translation,
+only changed segments need new coordinates. Any TraCI exchange and
+any full network publication clear the position cache.
+
 ## Native callers
 
 The [experimental C header](../experimental/inprocess/psim2.h) declares

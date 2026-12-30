@@ -2600,7 +2600,10 @@ double Sim::lcAngleOffset(int v) const {
 
 // MSVehicle::computeAngle
 double Sim::vehAngle(int v) const {
-    const Pos p1 = vehPosition(v);
+    return vehAngle(v, vehPosition(v));
+}
+
+double Sim::vehAngle(int v, const Pos& p1) const {
     // MSVehicle::computeAngle: an articulated vehicle (a train) has the heading of its first part
     const VType& t = vt(v);
     Pos p2 = t.locomotiveLength > 0 ? vehPositionAtOffset(v, -std::min(t.locomotiveLength, t.length)) : vehBackPosition(v);

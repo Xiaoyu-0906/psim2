@@ -78,6 +78,7 @@ struct Episode {
         std::array<double, 4> bounds;
     };
     std::optional<FrameKey> lastFrame;
+    std::vector<ps::Sim::FramePoint> framePoints;
     std::vector<ps::wire::Writer> frameBlocks;
     std::string receipt;
     ps::updates::Preview preview;
@@ -175,6 +176,7 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         // very same time and revision, or step. Invalidate before dispatch.
         e.clearPreview();
         e.lastFrame.reset();
+        e.framePoints.clear();
         e.reply = e.session->dispatch(ps::wire::Reader(data, length));
         if (e.reply.data.size() > ps::TraciSession::maxMessage - 4)
             throw std::runtime_error("response too large");
@@ -243,7 +245,9 @@ extern "C" const char* psim2_publish_network_policy(const char* path, const char
             draft.swap(preload.ready);
         }
         ps::updates::Preview retired;
+        const auto version = e.sim.net.version;
         e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get(), &retired);
+        if (version != e.sim.net.version) e.framePoints.clear();
         if (e.cleanup) e.cleanup->offer(retired);
         *result = e.receipt.c_str();
     });
@@ -270,7 +274,7 @@ static void encodeVehicle(const ps::Sim& s, int v, ps::wire::Writer& out) {
     out.unsigned64(s.frameSegments[v]);
     out.real(p.x);
     out.real(p.y);
-    out.real(ps::traciVehicleAngle(s, v));
+    out.real(ps::traciVehicleAngle(s, v, &p));
     out.real(k.speed);
     out.real(k.pos);
     const std::string_view lane = parked ? std::string_view{} : std::string_view(s.net.lanes[k.lane].id);
@@ -336,7 +340,7 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
         if (!old || old->time != key.time || old->revision != key.revision || old->epoch != key.epoch ||
                 old->clipped != key.clipped || old->bounds != key.bounds) {
             e.lastFrame.reset();
-            const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr);
+            const auto vehicles = s.fcdVehicles(bounds ? &window : nullptr, bounds ? &e.framePoints : nullptr);
             out.data.clear();
             out.unsigned64(s.now);
             out.unsigned64(s.net.version);

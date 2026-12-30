@@ -1961,30 +1961,45 @@ void Sim::vehicleDeparted(int v) {
     }
 }
 
-std::vector<int> Sim::fcdVehicles(const geom::Boundary* window) {
+std::vector<int> Sim::fcdVehicles(const geom::Boundary* window, std::vector<FramePoint>* points) {
     // Like SUMO, include vehicles parked at a stop, but never a teleport in transit.
     std::vector<int> vs(running.begin(), running.end());
     for (int v : transfer) {
         if (veh[v].status == VehStatus::PARKING) vs.push_back(v);
     }
     if (window) {
+        if (points && frameSegments.size() != veh.size())
+            throw std::logic_error("frame positions require initialized vehicle segments");
         // Match the scalar position, including parked vehicles. Avoid
         // sorting, computing headings or encoding names outside the view.
-        const auto inside = [&](int v) {
-            const auto p = visiblePosition(v);
+        const auto inside = [&](const Pos& p) {
             return window->xmin <= p.x && p.x <= window->xmax &&
                    window->ymin <= p.y && p.y <= window->ymax;
         };
-        if (pool.parallelEnabled() && vs.size() >= 1024) {
+        if (vs.size() >= 1024 && (pool.parallelEnabled() || points)) {
+            if (points) points->resize(vs.size());
             std::vector<char> visible(vs.size());
             pool.setTag(ThreadPool::T_OTHER);
-            pool.parallel_for(int(vs.size()), [&](int i) { visible[i] = inside(vs[i]); }, 64);
+            pool.parallel_for(int(vs.size()), [&](int i) {
+                const int v = vs[i];
+                if (!points) {
+                    visible[i] = inside(visiblePosition(v));
+                    return;
+                }
+                // The embedding session invalidates points on commands
+                // and full publications. A lane translation increments
+                // the segment only on the affected vehicle slots.
+                auto& sample = (*points)[i];
+                if (sample.slot != v || sample.segment != frameSegments[v])
+                    sample = {v, frameSegments[v], visiblePosition(v)};
+                visible[i] = inside(sample.point);
+            }, 64);
             size_t count = 0;
             for (size_t i = 0; i < vs.size(); ++i)
                 if (visible[i]) vs[count++] = vs[i];
             vs.resize(count);
         } else {
-            vs.erase(std::remove_if(vs.begin(), vs.end(), [&](int v) { return !inside(v); }), vs.end());
+            vs.erase(std::remove_if(vs.begin(), vs.end(), [&](int v) { return !inside(visiblePosition(v)); }), vs.end());
         }
     }
     const auto byId = [&](int a, int b) { return veh[a].id < veh[b].id; };
