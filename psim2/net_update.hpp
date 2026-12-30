@@ -136,6 +136,7 @@ struct Prepared {
     // intermediate edges if a connected detour is validated now.
     std::map<int, std::vector<int>> removedAhead;
     void prepare(const Sim& live, const NetworkRequest& request, ThreadPool& workers, NetworkDraft* draft = nullptr);
+    void observeNewSlots(const Sim& live);
     void commit(Sim& live, NetworkUpdates& state) noexcept;
     bool matches(const Sim& live, const NetworkRequest& request) const;
     bool reusable() const { return !previewText.empty(); }
@@ -147,7 +148,8 @@ private:
     bool previewOccupied = false;
 };
 
-// Invalidate before a mutating command or an observation that creates frame counters.
+// Invalidate before a mutating command. Newly observed slots must
+// also have their projection recorded in the retained plan.
 using Preview = std::unique_ptr<Prepared>;
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
                     NetworkDraft* draft = nullptr, Preview* retired = nullptr);

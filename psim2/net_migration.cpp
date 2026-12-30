@@ -1707,6 +1707,19 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     checkBodies(live, *this, workers);
 }
 
+// A first vehicle frame may be requested between preview and commit.
+// The projected cars already exist. Extend the observer counters once,
+// retaining every break computed for previously observed slots.
+void Prepared::observeNewSlots(const Sim& live) {
+    if (unchanged || !speedChanges.empty()) return;  // commit keeps live slots
+    require(next.veh.size() == live.veh.size(), "stale preview vehicle slots");
+    const auto first = next.frameSegments.size();
+    next.frameSegments.resize(live.frameSegments.size());
+    for (int v : next.running) {
+        if (size_t(v) >= first && migrated(live, next, v)) next.breakVehicleFrame(v);
+    }
+}
+
 void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
     // No parsing, lookup, allocation, worker dispatch or callbacks below.
     using std::swap;

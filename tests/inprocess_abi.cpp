@@ -173,15 +173,26 @@ void checkQueueMigration(const std::string& prefix) {
         require(replies.find("head displacement exceeds") != std::string::npos &&
                 replies.find("v119\"") != std::string::npos, "incorrect first rejected vehicle");
         require(before.rows == frame(2000, 0, nullptr, count).rows, "failed edit changed traffic");
+        const auto checkpointFile = prefix + "queues.xml.gz";
+        checkpoint(tc::CMD_SAVE_SIMSTATE, checkpointFile);
+        checkpoint(tc::CMD_LOAD_SIMSTATE, checkpointFile);
+        uint64_t ticket = 0;
+        check(psim2_reserve_network(&ticket));
+        check(psim2_build_network(ticket, moved.c_str()));
         check(psim2_publish_network_policy(moved.c_str(), "", 0, 1, 1, 2, 0, 1, &result));
         receipt(result, "preview");
         replies += result;
+        const auto observed = frame(2000, 0, nullptr, count);
+        require(observed.epoch != before.epoch && observed.rows == before.rows, "initial view after rewind");
         check(psim2_publish_network_policy(moved.c_str(), "", 0, 0, 1, 2, 0, 1, &result));
         receipt(result, "published");
+        require(std::string(result).find("\"preloaded\":true") != std::string::npos, "first frame lost preview");
         replies += result;
         require(std::string(result).find("\"changedHeadCount\":1280") != std::string::npos, "incomplete queue");
         advance(4);
         const auto after = frame(4000, 1, nullptr, count);
+        wire::Reader first(after.rows);
+        require(first.integer() >= 0 && read64(first) == 1, "first projection lost its segment");
         check(psim2_finish());
         return std::make_pair(replies, after.rows);
     };

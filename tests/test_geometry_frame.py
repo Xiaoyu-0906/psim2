@@ -23,8 +23,44 @@ def exercise():
     sim.start(["sumo", "-n", "base.xml", "-r", "trips.xml", "--threads", 4])
     try:
         sim.simulationStep(1)
+        sim.simulation.saveState("unobserved.xml.gz")
+        # The first frame can arrive after, not before, a preview.
+        # A clipped view still starts tracking every slot.
+        shifted = road().replace("0,0 100,0", "0,1 100,1")
+        request = dict(networkXML=shifted, expectedRevision=0, construction=True)
+        with ThreadPoolExecutor(1) as pool:
+            sim.precompileNetwork(shifted, executor=pool, native=True).result(timeout=10)
+            assert sim.publishNetwork(**request, dryRun=True)["preloaded"]
+            empty = sim.getVehicleFrame(bounds=(-200, -200, -190, -190))
+            assert not empty.vehicles
+            start = sim.getVehicleFrame().vehicles[0]
+            result = sim.publishNetwork(**request)
+            assert result["status"] == "published" and result.get("preloaded"), "first frame lost preview"
+            projected = sim.getVehicleFrame().vehicles[0]
+            assert projected.slot == start.slot and projected.segment == start.segment + 1
+            assert projected.y == 1. and start.y == 0.
+        sim.simulation.loadState("unobserved.xml.gz")
+        # Extend a nonempty counter vector after a client adds a vehicle.
+        # An already observed slot must not receive a second increment.
+        sim.getVehicleFrame()
+        for rev, dy in enumerate((.5, 0.)):
+            assert sim.setLaneOffsets({"a_0": (0, dy)}, expectedRevision=rev)["status"] == "published"
+        sim.route.add("again", ["a", "b"])
+        sim.vehicle.add("added", "again", typeID="car", depart="now", departPos="60", departSpeed="1")
+        sim.simulationStep(2)
+        with ThreadPoolExecutor(1) as pool:
+            sim.precompileNetwork(shifted, executor=pool, native=True).result(timeout=10)
+            request["expectedRevision"] = 2
+            assert sim.publishNetwork(**request, dryRun=True)["preloaded"]
+            slots = sim.getVehicleFrame()
+            assert {v.id: v.segment for v in slots.vehicles} == {"one": 2, "added": 0}
+            assert sim.getVehicleFrame() == slots
+            assert sim.publishNetwork(**request)["preloaded"]
+            assert {v.id: v.segment for v in sim.getVehicleFrame().vehicles} == {"one": 3, "added": 1}
+        sim.simulation.loadState("unobserved.xml.gz")
         baseline = sim.getLaneGeometry()
         first = sim.getVehicleFrame()
+        assert first.epoch != empty.epoch
         assert baseline[:4] == (first.timeMs, first.revision, first.epoch, 0) and not baseline.lanes
         with ThreadPoolExecutor(1) as pool:
             with case.assertRaises(FatalTraCIError):

@@ -198,28 +198,38 @@ extern "C" const char* psim2_start(int count, const char* const* args) noexcept 
     });
 }
 
-// Inspect the complete packet. A lane shape query can precede a rewind
-// or a same-clock edit. Only the lane map reads below are exempt from
-// invalidation. Link queries and subscriptions can touch runtime state.
-static bool readsLaneMap(ps::wire::Reader commands) {
+// These scalar view queries in TraciSession::get use existing state.
+// In particular this excludes link decisions and subscription changes.
+static bool viewField(int domain, int field) {
+    using namespace ps::tc;
+    if (domain == CMD_GET_SIM_VARIABLE)
+        return field == VAR_TIME || field == VAR_TIME_STEP || field == VAR_DELTA_T;
+    if (domain == CMD_GET_LANE_VARIABLE)
+        return field == TRACI_ID_LIST || field == ID_COUNT || field == VAR_SHAPE ||
+               field == VAR_LENGTH || field == VAR_MAXSPEED || field == LANE_EDGE_ID ||
+               field == LANE_ALLOWED || field == LANE_DISALLOWED || field == LANE_LINK_NUMBER;
+    if (domain == CMD_GET_TL_VARIABLE)
+        return field == TRACI_ID_LIST || field == ID_COUNT || field == TL_RED_YELLOW_GREEN_STATE ||
+               field == TL_CURRENT_PHASE || field == TL_CURRENT_PROGRAM || field == TL_PHASE_DURATION ||
+               field == TL_NEXT_SWITCH || field == TL_SPENT_DURATION || field == VAR_NAME;
+    if (domain == CMD_GET_VEHICLE_VARIABLE)
+        return field == TRACI_ID_LIST || field == ID_COUNT || field == VAR_SPEED || field == VAR_POSITION ||
+               field == VAR_ANGLE || field == VAR_ROAD_ID || field == VAR_LANE_ID || field == VAR_LANE_INDEX ||
+               field == VAR_LANEPOSITION || field == VAR_TYPE || field == VAR_LENGTH;
+    return false;
+}
+
+// A read can precede a rewind or same-clock edit in the same packet.
+// Require every command to have just a field and an object ID.
+static bool readsView(ps::wire::Reader commands) {
     if (!commands.left() || commands.left() > ps::TraciSession::maxMessage - 4) return false;
     while (commands.left()) {
         auto body = commands.command();
-        if (body.byte() != ps::tc::CMD_GET_LANE_VARIABLE || !body.left()) return false;
-        switch (body.byte()) {
-            case ps::tc::TRACI_ID_LIST:
-            case ps::tc::ID_COUNT:
-            case ps::tc::VAR_SHAPE:
-            case ps::tc::VAR_LENGTH:
-            case ps::tc::VAR_MAXSPEED:
-            case ps::tc::LANE_EDGE_ID:
-            case ps::tc::LANE_ALLOWED:
-            case ps::tc::LANE_DISALLOWED:
-            case ps::tc::LANE_LINK_NUMBER:
-                break;
-            default:
-                return false;
-        }
+        if (body.left() < 6) return false;
+        const int domain = body.byte();
+        if (!viewField(domain, body.byte())) return false;
+        const int length = body.integer();
+        if (length < 0 || size_t(length) != body.left()) return false;
     }
     return true;
 }
@@ -232,7 +242,7 @@ extern "C" const char* psim2_exchange(const uint8_t* data, size_t length, const 
         // A command can change vehicle state, load a checkpoint at the
         // very same time and revision, or step. Invalidate before dispatch.
         const ps::wire::Reader commands(data, length);
-        if ((e.preview || e.lastFrame || !e.framePoints.empty()) && !readsLaneMap(commands)) {
+        if ((e.preview || e.lastFrame || !e.framePoints.empty()) && !readsView(commands)) {
             e.clearPreview();
             e.lastFrame.reset();
             e.framePoints.clear();
@@ -404,12 +414,15 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
                 throw std::runtime_error("invalid vehicle frame bounds");
         }
         auto& s = e.sim;
-        // A frame never advances the clock or sends a TraCI command.
-        // The first observation can allocate continuity counters not in
-        // the staged graph. Later full and clipped reads are read-only.
-        if (!s.frameEpoch || s.frameSegments.size() != s.veh.size()) e.clearPreview();
+        if (s.frameSegments.size() != s.veh.size()) {
+            // First observation, or a new client vehicle. On failure
+            // never leave a plan whose counters lag the live slots.
+            auto plan = std::move(e.preview);
+            s.frameSegments.resize(s.veh.size());
+            if (plan) plan->observeNewSlots(s);
+            e.preview = std::move(plan);
+        }
         if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
-        s.frameSegments.resize(s.veh.size());
         auto& out = e.vehicleReply;
         const Episode::FrameKey key{s.now, s.net.version, s.frameEpoch, bounds != nullptr,
             bounds ? std::array<double, 4>{bounds[0], bounds[1], bounds[2], bounds[3]} : std::array<double, 4>{}};

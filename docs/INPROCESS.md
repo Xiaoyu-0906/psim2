@@ -151,9 +151,9 @@ The header occupies 28 bytes. Each row prefix occupies 64 bytes,
 followed by the UTF-8 vehicle, lane and type IDs, without terminators.
 The native adapter retains a single encoded reply for immediate repeated
 reads. A different window, clock, epoch or network revision requires
-a new reply. TraCI commands outside the lane map reads below, including
-a same-time vehicle edit, invalidate the reply. Large filters and encodings can use the simulation
-workers. They join before the owner receives the bytes.
+a new reply. TraCI commands outside the view queries below, including
+a same-time vehicle edit, invalidate the reply. Large filters and encodings
+can use the simulation workers. They join before the owner receives the bytes.
 
 For large views the adapter keeps one XY point per visible vehicle
 between commands. It still tests each point against the requested
@@ -203,10 +203,23 @@ points. The local set alone cannot describe a structural replacement.
 A map query never advances the simulation.
 
 These queries keep any prepared preview, vehicle reply and position
-cache. A TraCI packet also keeps them if every command is a lane
-`getIDList`, `getIDCount`, `getShape`, `getLength`, `getMaxSpeed`,
-`getEdgeID`, `getAllowed`, `getDisallowed` or `getLinkNumber`.
-All other packets still invalidate before dispatch.
+cache. This includes the first vehicle observation after a rewind.
+For that first frame, the engine also records the projected change of
+each newly observed vehicle in the draft, including slots outside the
+selected view. Existing segment counters retain their values.
+
+An embedded TraCI packet keeps the preview and frame caches when
+**every** command is a scalar query below, without extra arguments.
+
+| Domain | View queries |
+|---|---|
+| Simulation | Time, time step in milliseconds and step length |
+| Lane | IDs, count, shape, length, max speed, edge ID, allowed and disallowed classes, number of outgoing links |
+| Vehicle | IDs, count, speed, position, angle, road ID, lane ID, lane index, lane position, type ID and length |
+| Traffic light | IDs, count, state, phase index, program ID, phase duration, next switch, spent duration and phase name |
+
+All other packets invalidate before dispatch. Use
+`discardNetworkPreparation()` to explicitly abandon a draft.
 
 `getLaneGeometryBytes(lanes=None)` returns an owned byte string.
 The C entry point `psim2_lane_geometry` returns the same bytes in

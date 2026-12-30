@@ -47,7 +47,8 @@ for clients that decode rows outside Python.
 [getLaneGeometry](docs/INPROCESS.md#reading-the-live-map) returns selected
 lane polylines or the current set of locally edited shapes. Match its
 epoch and revision to the vehicle frame before drawing. Reading these
-shapes between preview and commit keeps the prepared road graph.
+shapes, traffic frames and the documented view queries between preview
+and commit keeps the prepared road graph.
 [Native FCD](docs/ENVIRONMENT.md#recording-trajectories) supports a
 recording window and a separate log of discontinuities. Use
 `--fcd-edit-events` for transfers and road changes together. The optional
