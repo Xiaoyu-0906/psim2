@@ -244,7 +244,7 @@ def check_program(tid, pid, phases):
 
 
 def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=False, additional_limits=None, begin=0,
-            detectors=None, type_groups=None):
+            detectors=None, type_groups=None, *, network_context=None):
     """used_edges: set of normal edge ids routes use (None = keep everything).
     tls_override: traffic light programs loaded after the net (additional files), id -> (attrs, phases, params);
     the last loaded program of a traffic light is the active one (MSTLLogicControl::TLSLogicVariants::addLogic).
@@ -318,6 +318,12 @@ def convert(net_path, out_path, used_edges=None, tls_override=None, no_internal=
 
     overrides = list(tls_override.items() if isinstance(tls_override, dict) else (tls_override or []))
     loops = signal_loops([p for group in programs.values() for p in group.values()] + [p for _, p in overrides], detectors)
+    if network_context is not None and (overrides or loops or additional_limits or type_groups):
+        # A later replacement must use the exact external rules of this
+        # episode, even when the source was a temporary expanded include.
+        # Only detectors used by signal programs belong to the network.
+        network_context.update(tls_override=overrides, detectors=loops, additional_limits=additional_limits,
+                               type_groups=type_groups)
     if used_edges is None:
         # NLHandler::openJunction drops internal junctions together with the via lanes.
         keep_junctions = {k for k, j in junctions.items() if not (no_internal and j.get("type") == "internal")}

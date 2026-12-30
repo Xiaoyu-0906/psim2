@@ -488,7 +488,7 @@ def parse_rerouter(el):
     return (dict(el.attrib), intervals)
 
 
-def main(argv=None, *, quiet=False):
+def main(argv=None, *, quiet=False, network_context=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("net")
     ap.add_argument("routes")
@@ -1554,7 +1554,7 @@ def main(argv=None, *, quiet=False):
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
     full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
     info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin,
-                            detectors, type_dists)
+                            detectors, type_dists, network_context=network_context)
     with open(a.out, "w") as out:
         out.write("STEP %g\n" % a.step)
         if a.report_loads:

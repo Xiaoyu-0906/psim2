@@ -376,22 +376,34 @@ def measurement_args(definitions, occupied):
     return ["--measurement-file", str(path.resolve())]
 
 
-def cached_scene(net, routes, additional, flags, weights):
+def cached_scene(net, routes, additional, flags, weights, network_context=None):
     files = [(name, HERE / name) for name in ("psim2scen.py", "psim2net.py", "mapmatch.py", "sumo_launcher.py", "sumo_check.py")]
     for role, group in (("network", net), ("route", routes), ("additional", additional), ("weight", weights)):
         names = ([group] if role == "network" else group.split(",")) if group else []
         files.extend((role, Path(path)) for path in names)
     # Include file roles, list order, compression and conversion flags. Paths alone are not cache identities.
-    key = digest(files, flags)
+    identity = [flags, "network-context"] if network_context is not None else flags
+    key = digest(files, identity)
     cache = cache_directory()
     scene = cache / (key + ".psim2")
+    context = cache / (key + ".context")
     messages = cache / (key + ".messages")  # what the conversion had to say is worth repeating with every run
-    if scene.is_file():
+
+    def available():
+        if not scene.is_file():
+            return False
+        if network_context is not None:
+            if not context.is_file():
+                return False
+            network_context.update(json.loads(context.read_text(encoding="utf-8")))
         sys.stderr.write(messages.read_text() if messages.is_file() else "")
+        return True
+
+    if available():
         return scene.resolve()
     with (cache / (key + ".lock")).open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not scene.is_file():
+        if not available():
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 target = Path(tmp) / "scene"
                 args = [net, routes, str(target), "--full-net", *flags]
@@ -402,18 +414,20 @@ def cached_scene(net, routes, additional, flags, weights):
                 said = io.StringIO()
                 try:
                     with redirect_stderr(said):
-                        psim2scen.main(args, quiet=True)
+                        psim2scen.main(args, quiet=True, network_context=network_context)
                 except (ValueError, KeyError, IndexError, OSError, ET.ParseError) as err:
                     raise ValueError(f"Converting network '{net}', routes '{routes}', additional '{additional}': {err}") from err
                 finally:
                     sys.stderr.write(said.getvalue())
-                if key != digest(files, flags):
+                if key != digest(files, identity):
                     raise ValueError("An input changed during conversion. Retry with stable inputs.")
                 (Path(tmp) / "messages").write_text(said.getvalue())
                 os.replace(Path(tmp) / "messages", messages)
+                if network_context is not None:
+                    staged = Path(tmp) / "context"
+                    staged.write_text(json.dumps(network_context, allow_nan=False), encoding="utf-8")
+                    os.replace(staged, context)
                 os.replace(target, scene)
-        else:
-            sys.stderr.write(messages.read_text() if messages.is_file() else "")
     return scene.resolve()
 
 
@@ -478,17 +492,18 @@ def apply_output_prefix(v, prefix):
         raise ValueError("Each SUMO XML output must have its own filename.")
 
 
-def candidate_network(path, *, no_internal=False, begin=0):
+def candidate_network(path, *, no_internal=False, begin=0, network_context=None):
     """Compile only the network section, never substitute the original demand."""
     files = [("converter", HERE / "psim2net.py"), ("network", Path(path))]
-    flags = [no_internal, begin]
+    flags = [no_internal, begin, network_context]
     key = digest(files, flags)
     output = cache_directory() / (key + ".network")
     if not output.is_file():
         with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
             target = Path(tmp) / "network"
             try:
-                psim2scen.psim2net.convert(str(path), str(target), no_internal=no_internal, begin=begin)
+                psim2scen.psim2net.convert(str(path), str(target), no_internal=no_internal, begin=begin,
+                                          **(network_context or {}))
             except (KeyError, IndexError, ET.ParseError) as err:
                 raise ValueError(f"Converting candidate '{path}': {err}") from err
             if digest(files, flags) != key:
@@ -665,14 +680,15 @@ def prepare(argv, resources=None, *, embedded=False, network_options=None):
     for error in option_errors(v):
         raise ValueError(error)
     conversion = dict(no_internal=v.get("no-internal-links") == "true", begin=float(v.get("begin", 0)))
-    if network_options is not None:
-        network_options.update(conversion)
     if embedded and "psim2.net-updates" in v:
         raise ValueError("Scheduled network updates require batch mode. Use publishNetwork in process.")
     originals = v.get("additional-files", "").split(",")
     with sumo_check.expanded_additional(v.get("additional-files")) as files:
         v["additional-files"] = files
-        return prepare_scene(v, prefix, engine, flags, resources, conversion, originals, embedded=embedded)
+        result = prepare_scene(v, prefix, engine, flags, resources, conversion, originals, embedded=embedded)
+    if network_options is not None:
+        network_options.update(conversion)
+    return result
 
 
 def add_default_measurements(v, definitions):
@@ -688,10 +704,7 @@ def prepare_scene(v, prefix, engine, flags, resources, conversion, originals, *,
     definitions = check_additional_files(v.get("additional-files"), v.get("psim2.allow-unsupported") == "true",
                                          v.get("no-warnings") == "true", prefix)
     occupied = add_default_measurements(v, definitions)
-    if "psim2.net-updates" in v:
-        schedule, receipt, rows = network_schedule(v, definitions, originals)
-        engine.extend(["--psim2.net-updates", candidate_schedule(schedule, rows, conversion),
-                       "--psim2.net-receipts", str(receipt)])
+    plan = network_schedule(v, definitions, originals) if "psim2.net-updates" in v else None
     engine.extend(measurement_args(definitions, occupied))
     for name in ("begin", "end"):
         if name in v:
@@ -723,8 +736,15 @@ def prepare_scene(v, prefix, engine, flags, resources, conversion, originals, *,
             raise ValueError(f"TraCI listen on 127.0.0.1:{port}: {err}") from err
         listener.set_inheritable(True)
         engine += ["--listen-fd", str(listener.fileno())]
+    context = {} if embedded or plan else None
     scene = cached_scene(v["net-file"], v.get("route-files", ""), v.get("additional-files", ""),
-                         flags, v.get("weight-files", ""))
+                         flags, v.get("weight-files", ""), context)
+    if context:
+        conversion["network_context"] = context
+    if plan:
+        schedule, receipt, rows = plan
+        engine.extend(["--psim2.net-updates", candidate_schedule(schedule, rows, conversion),
+                       "--psim2.net-receipts", str(receipt)])
     return [str(scene), *engine]
 
 

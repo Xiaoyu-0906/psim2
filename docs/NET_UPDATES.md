@@ -47,7 +47,19 @@ The launcher compiles each distinct candidate XML path once while preparing
 a run. A preview and a later publication naming the same file use the same
 version. New launches and separate in-process calls check content again,
 even if the file size and modification time did not change.
+
+Both launcher schedules and in-process replacements use the initial
+episode's additional signal programs, signal detector bindings,
+vehicle type groups and road type speed restrictions. The conversion
+cache includes those rules. This applies even if an include was expanded
+into a temporary file or an additional file later changed on disk.
+Supply a replacement of the **base** network. Do not duplicate a program
+already defined by an additional file. Start a new episode to change
+these external definitions.
+
 The native executable takes a network-only file from `psim2net.py`.
+When preparing native inputs directly, supply the matching external
+rules during conversion.
 For the native equivalent, use the candidate above with these commands.
 
 ```sh
