@@ -208,6 +208,7 @@ python tests/rail_regress.py psim2/psim2
 python -m unittest discover -s tests -p 'test_movement_events.py'
 make -C psim2 -j4 inprocess
 python -m unittest discover -s tests -p 'test_traci_vehicle.py'
+make -C psim2 check-network
 python -m unittest discover -s tests -p 'test_net*.py'
 python -m unittest discover -s tests -p 'test_speed_state.py'
 python -m unittest discover -s tests -p 'test_fcd_clock.py'

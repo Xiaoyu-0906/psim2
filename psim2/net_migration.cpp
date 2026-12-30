@@ -167,6 +167,11 @@ struct Correspondence {
         require(lanes.at(i) >= 0, "no replacement for occupied or referenced lane " + old.lanes[i].id);
         return lanes[i];
     }
+    int previousLink(int i) const {
+        if (i < 0 || links.at(i) < 0) return -1;
+        const int lane = old.links[i].laneBefore;
+        return changed.count(old.edges[old.lanes[lane].edge].to) ? -1 : links[i];
+    }
     int edge(int i) const {
         require(edges.at(i) >= 0, "removed edge still referenced by demand: " + old.edges[i].id);
         return edges[i];
@@ -692,19 +697,24 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
                 m.net.lanes[l].edge == s.routes.at(x.route).at(stop.routeIdx), "affected stop " + x.id);
         stop.lane = l;
     }
-    // Cleared records are step scratch, not trip history. No stale link can
-    // enter an action plan: only one-step action clocks are supported.
     x.oldLane = x.jcPassed = -1;
     x.enteredNormal.clear();
-    x.lf.clear();
-    x.nextDriveItem = 0;
+    // removeApproaches walks this reverse index, including a client
+    // removal before the next step. The one-step clock guarantees a new
+    // movement plan before execution. Invalidate any altered junction.
+    if (active) {
+        for (auto& item : x.lf) item.link = m.previousLink(item.link);
+    } else {
+        x.lf.clear();
+        x.nextDriveItem = 0;
+    }
     if (!rebindLaneChoices(live, m, v, x)) {
         x.bestLanes.clear();
         x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
         x.currentLaneInBestLanes = 0;
     }
-    x.haveStoppedFor = x.haveStoppedFor < 0 ? -1 : m.links.at(x.haveStoppedFor);
-    x.actionHaveStoppedFor = x.haveStoppedFor;
+    x.haveStoppedFor = m.previousLink(x.haveStoppedFor);
+    x.actionHaveStoppedFor = m.previousLink(x.actionHaveStoppedFor);
     // A teleport can re-enter on a sibling lane and keep the detector
     // reminders of the virtual lane until it exits. Never erase that alias.
     auto reminder = [&](int old) {
@@ -1120,13 +1130,18 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request) {
     s.laneParkingAreas.resize(nl);
     // An empty outer vector is the hasRerouters() sentinel.
     s.approaching.resize(s.net.links.size());
-    // A second request at the very same boundary still has to see the
-    // promises made before the first request. The next plan rebuilds them.
+    // The next plan reads the previous registrations before replacing them.
+    // At a merge leaderInfo treats an unknown foe as passing. A known
+    // waiting foe must therefore survive too. Changed junctions have no
+    // outstanding commitments (guardCommitments) and must re-plan.
     for (size_t i = 0; i < live.approaching.size(); ++i) {
-        if (m.links[i] < 0) continue;
-        auto& target = s.approaching[m.links[i]];
+        if (live.approaching[i].empty()) continue;
+        const int link = m.previousLink(int(i));
+        if (link < 0) continue;
+        auto& target = s.approaching[link];
         for (auto a : live.approaching[i]) {
-            if (live.veh[a.veh].status != VehStatus::RUNNING || !a.willPass) continue;
+            if (live.veh[a.veh].status != VehStatus::RUNNING) continue;
+            if (!a.willPass && a.lane >= 0 && m.lanes.at(a.lane) < 0) continue;
             a.lane = m.lane(a.lane);
             target.push_back(a);
         }

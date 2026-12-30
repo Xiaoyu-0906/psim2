@@ -306,6 +306,13 @@ or moving such a vehicle still fails. The engine filters distant pairs by the bo
 actual outlines before testing body overlap in two dimensions. A bridge can
 therefore lead to a conservative refusal.
 
+A vehicle approaching a merge can be committed to cross or known to
+be waiting. Both registrations survive at an unchanged junction. The
+first plan after publication reads them before it computes the next set.
+Removing a vehicle at that boundary also removes its registrations.
+A changed junction drops obsolete waiting requests after the commitment
+and stopping-distance checks.
+
 The engine preserves the current lane choice when the rest of the route,
 its junctions and all the stored continuations survive unchanged. This
 includes which of two equally good lanes a driver previously selected.
@@ -430,6 +437,7 @@ Build both targets and run from the checkout with the pinned client installed.
 
 ```sh
 make -C psim2 -j4 all inprocess
+make -C psim2 check-network
 python3 -m unittest discover -s tests -p 'test_net*.py' -v
 python3 -m unittest discover -s tests -p 'test_speed_state.py' -v
 python3 -m unittest discover -s tests -p 'test_preview_reuse.py' -v

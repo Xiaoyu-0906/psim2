@@ -80,6 +80,8 @@ jobs:
                   sys.exit(f"{name}: thread counts produced different hashes {digests}")
               print(f"{name} {count} records {digests[0]}")
           PY
+      - name: Check junction registrations and removal after road renumbering
+        run: make -C psim2 check-network
       - name: Exercise live edits with forced parallelism
         run: python3 tests/test_runtime_edits.py -v
       - name: Railway regressions

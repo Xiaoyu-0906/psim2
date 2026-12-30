@@ -53,6 +53,16 @@ psim2-tsan: $(TSANOBJ)
 psim2-debug: $(SRC) $(wildcard *.hpp *.inc) Makefile
 	$(CXX) -O0 -g -std=c++17 -fsanitize=address,undefined -pthread -o $@ $(SRC) -lz -lexpat
 
+# Link the regression against the same objects as the simulator.
+build/network_approaches: ../tests/network_approaches.cpp $(filter-out build/main.o,$(OBJ))
+	$(CXX) $(CXXFLAGS) -pthread -I. -o $@ $^ -lz -lexpat
+
+.PHONY: check-network
+check-network: build/network_approaches
+	@set -eu; work=$$(mktemp -d "$${TMPDIR:-/tmp}/psim2-check.XXXXXXXX"); \
+	trap 'rm -rf -- "$$work"' EXIT; \
+	(cd "$$work"; "$(CURDIR)/$<" "$(CURDIR)/../examples/grid3x3/scene.psim2")
+
 # GCC and Clang write one dependency file alongside each object. Keep
 # executable, shared-library and sanitizer dependencies separate. Refresh
 # objects left by a previous build system even if their timestamps are newer.
