@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed demand
+
+- Read `probabilities` on vehicle type distributions, combine repeated members and validate weights. Keep the earlier `probs` spelling as a fallback.
+- Replay type draws in the SUMO loader's order for supported fixed demand under `--psim2.sumo-order`. Keep the existing sampler in ordinary parallel runs.
+
 ### Runtime road edits and trajectory output
 
 - Run fixed-time [WAUT schedules](docs/ROAD_CONTROL.md#time-of-day-programs) across live graph changes. Record actual color and program transitions with `SaveTLSSwitchStates`. Preserve these clocks and pending lane restorations in native checkpoint format 10.

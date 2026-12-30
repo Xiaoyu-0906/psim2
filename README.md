@@ -144,6 +144,22 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 
 ## Agreement with SUMO
 
+For fixed vehicle demand, `--psim2.sumo-order` also follows SUMO 1.28's
+order of vehicle-type draws. The converter records when routes are read,
+including look-ahead into independent files and flow definitions that
+consume a draw before any vehicle leaves. New scenes store the ordering
+in `TYPEORDER` rows. The engine uses the run's seed, so a cached scene can
+be used with different seeds. Native users select `--sumo-order` and
+`--sumo-seed` (default 23423).
+
+This path requires fixed speed factors, unscaled demand, explicit vehicles
+or pre-expanded fixed flows, with no person demand, triggered vehicles or
+route distributions. The ordinary parallel mode and scenes without this
+ordering retain the per-vehicle sampler. Reconvert XML to obtain the new
+metadata. Keep the original scene for existing checkpoint fingerprints.
+Use `probabilities` on `vTypeDistribution`. The previous `probs` spelling
+is accepted if the SUMO attribute is absent.
+
 The stochastic comparisons measure distributions across runs. Fixed-demand comparisons also check individual vehicles. Equal seed numbers do not synchronize the two random generators, so each run counts as one sample and the two engines are compared as independent groups. [statcheck](tools/statcheck/README.md) reports psim2 minus SUMO with a Welch 95% interval. A measure counts as equivalent when its 90% interval lies strictly inside ±max(one SUMO sample standard deviation, 1% of the absolute SUMO mean), with the margin estimated from the observed runs. Constants that are identical in both engines are counted separately.
 
 The Bologna "joined" scenario from the [DLR sumo-scenarios repository](https://github.com/DLR-TS/sumo-scenarios) ran with seeds 1201–1230 on each engine for 4,200 simulated seconds. All 16 network measures (including trip duration, departure delay, waiting time, time loss, arrivals and unfinished traffic) and all 11 trip duration quantiles were identical or equivalent.

@@ -7,6 +7,8 @@
 // changing, insertion, teleport/parking transfers.
 #include <cfloat>
 #include <numeric>
+#include <random>
+#include <optional>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -179,7 +181,7 @@ private:
 };
 }  // namespace
 
-void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
+void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double typeDraw) {
     // The trailing fields of older formats are optional. Check the required prefix before indexing.
     static const std::unordered_map<std::string, size_t> required = {
         {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
@@ -272,9 +274,14 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
         // TYPEDIST id type prob type prob ...
         if (tok.size() % 2) throw std::runtime_error("missing type probability");
         std::vector<std::pair<int, double>>& d = typeDists[tok[1]];
+        double total = 0;
         for (size_t i = 2; i + 1 < tok.size(); i += 2) {
-            d.push_back({sceneId(typeIdx, tok[i], "type"), sceneNumber(tok[i + 1])});
+            const double weight = sceneNumber(tok[i + 1], "type probability");
+            if (weight < 0) throw std::runtime_error("negative type probability");
+            total += weight;
+            d.push_back({sceneId(typeIdx, tok[i], "type"), weight});
         }
+        if (!(total > 0 && std::isfinite(total))) throw std::runtime_error("invalid type probability sum");
     } else if (k == "RSC") {
         railConstraintLines.push_back(tok);
         if (net.escapedTLS) {
@@ -428,7 +435,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line) {
     } else if (k == "RRCYCLE") {
         routePeriods[sceneId(routeIdx, tok[1], "route")] = TIME2STEPS(sceneNumber(tok[2]));
     } else if (k == "VEH") {
-        parseVehicleLine(tok);
+        parseVehicleLine(tok, typeDraw);
     } else if (k == "FLOW") {
         parseFlowLine(tok);
     } else if (k == "STOP") {
@@ -471,6 +478,10 @@ void Sim::load(const std::string& file) {
     }
     veh.reserve(nVeh);
     kin.reserve(nVeh);
+    // SUMO 1.28 MSRouteHandler::myParsingRNG is independent of the
+    // worker streams. Store draws by file slot, never by thread order.
+    std::optional<std::mt19937> typeStream;
+    std::vector<double> typeDraws;
     in.rewind();
     size_t lineNumber = 0;
     std::vector<std::string> tok;
@@ -485,12 +496,30 @@ void Sim::load(const std::string& file) {
             continue;
         }
         try {
-            loadRecord(tok, lineNumber);
+            if (tok[0] == "TYPEORDER") {
+                if (!opt.sumoOrder) continue;
+                if (!veh.empty() || tok.size() == 1) throw std::runtime_error("expected type draws before vehicles");
+                if (!typeStream) {
+                    typeStream.emplace(opt.sumoSeed);
+                    typeDraws.assign(nVeh, -1);
+                }
+                for (size_t j = 1; j < tok.size(); ++j) {
+                    const double draw = double((*typeStream)()) / 4294967296.0;
+                    if (tok[j] == "-") continue;  // flow definition or preloaded future departure
+                    const size_t index = sceneInteger<size_t>(tok[j], "type draw vehicle slot");
+                    if (index >= nVeh || typeDraws[index] >= 0) throw std::runtime_error("invalid or duplicate type draw slot");
+                    typeDraws[index] = draw;
+                }
+                continue;
+            }
+            const double draw = !typeDraws.empty() && tok[0] == "VEH" ? typeDraws.at(veh.size()) : -1;
+            loadRecord(tok, lineNumber, draw);
         } catch (const std::exception& e) {
             throw std::runtime_error(file + ":" + std::to_string(lineNumber) + ": " + tok[0] + " " +
                                      (tok.size() > 1 ? tok[1] + ": " : "") + e.what());
         }
     }
+    std::vector<double>().swap(typeDraws);
     if (net.edges.empty()) {
         throw std::runtime_error(file + ":" + std::to_string(std::max<size_t>(1, lineNumber)) + ": missing network EDGE records");
     }

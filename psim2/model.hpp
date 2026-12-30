@@ -1101,7 +1101,7 @@ public:
     explicit Sim(const Options& o) : opt(o), started(o), pool(o.threads, !o.embedded) {}
     ~Sim();
     void load(const std::string& file);
-    void loadRecord(const std::vector<std::string>& tok, size_t line);
+    void loadRecord(const std::vector<std::string>& tok, size_t line, double typeDraw = -1);
     void run();
     void beginRun();
     void saveState(const std::string& path);
@@ -1153,7 +1153,7 @@ public:
     std::unordered_map<std::string, std::vector<std::pair<int, double>>> routeDists;
     int resolveRoute(const std::string& id, uint64_t a, uint64_t b) const;
     int resolveType(const std::string& id, uint64_t a, uint64_t b) const;
-    void parseVehicleLine(const std::vector<std::string>& tok);
+    void parseVehicleLine(const std::vector<std::string>& tok, double typeDraw);
     void parseFlowLine(const std::vector<std::string>& tok);
     void parseStopLine(const std::vector<std::string>& tok);
     void parseVehicleOptions(const std::vector<std::string>& tok);

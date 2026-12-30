@@ -194,10 +194,11 @@ int Sim::resolveRoute(const std::string& id, uint64_t a, uint64_t b) const {
     return drawFrom(it->second, rand01(opt.seed, a, b, RP_ROUTEDIST));
 }
 
-void Sim::parseVehicleLine(const std::vector<std::string>& tok) {
+void Sim::parseVehicleLine(const std::vector<std::string>& tok, double typeDraw) {
     Veh x;
     x.id = tok[1];
-    const int type = resolveType(tok[2], veh.size(), 0);
+    const int type = typeDraw < 0 ? resolveType(tok[2], veh.size(), 0)
+        : drawFrom(sceneId(typeDists, tok[2], "type distribution"), typeDraw);
     x.route = resolveRoute(tok[3], veh.size(), 0);
     if (tok[4] == "triggered" || tok[4] == "split") {
         x.departSplit = tok[4] == "split";

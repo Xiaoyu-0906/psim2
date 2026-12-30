@@ -3,6 +3,10 @@ psim2 v0.1-experimental
 psim2 is distributed under the Eclipse Public License 2.0. See LICENSE.
 
 This project adapts microscopic simulation algorithms from Eclipse SUMO 1.28.0.
+
+The optional order of type draws in tools/psim2scen.py, psim2/sim.cpp and
+psim2/demand.cpp follows MSRouteHandler, MSInsertionControl, RandomDistributor
+and RandHelper (Eclipse SUMO 1.28.0, DLR and contributors, EPL-2.0).
 Eclipse SUMO is copyright (C) 2001-2026 German Aerospace Center (DLR) and others.
 The C++ modules identify their upstream models, including MSVehicle, MSLane, MSVehicleTransfer,
 the car-following and lane-change models, pedestrian striping, rail signals,

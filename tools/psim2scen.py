@@ -15,6 +15,7 @@ the driver imperfection and the speed deviation of all types (sigma 0 and
 speeddev 0 give deterministic runs for step-by-step comparison with SUMO).
 """
 import argparse
+from itertools import islice
 import math
 import gzip
 import os
@@ -188,6 +189,14 @@ def keep_clear_time(value):
     return seconds
 
 
+def speed_distribution(t, speeddev_override):
+    defaults = CLASS_DEFAULTS[t.get("vClass", "passenger")]
+    if DEFAULT_SPEEDDEV is not None and t.get("speedDev") is None and t.get("speedFactor") is None:
+        defaults = dict(defaults, speedDev=DEFAULT_SPEEDDEV)
+    mean, dev, mn, mx = parse_speed_factor(t, defaults)
+    return mean, dev if speeddev_override is None else speeddev_override, mn, mx
+
+
 def type_line(t, sigma_override, speeddev_override):
     vclass = t.get("vClass", "passenger")
     d = CLASS_DEFAULTS[vclass]
@@ -210,13 +219,9 @@ def type_line(t, sigma_override, speeddev_override):
         default_emergency = vals["decel"]
     emerg = float(t.get("emergencyDecel", max(vals["decel"], float(default_emergency))))
     apparent = float(t["apparentDecel"]) if t.get("apparentDecel") else vals["decel"]
-    if DEFAULT_SPEEDDEV is not None and t.get("speedDev") is None and t.get("speedFactor") is None:
-        d = dict(d, speedDev=DEFAULT_SPEEDDEV)
-    mean, dev, mn, mx = parse_speed_factor(t, d)
+    mean, dev, mn, mx = speed_distribution(t, speeddev_override)
     if sigma_override is not None:
         vals["sigma"] = sigma_override
-    if speeddev_override is not None:
-        dev = speeddev_override
     cfm = t.get("carFollowModel", DEFAULT_CF_MODEL)
     if cfm not in CF_MODELS:
         raise ValueError("car-following model %s not supported (type %s)" % (cfm, t["id"]))
@@ -363,7 +368,7 @@ def unsupported_device(el):
     return name[1] if sumo_bool(el.get("value", "false")) else None
 
 
-def load_schedule(sources, begin, step, ahead):
+def load_schedule(sources, begin, step, ahead, type_reads=None, keep_ranks=True):
     """SUMORouteLoaderControl::loadNext for independent demand files.
 
     Each source retains its own cursor. The first record past the horizon is
@@ -387,8 +392,11 @@ def load_schedule(sources, begin, step, ahead):
             while cursors[i] < len(records):
                 depart, original, copies, nv, np = records[cursors[i]]
                 cursors[i] += 1
-                for j in range(copies):
-                    ranks[original + j] = rank + j
+                if type_reads is not None and original in type_reads:
+                    type_reads[original] = (now, rank)
+                if keep_ranks:
+                    for j in range(copies):
+                        ranks[original + j] = rank + j
                 rank += copies
                 vehicles += nv
                 people += np
@@ -402,6 +410,34 @@ def load_schedule(sources, begin, step, ahead):
         trigger = min(following)
         now += (trigger - now + interval - 1) // interval * interval
         limit = max(now, trigger + advance)
+
+
+def type_draw_order(vehicles, type_dists, type_reads, flow_of, begin, step):
+    """Parsing RNG events in SUMO's order. A flow definition consumes
+    one draw before its first departure. It can be in the read-ahead
+    window even when no vehicle from that flow enters this run.
+    """
+    loaded = {stamp: "-" for stamp in type_reads.values() if stamp is not None}
+    for i, v in enumerate(vehicles):
+        if v[3] in type_dists and v[2] not in flow_of:
+            loaded[type_reads[v[1]]] = str(i)
+    # Registration at a step precedes all due flows. The vehicles are
+    # already in departure order, so stream them without a second sort.
+    begin_ms, interval = time2steps(begin), time2steps(step)
+    definitions = iter(sorted(loaded))
+    pending = next(definitions, None)
+    for i, v in enumerate(vehicles):
+        if v[2] not in flow_of or v[3] not in type_dists:
+            continue
+        due = begin_ms - ((begin_ms - time2steps(v[0])) // interval) * interval
+        while pending is not None and pending[0] <= due:
+            yield loaded[pending]
+            pending = next(definitions, None)
+        yield str(i)
+    if pending is not None:
+        yield loaded[pending]
+    for stamp in definitions:
+        yield loaded[stamp]
 
 
 # Explicit attributes in SUMO 1.28 SUMOVehicleParameter.h. A resolved
@@ -749,10 +785,13 @@ def main(argv=None, *, quiet=False, network_context=None):
     veh_poslat = {}  # vehicle / flow id -> [VOPT keys of departPosLat / arrivalPosLat]
     full_route_of = {}  # vehicle id -> the whole route of a vehicle with arrivalEdge
     preferences = []  # PREFERENCE lines (routing preferences of routing types)
+    has_distributions = False
     for path in sources:
         with open_xml(path) as f:
             for ev, el in ET.iterparse(f):
-                if el.tag in ("busStop", "trainStop", "parkingArea", "containerStop", "chargingStation"):
+                if el.tag == "vTypeDistribution":
+                    has_distributions = True
+                elif el.tag in ("busStop", "trainStop", "parkingArea", "containerStop", "chargingStation"):
                     stop_lanes[el.get("id")] = el.get("lane")
                     el.clear()
                 elif el.tag == "taz":
@@ -768,12 +807,13 @@ def main(argv=None, *, quiet=False, network_context=None):
                     el.clear()
     load_sources = []
     track_loads = len(route_files) > 1 or a.report_loads
+    type_reads = {} if has_distributions else None
     flow_orders = {}
 
     def register(depart, first, copies, nv=0, np=0):
         # Additional files are read in full. Lines and triggered departures
         # do not move the file's read horizon (registerLastDepart).
-        if track_loads and (depart is None or depart >= a.begin):
+        if (track_loads or has_distributions) and (depart is None or depart >= a.begin):
             stamp = None if direct or el.get("line") or depart is None else time2steps(depart)
             load_sources[-1].append((stamp, first, copies, nv, np))
 
@@ -835,18 +875,34 @@ def main(argv=None, *, quiet=False, network_context=None):
                 if el.tag == "vTypeDistribution":
                     # MSRouteHandler::openVehicleTypeDistribution / closeVehicleType: nested types with their
                     # probability, or the ids of types (or distributions) with the given probabilities
-                    members = [(c.get("id"), float(c.get("probability", "1"))) for c in el.findall("vType")]
+                    name = el.get("id")
+                    if name in type_dists or (name in types and types[name] is not builtins.get(name)):
+                        raise ValueError(f"Another vehicle type (or distribution) with the id '{name}' exists.")
+                    members = []
                     if el.get("vTypes"):
-                        probs = [float(x) for x in el.get("probs", "").split()]
+                        # SUMO_ATTR_PROBS is spelled "probabilities" in SUMO XML.
+                        # Keep the old psim2 spelling for existing scenarios.
+                        probs = [float(x) for x in el.get("probabilities", el.get("probs", "")).split()]
                         for i, tid in enumerate(el.get("vTypes").split()):
                             if tid in type_dists:
                                 sub = type_dists[tid]
                                 total = sum(p for _, p in sub)
                                 f = (probs[i] if i < len(probs) else 1.) / total
                                 members += [(t, f * p) for t, p in sub]
-                            else:
+                            elif tid in types:
                                 members.append((tid, probs[i] if i < len(probs) else float(types[tid].get("probability", "1"))))
-                    type_dists[el.get("id")] = members
+                            else:
+                                raise ValueError(f"Unknown vtype '{tid}' in distribution '{name}'.")
+                    members.extend((c.get("id"), float(c.get("probability", "1"))) for c in el.findall("vType"))
+                    weights = {}
+                    for tid, weight in members:
+                        if not math.isfinite(weight) or weight < 0:
+                            raise ValueError(f"Invalid weight in vehicle type distribution '{name}'.")
+                        weights[tid] = weights.get(tid, 0.) + weight
+                    total = sum(weights.values())
+                    if not math.isfinite(total) or not total:
+                        raise ValueError(f"Vehicle type distribution '{name}' is empty.")
+                    type_dists[name] = list(weights.items())
                     el.clear()
                     continue
                 if el.tag == "vType":
@@ -1185,7 +1241,9 @@ def main(argv=None, *, quiet=False, network_context=None):
                         loaded[0] += 1
                         quota = scaling_quota(frac, int(loaded[0] / frac) if frac > 1 else loaded[0] - 1)
                         # Keep pre-read vehicles even beyond --end in the count only.
-                        if track_loads:
+                        if track_loads or has_distributions:
+                            if common[0] in type_dists:
+                                type_reads[order] = None
                             register(None if not quota or el.get("id") in triggered_vehicles else depart,
                                      order, quota, nv=max(1, quota))
                         for i in range(quota):
@@ -1262,6 +1320,10 @@ def main(argv=None, *, quiet=False, network_context=None):
                             # original end clock, even after scaling changes the offset.
                             if number is None:
                                 number = max(0, -(-(end_ms - begin_ms) // offset_ms))
+                            # closeFlow returns before looking up a vehicle type
+                            # when all repetitions precede the simulation.
+                            if skipped < number and common[0] in type_dists:
+                                type_reads[flow_orders[el.get("id")]] = None
                             limit = number
                             if frac != 1:
                                 if skipped >= number or frac <= 0:
@@ -1295,8 +1357,8 @@ def main(argv=None, *, quiet=False, network_context=None):
     if step_ms <= 0:
         raise ValueError("step length must round to at least one millisecond")
     batches, ranks = [], {}
-    if track_loads:
-        batches, ranks = load_schedule(load_sources, a.begin, a.step, a.route_steps)
+    if track_loads or type_reads:
+        batches, ranks = load_schedule(load_sources, a.begin, a.step, a.route_steps, type_reads, track_loads)
     # Keep ranks positive. The engine reserves zero for explicit vehicles
     # and merges runtime-generated and pre-expanded flows in this order.
     flow_ranks = {fid: ranks.get(pos, pos) + 1 for fid, pos in flow_orders.items()}
@@ -1324,6 +1386,15 @@ def main(argv=None, *, quiet=False, network_context=None):
                         used_types.add("DEFAULT_VEHTYPE")
                     if "bicycle" in modes:
                         used_types.add("DEFAULT_BIKETYPE")
+    # Preserve the counter-based sampler when other parsing draws can be
+    # interleaved, or when the demand itself is generated at runtime.
+    draws = iter(())
+    if type_reads and not (route_dists or persons or flows or triggered_vehicles) and a.scale == 1:
+        demand_types = (used_types - type_dists.keys()) | {
+            m for d in used_types & type_dists.keys() for m, _ in type_dists[d]}
+        if all(float(types[t].get("scale", "1")) == 1 and speed_distribution(types[t], a.speeddev)[1] == 0
+               for t in demand_types):
+            draws = type_draw_order(vehicles, type_dists, type_reads, flow_of, a.begin, a.step)
     # A filter may refer to a distribution even if every vehicle names a concrete type.
     if a.interactive_demand:
         used_types.add("DEFAULT_VEHTYPE")
@@ -1585,6 +1656,8 @@ def main(argv=None, *, quiet=False, network_context=None):
             out.write(type_line(types[t], a.sigma, a.speeddev))
         for d in used_dists:
             out.write("TYPEDIST %s %s\n" % (d, " ".join("%s %r" % (m, p) for m, p in type_dists[d])))
+        while block := list(islice(draws, 256)):
+            out.write("TYPEORDER " + " ".join(block) + "\n")
         with open(netfile) as nf:
             for line in nf:
                 out.write(line)
