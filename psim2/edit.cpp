@@ -18,6 +18,48 @@
 
 namespace ps {
 
+// Edge-entry, type-only subset of SUMO 1.28 MSCalibrator. The interval
+// list is immutable scene data. Current vehicle types are checkpointed
+// in Kin, and the original scene fingerprint protects the intervals.
+void Sim::addTypeInterval(const std::vector<std::string>& row) {
+    if (row.size() != 6) throw std::runtime_error("expected TYPECAL edge fromType toType beginMs endMs");
+    const auto& edge = net.edges.at(sceneId(net.edgeIdx, row[1], "calibrator edge"));
+    if (!edge.isNormal() || edge.lanes.size() != 1 || edge.bidi >= 0 || opt.laneChangeDuration > 0 ||
+            opt.lateralResolution > 0 || isRailway(net.lanes.at(edge.lanes.front()).permissions))
+        throw std::runtime_error("type calibration requires a discrete single-lane road");
+    TypeInterval rule{sceneId(typeIdx, row[2], "source type"), sceneId(typeIdx, row[3], "target type"),
+                      sceneInteger<Time>(row[4], "calibrator begin"), sceneInteger<Time>(row[5], "calibrator end")};
+    const auto& a = types.at(rule.from);
+    const auto& b = types.at(rule.to);
+    if (a.cfm != CFM::KRAUSS || b.cfm != a.cfm || a.vclass != b.vclass || a.length != b.length ||
+            a.minGap != b.minGap || a.width != b.width || a.actionStepLength != b.actionStepLength ||
+            a.speedFactorDev != 0 || b.speedFactorDev != 0 || a.speedFactorMean != b.speedFactorMean ||
+            a.startupDelay != 0 || b.startupDelay != 0 || cfNeedsVars(a) || cfNeedsVars(b))
+        throw std::runtime_error("type calibration requires compatible fixed-speed-factor Krauss types");
+    auto& rules = typeCalibration[edge.id];
+    if (rule.begin < 0 || rule.end > TIME_MAX || rule.end <= rule.begin ||
+            (!rules.empty() && (rules.back().end > rule.begin || rules.back().from != rule.from)))
+        throw std::runtime_error("invalid or overlapping type calibration intervals");
+    rules.push_back(rule);
+}
+
+void Sim::applyTypeInterval(int v, int lane) {
+    // SUMO activates intervals in its end-of-step event queue. Entry
+    // notifications in this step therefore see the preceding clock.
+    if (step == 0) return;
+    const auto& edge = net.edges.at(net.lanes.at(lane).edge);
+    const auto entry = typeCalibration.find(edge.id);
+    if (entry == typeCalibration.end()) return;
+    const Time previous = now - DELTA_T;
+    const auto& rules = entry->second;
+    const auto rule = std::upper_bound(rules.begin(), rules.end(), previous,
+        [](Time t, const TypeInterval& r) { return t < r.end; });
+    if (rule == rules.end() || previous < rule->begin || kin[v].type != rule->from) return;
+    kin[v].type = rule->to;
+    // The normal insertion path will refresh these bounds on departure.
+    if (veh[v].status != VehStatus::PENDING) vehicleDeparted(v);
+}
+
 SVCPermissions updates::classMask(const std::string& list) {
     if (list == "none") {
         return 0;

@@ -12,7 +12,7 @@ import psim2scen as scene
 DEMAND = set("person personFlow container containerFlow flow route routeDistribution trip vType vTypeDistribution vehicle".split())
 ADDITIONAL = DEMAND | set("""
     busStop chargingStation containerStop deadlock parkingArea preference railSignalConstraints
-    rerouter taz tlLogic tlLogics trainStop type variableSpeedSign edgeData laneData e1Detector inductionLoop
+    calibrator rerouter taz tlLogic tlLogics trainStop type variableSpeedSign edgeData laneData e1Detector inductionLoop
 """.split())
 PRESENTATION = {"location", "metadata", "poi", "poly"}
 JUNCTIONS = set("""
@@ -113,6 +113,10 @@ class Report:
         self.controlled = []
         self.detectors = {}
         self.lane_lengths = {}
+        self.edge_lanes = Counter()
+        self.calibration_types = {}
+        self.calibration_edges = {}
+        self.calibration_ids = set()
         self.measurements = []
         self.prefix = ""
 
@@ -160,6 +164,22 @@ class Report:
             with scene.open_xml(str(path)) as f:
                 for event, el in ET.iterparse(f, events=("start", "end")):
                     if event == "end":
+                        if len(stack) >= 2 and stack[-2].tag == "calibrator":
+                            stack.pop()
+                            continue
+                        if role == "additional-files" and el.tag == "calibrator":
+                            try:
+                                rules = scene.type_calibrator(el)
+                                if not rules:
+                                    raise ValueError("expected an edge calibrator that changes vehicle types only")
+                                scene.check_calibration_types(rules, self.calibration_types)
+                                name, edge = el.get("id"), el.get("edge")
+                                if name in self.calibration_ids or edge in self.calibration_edges:
+                                    raise ValueError("duplicate type calibrator ID or edge")
+                                self.calibration_edges[edge] = path
+                                self.calibration_ids.add(name)
+                            except (ValueError, TypeError) as exc:
+                                self.add("additional element", "calibrator", path, str(exc))
                         if logic is not None:
                             if el is not logic:
                                 stack.pop()
@@ -192,6 +212,8 @@ class Report:
                     if role == "net-file":
                         if tag == "lane" and el.get("id"):
                             self.lane_lengths[el.get("id")] = el.get("length", "")
+                            if parent == "edge" and stack[-2].get("function", "normal") == "normal":
+                                self.edge_lanes[stack[-2].get("id")] += 1
                         if tag == "edge" and el.get("id"):
                             self.edges.add(el.get("id"))
                         if tag == "junction" and el.get("type") not in JUNCTIONS:
@@ -224,6 +246,8 @@ class Report:
                             self.add("triggered flow", tag, path, "expected a fixed number")
                     if tag == "vType":
                         self.vehicle_type(el, path)
+                        if role == "additional-files" and parent != "vTypeDistribution":
+                            self.calibration_types[el.get("id")] = dict(el.attrib)
                     elif parent == "vType" and tag != "param":
                         model = tag.removeprefix("carFollowing-")
                         if not tag.startswith("carFollowing-") or model not in scene.CF_MODELS:
@@ -270,6 +294,9 @@ class Report:
         # Resolve references only after all included files have been read.
         # Generated actuator loops remain the engine's responsibility.
         net = scene.psim2net
+        for edge, source in self.calibration_edges.items():
+            if self.edge_lanes[edge] != 1:
+                self.add("additional element", "calibrator", source, f"expected single-lane road '{edge}'")
         for program, source in self.controlled:
             try:
                 used = net.signal_loops([program], self.detectors)
@@ -312,6 +339,9 @@ class Report:
                 if name:
                     self.scan(base / name, role, launcher)
         self.check_observations()
+        if self.calibration_edges and (float(v.get("lateral-resolution", -1)) > 0 or
+                                       scene.time2steps(float(v.get("lanechange.duration", 0))) > 0):
+            self.add("additional element", "calibrator", origin, "type calibration requires discrete lane changes")
         for source, path in self.program_sources:
             for key in ([source] if source else self.signals):
                 if key not in self.signals or self.signals[key].startswith("rail_"):

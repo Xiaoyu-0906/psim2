@@ -48,7 +48,8 @@ Its href and detector files resolve from the declaring directory. Nested
 includes are bounded to 64 files per chain. Cyclic references fail. The cache
 uses expanded content. Route-file includes remain unsupported.
 [Fixed-time WAUT switching](ROAD_CONTROL.md#time-of-day-programs) can use
-bindings in later files. Calibrators change demand, and vaporizers remove vehicles.
+bindings in later files. [Type calibration](ROAD_CONTROL.md#type-calibration)
+can change a vehicle on entry. Other calibrators can change demand and vaporizers remove vehicles.
 Ignoring them can change both volumes and travel times. A calibrator's rate
 target is never added to ordinary demand by the converter. An explicit
 `has.taxi.device=true` requires dispatch and fails in strict mode. Allowing

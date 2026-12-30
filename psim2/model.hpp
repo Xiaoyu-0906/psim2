@@ -1149,6 +1149,12 @@ public:
     // MSNet::myNamedStoppingPlaces: (category, name) -> stopping places in load order
     std::map<std::pair<char, std::string>, std::vector<int>> namedStops;
     std::unordered_map<std::string, int> typeIdx, routeIdx;
+    struct TypeInterval { int from, to; Time begin, end; };
+    // Static scene definitions. Stable edge IDs survive publications.
+    // The scene fixes type indices. The current type lives in each Kin.
+    std::map<std::string, std::vector<TypeInterval>> typeCalibration;
+    void addTypeInterval(const std::vector<std::string>& row);
+    void applyTypeInterval(int vehicle, int lane);
     // demand (demand.cpp)
     std::vector<FlowDef> flows;
     int lastFlow = -1;  // STOP lines after a FLOW belong to it

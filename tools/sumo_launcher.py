@@ -217,7 +217,7 @@ LOOP_TAGS = {"e1Detector", "inductionLoop"}
 UNWRITTEN_OUTPUTS = {"e2Detector", "laneAreaDetector", "e3Detector",
                      "entryExitDetector", "instantInductionLoop", "routeProbe",
                      "vTypeProbe", "timedEvent"}
-IGNORED_INPUTS = {"calibrator", "vaporizer", "include"}
+IGNORED_INPUTS = {"vaporizer", "include"}
 
 
 MEAN_KEYS = set("id file period freq begin end excludeEmpty withInternal minSamples maxTraveltime vTypes "
@@ -302,8 +302,13 @@ def check_additional_files(files, allow, quiet, prefix=""):
         with psim2scen.open_xml(path) as src:
             events = ET.iterparse(src, events=("start", "end"))
             _, root = next(events)
+            calibrator = None
             for event, element in events:
+                if event == "start" and element.tag == "calibrator":
+                    calibrator = element
                 if event == "end":
+                    if calibrator is not None and element is not calibrator:
+                        continue
                     target = element.get("dest" if element.tag == "timedEvent" else "file")
                     if element.tag in LOOP_TAGS or ((save_program(element) or element.tag in ("edgeData", "laneData"))
                                                     and target not in ("NUL", "nul", "/dev/null")):
@@ -317,6 +322,10 @@ def check_additional_files(files, allow, quiet, prefix=""):
                     # SUMO discards output written to NUL.
                     elif element.tag in UNWRITTEN_OUTPUTS and target not in (None, "", "NUL", "nul", "/dev/null"):
                         outputs[element.tag] += 1
+                    elif element.tag == "calibrator":
+                        if not psim2scen.type_calibrator(element):
+                            inputs[element.tag] += 1
+                        calibrator = None
                     elif element.tag in IGNORED_INPUTS:
                         inputs[element.tag] += 1
                     elif element.tag == "WAUT":

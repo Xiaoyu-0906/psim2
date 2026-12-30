@@ -1545,6 +1545,13 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     }
     require(!live.sublane, "continuous lane changes or sublanes");
     checkScope(live, s.net);
+    for (const auto& item : live.typeCalibration) {
+        const auto found = s.net.edgeIdx.find(item.first);
+        require(found != s.net.edgeIdx.end(), "missing type calibrator edge ", item.first);
+        const auto& target = s.net.edges.at(found->second);
+        require(target.isNormal() && target.lanes.size() == 1 && target.bidi < 0 &&
+                !isRailway(s.net.lanes.at(target.lanes.front()).permissions), "changed type calibrator edge ", item.first);
+    }
     preserveRoadStops(live, s, m);
     preserveSignals(live, s, m);
     preserveMeasurements(live, *this, m);

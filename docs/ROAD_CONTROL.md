@@ -61,6 +61,42 @@ WAUT, duplicate bindings, reordered switch times and combination with
 `--tls.all-off`. The example illustrates program timing. The engine does
 not add clearance phases between plans.
 
+## Type calibration
+
+On a single-lane road, an additional file can change a vehicle's
+driving parameters when it enters the edge. This example applies to
+vehicles of type `approach` entering `A1B1`. Declare both types before
+the calibrator. Use the source type for selected trips in your demand.
+
+```xml
+<additional>
+    <vType id="approach" carFollowModel="Krauss" speedDev="0" accel="1" decel="2"/>
+    <vType id="crossing" carFollowModel="Krauss" speedDev="0" accel="2" decel="3"/>
+    <calibrator id="entry" edge="A1B1" pos="0" vTypes="approach">
+        <flow begin="2" end="6" type="crossing"/>
+    </calibrator>
+</additional>
+```
+
+The interval test uses the previous step's clock. SUMO activates
+these rules at the end of a step. With one-second steps starting at
+zero, the example changes entries at 3, 4, 5 and 6 seconds. Vehicles
+already on the edge retain their type. The change persists after
+leaving it. The rule does not insert, remove or relocate vehicles.
+The source scene fixes the rules across restarts. A graph replacement
+must retain the controlled road under the same ID.
+
+Use at most one such calibrator per edge. Supply one source type,
+`pos="0"` and ordered, non-overlapping intervals containing only
+`begin`, `end` and `type`. Both types must use stateless Krauss with
+the same class, length, width, minimum gap, fixed speed factor and
+action interval. This subset excludes sublanes, continuous lane
+changes, bidirectional roads, rail, local undo, type distributions,
+volume and speed targets, custom frequencies and calibrator output.
+Use `--psim2.check-json` to check input references and unsupported
+declarations. Native `TYPECAL` records use milliseconds for the two
+interval boundaries.
+
 ## Delay-based signals
 
 Set `type="delay_based"` on an active `tlLogic`. The controller samples each

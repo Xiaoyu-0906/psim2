@@ -266,6 +266,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
         k.shadowLane = -1;
         k.shadowFurther.clear();
     }
+    if (!typeCalibration.empty() && x.status != VehStatus::TELEPORTING) applyTypeInterval(v, lane);
     if (x.status == VehStatus::PENDING) {
         vehicleDeparted(v);
         x.prevSpeed = speed;

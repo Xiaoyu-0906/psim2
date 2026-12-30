@@ -108,6 +108,7 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
         }
         if (sensors.active()) sensors.crossing(*this, v, k.lane, Crossing::Enter);
         x.teleportLoopLane = k.lane;
+        if (!typeCalibration.empty()) applyTypeInterval(v, k.lane);
         loopNotifyEnterNow(v, k.lane);
         if (railActive) {
             trackerEnter(v, k.lane);  // enterLaneAtMove(teleporting): activateReminders(NOTIFICATION_TELEPORT)
@@ -643,6 +644,7 @@ void Sim::checkTransfers() {
             }
             if (sensors.active()) sensors.crossing(*this, v, kin[v].lane, Crossing::Enter);
             x.teleportLoopLane = kin[v].lane;
+            if (!typeCalibration.empty()) applyTypeInterval(v, kin[v].lane);
             loopNotifyEnterNow(v, kin[v].lane);
             if (railActive) {
                 trackerEnter(v, kin[v].lane);

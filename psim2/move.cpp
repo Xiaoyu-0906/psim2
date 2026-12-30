@@ -1430,7 +1430,7 @@ void Sim::executeMove(int v, std::vector<DetEvent>& det, std::vector<StopEvent>&
     // No further pushes into passedLanes before all reminders have run.
     const int* entered = passedLanes.data() + firstEntry;
     const int nEntered = static_cast<int>(passedLanes.size() - firstEntry);
-    if (edFile) {
+    if (edFile || !typeCalibration.empty()) {
         x.enteredNormal.clear();
         for (int i = 0; i < nEntered; ++i) {
             if (!isInternal(entered[i])) x.enteredNormal.push_back(entered[i]);

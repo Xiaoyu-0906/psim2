@@ -197,6 +197,57 @@ def speed_distribution(t, speeddev_override):
     return mean, dev if speeddev_override is None else speeddev_override, mn, mx
 
 
+def type_calibrator(node):
+    """Recognize edge entry rules only. Never treat target rates as demand."""
+    def stamp(value):
+        if len(value.split(":")) > 4:
+            raise ValueError("invalid type calibrator time")
+        seconds = parse_time(value)
+        if not 0 <= seconds <= 9e15:
+            raise ValueError("type calibrator time outside range")
+        return time2steps(seconds)
+
+    if (set(node.attrib) - {"id", "edge", "pos", "vTypes"} or not len(node)
+            or any(f.tag != "flow" or len(f) or set(f.attrib) != {"type", "begin", "end"} for f in node)):
+        return None
+    sources = node.get("vTypes", "").split()
+    if len(sources) != 1 or float(node.get("pos", "0")) != 0:
+        return None
+    edge, name = node.get("edge"), node.get("id")
+    rules = []
+    for flow in node:
+        target = flow.get("type")
+        if target == "DEFAULT_VEHTYPE":
+            return None  # SUMO leaves the type unchanged for this special value
+        for key in (edge, name, sources[0], target):
+            if not key or any(c.isspace() for c in key):
+                raise ValueError("invalid type calibrator ID or reference")
+        begin, end = stamp(flow.get("begin")), stamp(flow.get("end"))
+        if begin >= end or (rules and rules[-1][-1] > begin):
+            raise ValueError(f"invalid or overlapping type intervals in calibrator '{name}'")
+        rules.append((edge, sources[0], target, begin, end))
+    return rules
+
+
+def check_calibration_types(rules, types, speeddev=None):
+    def signature(name):
+        if name not in types:
+            raise ValueError(f"type calibrator requires an earlier concrete type '{name}'")
+        t = types[name]
+        cls = t.get("vClass", "passenger")
+        if cls not in CLASS_DEFAULTS or t.get("carFollowModel", DEFAULT_CF_MODEL) != "Krauss":
+            raise ValueError("type calibration requires Krauss types")
+        mean, dev, _, _ = speed_distribution(t, speeddev)
+        if dev or float(t.get("startupDelay", 0)) or "sigmaStep" in t:
+            raise ValueError("type calibration requires fixed speed factors and stateless Krauss types")
+        dims = tuple(float(t.get(k, CLASS_DEFAULTS[cls][k])) for k in ("length", "width", "minGap"))
+        return cls, dims, mean, float(t.get("actionStepLength", 0))
+
+    for _, source, target, _, _ in rules:
+        if signature(source) != signature(target):
+            raise ValueError("type calibration requires compatible geometry, class, speed factor and action interval")
+
+
 def type_line(t, sigma_override, speeddev_override):
     vclass = t.get("vClass", "passenger")
     d = CLASS_DEFAULTS[vclass]
@@ -628,6 +679,8 @@ def main(argv=None, *, quiet=False, network_context=None):
     rerouter_ids = set()
     measurement_types = set()
     speed_signs = []     # (id, lanes, ["time:speed"])
+    calibrations = {}
+    calibration_ids = set()
     anon = 0
     order = 0
     loaded = [0]  # MSVehicleControl::myLoadedVehNo
@@ -848,8 +901,25 @@ def main(argv=None, *, quiet=False, network_context=None):
                         raise ValueError(message)
                     print("Warning: " + message, file=sys.stderr)
                     warned_devices.add(device)
-                # An ignored calibrator's flow is a target rate, never an independent demand source.
                 if parent is not None and parent.tag == "calibrator":
+                    continue  # inspect nested flows together, outside the demand parser
+                if el.tag == "calibrator":
+                    rules = type_calibrator(el) if direct else None
+                    if rules:
+                        edge, name = el.get("edge"), el.get("id")
+                        if edge in calibrations or name in calibration_ids:
+                            raise ValueError(f"duplicate type calibrator '{name}' or edge '{edge}'")
+                        try:
+                            check_calibration_types(rules, types, a.speeddev)
+                        except ValueError as error:
+                            if a.unsupported_devices == "reject":
+                                raise
+                            if a.unsupported_devices == "warn":
+                                print(f"Warning: skipping calibrator '{name}': {error}", file=sys.stderr)
+                            el.clear()
+                            continue
+                        calibration_ids.add(name)
+                        calibrations[edge] = rules
                     el.clear()
                     continue
                 if el.tag == "access" and (parent is None or parent.tag not in (
@@ -1423,6 +1493,9 @@ def main(argv=None, *, quiet=False, network_context=None):
                 and v.get("carFollowModel", DEFAULT_CF_MODEL) in CF_MODELS
                 and lane_change_model(v) not in UNSUPPORTED_LC_MODELS):
             used_types.add(k)
+    for rules in calibrations.values():
+        for _, source, target, _, _ in rules:
+            used_types.update((source, target))
     used_dists = sorted(t for t in used_types | measurement_types if t in type_dists)
     used_types = sorted({t for t in used_types if t not in type_dists} | {m for d in used_dists for m, _ in type_dists[d]})
     from sumo_check import ANNOTATIONS, TYPE_ATTRIBUTES  # (sumo_check imports this module)
@@ -1648,7 +1721,8 @@ def main(argv=None, *, quiet=False, network_context=None):
 
     netfile = a.out + ".net.tmp"
     # routing may use any edge (and the router breaks ties by the edge order of the full network)
-    full = a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs) or bool(schedules.bindings)
+    full = (a.full_net or a.routing or bool(trips) or bool(rerouters) or bool(speed_signs)
+            or bool(calibrations) or bool(schedules.bindings))
     info = psim2net.convert(a.net, netfile, None if full else used_edges, tls_override, a.no_internal_links, speed_limits, a.begin,
                             detectors, type_dists, network_context=network_context, schedules=schedules)
     with open(a.out, "w") as out:
@@ -1684,6 +1758,9 @@ def main(argv=None, *, quiet=False, network_context=None):
                 out.write(line)
         os.remove(netfile)
         schedules.write(out)
+        for rules in calibrations.values():
+            for rule in rules:
+                out.write("TYPECAL %s %s %s %d %d\n" % rule)
         for line in weight_lines:
             out.write(line)
         used_zones = {z for zs in veh_zones.values() for z in zs.values()}

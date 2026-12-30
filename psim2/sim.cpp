@@ -184,7 +184,7 @@ private:
 void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double typeDraw) {
     // The trailing fields of older formats are optional. Check the required prefix before indexing.
     static const std::unordered_map<std::string, size_t> required = {
-        {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
+        {"STEP",2}, {"TYPE",3}, {"CFTYPE",3}, {"TYPECAL",6}, {"TAZ",4}, {"WEIGHT",5}, {"PREFERENCE",5},
         {"TYPEDIST",4}, {"RSC",7}, {"DEADLOCK",2}, {"RAILTYPE",3}, {"BUSSTOP",6}, {"BSPARAM",4},
         {"BSACCESS",6}, {"VDEFAULTS",3}, {"PTSCHED",8}, {"PARKINGAREA",14}, {"PASPACE",4},
         {"ROUTE",3}, {"ROUTESTOP",3}, {"VEH",9}, {"FLOW",15}, {"STOP",6}, {"VOPT",3}, {"REROUTER",7},
@@ -209,7 +209,9 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double ty
         }
     }
     const std::string& k = tok[0];
-    if (k == "WAUT") {
+    if (k == "TYPECAL") {
+        addTypeInterval(tok);
+    } else if (k == "WAUT") {
         loadProgramSchedule(tok);
     } else if (k == "TLAREA") {
         loadSignalArea(tok);
@@ -1228,6 +1230,14 @@ void Sim::executeMovements() {
         executeOrdered(*this, order, execLane);
     } else {
         pool.parallel_for(n, execLane, 2);
+    }
+    // Vehicle type is read by other movement tasks. Apply all the
+    // recorded normal-lane entries only after those tasks have joined.
+    if (!typeCalibration.empty()) {
+        for (int v : running) {
+            for (int lane : veh[v].enteredNormal) applyTypeInterval(v, lane);
+            if (!edFile) veh[v].enteredNormal.clear();
+        }
     }
     // Collect rare TraCI warnings on workers, but emit in stable order after the join.
     if (!brakeWarnings.empty()) {

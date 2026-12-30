@@ -15,9 +15,10 @@ def options_document():
             "`--meso-lane-queue` has no effect on microscopic lanes. `--mesosim` remains unsupported. Options that "
             "request a log or report psim2 does not write are accepted with a warning unless `--no-warnings` "
             "is set. Additional files that request unsupported detector, probe or timed-event output, "
-            "or that contain calibrators, unbound WAUTs or vaporizers, require "
+            "or that contain unsupported calibrators, unbound WAUTs or vaporizers, require "
             "`--psim2.allow-unsupported` to continue without them. "
             "See [time-of-day programs](ROAD_CONTROL.md#time-of-day-programs) for supported WAUT bindings. "
+            "See [type calibration](ROAD_CONTROL.md#type-calibration) for supported entry rules. "
             "See [Static checks and XML outputs](SUMO_OUTPUTS.md) for restrictions including deterministic "
             "statistics, discrete lane changes and additional file includes. See [checkpoints](STATE.md) for state option limits.", "",
             "Discrete lane changes produce only a change event. As in SUMO, "
