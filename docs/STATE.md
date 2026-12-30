@@ -130,6 +130,13 @@ repeated assignments such as 2, 8, 2 m/s.
 
 ## Construction and combined rules
 
+Revision 14 adds pending `reshape` and `dryReshape` operations and the
+original curves of reshaped lanes. Both shapes must have the same
+endpoints and the restored projection must agree with the current
+curve. The same lane cannot also have an active translation. Once
+all such edits and pending operations are gone, older formats are
+selected according to the remaining state.
+
 Revision 13 stores pending `offsets` and `dryOffsets` requests and the
 original points and XY shifts for each translated lane. Restore checks
 the saved shape against those points and shifts. Once all shifts are

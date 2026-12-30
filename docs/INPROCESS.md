@@ -180,6 +180,10 @@ Use `psim2_lane_rules` to set speed and permission arrays in one call.
 `psim2_lane_offsets` takes an array of XY pairs in the same order as
 the lane IDs. See [translating lanes in place](NET_UPDATES.md#translating-lanes-in-place)
 for absolute offsets, clipping, displacement bounds and restoration.
+`psim2_lane_shapes` takes one vertex count per lane and the total count
+of XY pairs in one flat buffer. Use a count of zero for a lane to
+restore it. The total must equal the sum of the per-lane counts.
+See [reshaping a lane](NET_UPDATES.md#reshaping-a-lane-between-fixed-endpoints).
 `psim2_publish_network_policy` accepts a construction flag. Older entry
 points always use the strict policy. For optional preloading, call
 `psim2_reserve_network` on the owner and pass the ticket and the compiled

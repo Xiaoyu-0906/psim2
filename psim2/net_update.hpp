@@ -20,16 +20,20 @@ struct NetworkRequest {
     std::vector<std::pair<std::string, double>> limits;
     std::vector<std::pair<std::string, std::string>> permissions;
     std::vector<std::pair<std::string, Pos>> offsets;
+    std::vector<std::pair<std::string, Shape>> shapes;  // empty target restores the original
     std::vector<std::string> restoreLanes;
     bool construction() const { return mode == "build" || mode == "dryBuild"; }
     bool isOffsets() const { return mode == "offsets" || mode == "dryOffsets"; }
+    bool isReshape() const { return mode == "reshape" || mode == "dryReshape"; }
+    bool isGeometry() const { return isOffsets() || isReshape(); }
     bool isRestore() const { return mode == "restore" || mode == "dryRestore"; }
     bool isRules() const { return mode == "rules" || mode == "dryRules"; }
     bool isAccess() const { return mode == "access" || mode == "dryAccess" || isRules(); }
     bool isLimits() const { return mode == "limits" || mode == "dryLimits" || isRules(); }
     bool preview() const {
         return mode == "dryRun" || mode == "dryBuild" || mode == "dryLimits" ||
-               mode == "dryAccess" || mode == "dryRestore" || mode == "dryRules" || mode == "dryOffsets";
+               mode == "dryAccess" || mode == "dryRestore" || mode == "dryRules" ||
+               mode == "dryOffsets" || mode == "dryReshape";
     }
 };
 
@@ -58,6 +62,7 @@ struct NetworkHistory {
     std::map<std::string, double> originalSpeed;
     std::map<std::string, SVCPermissions> originalPermissions;
     std::map<std::string, LaneOffset> laneOffsets;  // nonzero absolute shifts from the original shapes
+    std::map<std::string, Shape> originalShape;      // fixed-endpoint reshapes, disjoint from laneOffsets
     // Unordered pairs of stable vehicle slots already touching at a
     // construction boundary. Retire each pair at its first separation.
     ConstructionContacts constructionContacts;

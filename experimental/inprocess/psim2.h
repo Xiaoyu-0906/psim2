@@ -78,6 +78,11 @@ const char* psim2_lane_rules(long long base, int preview, size_t count, const ch
  * (x0, y0, x1, y1, ...). Zero restores the lane's original points. */
 const char* psim2_lane_offsets(long long base, int preview, size_t count, const char* const* ids,
                               const double* xy, double limit, const char** result) PSIM2_NOEXCEPT;
+/* One vertex count per lane. Zero restores the original curve.
+ * sum(sizes) == points. xy holds points consecutive absolute XY pairs. */
+const char* psim2_lane_shapes(long long base, int preview, size_t count, const char* const* ids,
+                             const size_t* sizes, size_t points, const double* xy, double limit,
+                             const char** result) PSIM2_NOEXCEPT;
 /* Release all tracked speed and permission changes on the selected lanes. */
 const char* psim2_restore_lane_overrides(long long base, int preview, size_t count, const char* const* ids,
                                         const char** result) PSIM2_NOEXCEPT;

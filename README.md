@@ -32,6 +32,9 @@ For a small shift of an ordinary road, [setLaneOffsets](docs/NET_UPDATES.md#tran
 moves the lane shape with its vehicles. Set the offset to zero to
 restore the original coordinates. This path allows clipping and leaves
 longitudinal positions and connectivity unchanged.
+[setLaneShapes](docs/NET_UPDATES.md#reshaping-a-lane-between-fixed-endpoints)
+can bend a flat lane between its existing endpoints and restore it
+without loading a second graph.
 [getVehicleFrame](docs/INPROCESS.md#reading-a-vehicle-frame) returns the
 visible vehicles, positions, headings and continuity markers in one local call.
 Use optional `bounds` to return only the vehicles in a local view.

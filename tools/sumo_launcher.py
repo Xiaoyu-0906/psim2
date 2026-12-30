@@ -601,7 +601,19 @@ def network_schedule(v, measurements, original_inputs=()):
             at, base, action = fields[:3]
             if not 0 <= float(at) <= 9e15 or not base.isascii() or not base.isdigit() or int(base) >= 1 << 63:
                 raise ValueError("invalid network update time or revision")
-            if action in ("dryOffsets", "offsets"):
+            if action in ("reshape", "dryReshape"):
+                if len(fields) < 6 or len(fields) % 2:
+                    raise ValueError("expected MAX_METRES and LANE SHAPE pairs")
+                if not 0 < float(fields[3]) <= 100:
+                    raise ValueError("maximum displacement must be in (0, 100] metres")
+                for shape in fields[5::2]:
+                    if shape == "-":
+                        continue
+                    points = [p.split(",") for p in shape.split(";")]
+                    if len(points) < 2 or any(len(p) != 2 or any(not math.isfinite(float(c)) or
+                            any(ch.isspace() for ch in c) for c in p) for p in points):
+                        raise ValueError("invalid XY lane shape")
+            elif action in ("dryOffsets", "offsets"):
                 if len(fields) < 7 or (len(fields) - 4) % 3:
                     raise ValueError("expected MAX_METRES and LANE X Y triples")
                 if not 0 < float(fields[3]) <= 100:
@@ -664,6 +676,9 @@ def candidate_schedule(schedule, rows, options):
     for fields in rows:
         action = fields[2]
         if action == "cancel":
+            continue
+        if action in ("reshape", "dryReshape"):
+            fields[4::2] = map(quoted, fields[4::2])
             continue
         if action in ("offsets", "dryOffsets"):
             fields[4::3] = map(quoted, fields[4::3])

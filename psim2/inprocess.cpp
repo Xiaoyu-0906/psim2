@@ -433,6 +433,37 @@ extern "C" const char* psim2_lane_offsets(long long base, int preview, size_t co
     });
 }
 
+extern "C" const char* psim2_lane_shapes(long long base, int preview, size_t count, const char* const* ids,
+                                        const size_t* sizes, size_t points, const double* xy, double limit,
+                                        const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || !ids || !sizes || (points && !xy) || points > SIZE_MAX / 2 ||
+                !(limit > 0 && limit <= 100) || (preview != 0 && preview != 1) || e.failed)
+            throw std::runtime_error("invalid lane shapes");
+        ps::NetworkRequest request;
+        request.at = e.sim.now;
+        request.base = base;
+        request.mode = preview ? "dryReshape" : "reshape";
+        request.maxDisplacement = limit;
+        request.shapes.reserve(count);
+        size_t start = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t n = sizes[i];
+            if (!ids[i] || n == 1 || n > points - start) throw std::runtime_error("invalid lane shape size or ID");
+            ps::Shape shape;
+            shape.reserve(n);
+            for (size_t j = start; j < start + n; ++j) shape.push_back({xy[2 * j], xy[2 * j + 1]});
+            request.shapes.emplace_back(ids[i], std::move(shape));
+            start += n;
+        }
+        if (start != points) throw std::runtime_error("extra lane shape points");
+        e.clearPreview();
+        e.receipt = ps::updates::publish(e.sim, request, e.preview);
+        *result = e.receipt.c_str();
+    });
+}
+
 extern "C" const char* psim2_restore_lane_overrides(long long base, int preview, size_t count,
                                                      const char* const* ids, const char** result) noexcept {
     return guarded([&] {

@@ -71,6 +71,9 @@ _lib.psim2_lane_rules.argtypes = (*_lib.psim2_lane_limits.argtypes[:-1], ct.POIN
 _lib.psim2_lane_rules.restype = ct.c_char_p
 _lib.psim2_lane_offsets.argtypes = (*_lib.psim2_lane_limits.argtypes[:-1], ct.c_double, ct.POINTER(ct.c_char_p))
 _lib.psim2_lane_offsets.restype = ct.c_char_p
+_lib.psim2_lane_shapes.argtypes = (*_lib.psim2_lane_limits.argtypes[:4], ct.POINTER(ct.c_size_t), ct.c_size_t,
+                                  ct.POINTER(ct.c_double), ct.c_double, ct.POINTER(ct.c_char_p))
+_lib.psim2_lane_shapes.restype = ct.c_char_p
 _lib.psim2_restore_lane_overrides.argtypes = (ct.c_longlong, ct.c_int, ct.c_size_t, ct.POINTER(ct.c_char_p),
                                               ct.POINTER(ct.c_char_p))
 _lib.psim2_restore_lane_overrides.restype = ct.c_char_p
@@ -353,6 +356,18 @@ def _displacement(value):
     return float(value)
 
 
+def _coordinates(pairs):
+    if any(not isinstance(p, (tuple, list)) or len(p) != 2 for p in pairs):
+        raise ValueError("Expected XY pairs in metres")
+    try:
+        values = [x for p in pairs for x in p]
+        if any(isinstance(x, bool) or not math.isfinite(x) for x in values):
+            raise ValueError("Expected finite lane coordinates")
+        return (ct.c_double * len(values))(*values)
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("Lane coordinate outside the numeric range") from exc
+
+
 def setLaneOffsets(offsets, *, expectedRevision, dryRun=False, maxDisplacement=10.):
     """Move discrete lane shapes by absolute XY offsets from their original points.
 
@@ -365,17 +380,36 @@ def setLaneOffsets(offsets, *, expectedRevision, dryRun=False, maxDisplacement=1
         raise ValueError("offsets must be a nonempty dictionary of lane ID to (x, y) metres")
     lanes, pairs = zip(*offsets.items())
     ids = _lane_ids(lanes)
-    if any(not isinstance(p, (tuple, list)) or len(p) != 2 for p in pairs):
-        raise ValueError("Expected a pair of offsets on each lane")
-    try:
-        values = [x for p in pairs for x in p]
-        if any(isinstance(x, bool) or not math.isfinite(x) for x in values):
-            raise ValueError("Expected finite lane offsets")
-        xy = (ct.c_double * len(values))(*values)
-    except (TypeError, OverflowError) as exc:
-        raise ValueError("Lane offset outside the numeric range") from exc
+    xy = _coordinates(pairs)
     result = ct.c_char_p()
     _check(_lib.psim2_lane_offsets(expectedRevision, dryRun, len(ids), ids, xy, limit, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def setLaneShapes(shapes, *, expectedRevision, dryRun=False, maxDisplacement=10.):
+    """Set absolute XY polylines on flat road lanes, or use None to restore.
+
+    The endpoints, declared lane length and turn connections stay fixed.
+    This construction operation permits geometric overlap.
+    """
+    _validate_update(expectedRevision, dryRun)
+    limit = _displacement(maxDisplacement)
+    if not isinstance(shapes, dict) or not shapes:
+        raise ValueError("shapes must map lane IDs to polylines or None")
+    ids = _lane_ids(shapes)
+    points, counts = [], []
+    for curve in shapes.values():
+        if curve is None:
+            counts.append(0)
+            continue
+        if not isinstance(curve, (tuple, list)) or len(curve) < 2:
+            raise ValueError("A lane shape needs at least two points")
+        points.extend(curve)
+        counts.append(len(curve))
+    sizes = (ct.c_size_t * len(ids))(*counts)
+    result = ct.c_char_p()
+    _check(_lib.psim2_lane_shapes(expectedRevision, dryRun, len(ids), ids, sizes, len(points),
+                                  _coordinates(points), limit, ct.byref(result)))
     return json.loads(result.value)
 
 

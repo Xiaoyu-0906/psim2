@@ -11,6 +11,7 @@ Choose the operation that matches the change.
 | Speeds and allow-lists on the same lanes | Scheduled `rules` or in-process `setLaneRules` | Validate the entire batch, then publish both attributes in a single revision. |
 | Release tracked limits and permissions | Scheduled `restore` or in-process `restoreLaneOverrides` | Restore all named lanes in one revision or reject the entire request. |
 | Rigid XY shift with clipping | Scheduled `offsets` or in-process `setLaneOffsets` | Stage just the selected shapes. Zero restores the exact original points. |
+| Move the interior of a flat lane with clipping | Scheduled `reshape` or in-process `setLaneShapes` | Keep the endpoints fixed. Check displacement along both the old and the new curve. |
 | Geometry, lanes or road connectivity | Scheduled `publish` or in-process `publishNetwork` | Convert a complete candidate. Stage and validate it while stepping is paused. |
 | Construction with vehicle overlap | Scheduled `build` or `publishNetwork(..., construction=True)` | Project live traffic onto the new geometry and retain the vehicles. Report any conflicts at the boundary. |
 
@@ -107,6 +108,8 @@ SECONDS EXPECTED_REVISION dryRules LANE SPEED CLASSES [LANE SPEED CLASSES ...]
 SECONDS EXPECTED_REVISION rules LANE SPEED CLASSES [LANE SPEED CLASSES ...]
 SECONDS EXPECTED_REVISION dryOffsets MAX_METRES LANE DX DY [LANE DX DY ...]
 SECONDS EXPECTED_REVISION offsets MAX_METRES LANE DX DY [LANE DX DY ...]
+SECONDS EXPECTED_REVISION dryReshape MAX_METRES LANE POINTS [LANE POINTS ...]
+SECONDS EXPECTED_REVISION reshape MAX_METRES LANE POINTS [LANE POINTS ...]
 SECONDS EXPECTED_REVISION dryRestore LANE [LANE ...]
 SECONDS EXPECTED_REVISION restore LANE [LANE ...]
 SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
@@ -372,6 +375,60 @@ active rail, parking areas, rerouters, routing updates, native edge
 output or junction collision checks. Internal, bidirectional, railway,
 platform and monitored lanes cannot be translated here. A live drain
 or pending attribute edits block publication.
+
+### Reshaping a lane between fixed endpoints
+
+For a bend, give `setLaneShapes` the entire new polyline of each
+selected lane in absolute XY map coordinates. A value of `None` restores
+the points saved at the first change. The two endpoints must equal
+the current endpoints, in order. Interior points can be added, moved
+and removed. Repeated adjacent vertices, nonfinite coordinates, curves
+shorter than 0.1 metres and lanes with elevation data are rejected.
+The same traffic and device restrictions as for a translation apply.
+
+This example runs inside the signal example session. It bends one
+lane by two metres, steps the live traffic, and restores the lane.
+
+```python
+lane = "A1B1_0"
+original = sim.lane.getShape(lane)
+first, last = original[0], original[-1]
+midpoint = ((first[0] + last[0]) / 2, first[1] + 2)
+target = {lane: [first, midpoint, last]}
+args = dict(expectedRevision=sim.getNetworkRevision(), maxDisplacement=3)
+trial = sim.setLaneShapes(target, **args, dryRun=True)
+if trial["status"] == "preview":
+    result = sim.setLaneShapes(target, **args)
+    if result["status"] == "published":
+        sim.simulationStep(8)
+        restored = sim.setLaneShapes({lane: None}, expectedRevision=result["revision"],
+                                     maxDisplacement=3)
+```
+
+In a plan, `POINTS` is one token with semicolon-separated `x,y` pairs.
+Use `-` for restoration. The same example can run as a plan.
+
+```text
+3 0 dryReshape 3 A1B1_0 7.2,98.4;50,100.4;92.8,98.4
+3 0 reshape 3 A1B1_0 7.2,98.4;50,100.4;92.8,98.4
+8 1 reshape 3 A1B1_0 -
+```
+
+The declared lane length and each vehicle's longitudinal position
+stay fixed. A position is projected to the same fraction of the new
+polyline's arc length. To bound motion even on an empty lane, psim2
+tests all breakpoints of both polylines at corresponding fractions.
+It also checks actual vehicle fronts with a lateral offset. The limit
+applies to each edit, including restoration. The receipt carries
+`laneShapeCount` and the same movement counts as a translation.
+
+An offset and a reshape may coexist on different lanes. On the same
+lane, restore the current operation before switching to the other one.
+An unrelated full publication can retain the original or effective
+shape. Conflicting geometry, a remap onto the edited lane or removal
+of that lane blocks publication. The two local operations leave
+connectivity and turning rules intact and allow clipping. They do not
+verify road design, eliminate self-intersections or recompute junctions.
 
 ### Replacing or removing roads
 

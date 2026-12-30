@@ -39,6 +39,68 @@ class Construction(unittest.TestCase):
         trips = {v.get("id"): v.attrib for v in ET.parse(self.d / "t.xml").findall("tripinfo")}
         return events, frames, trips
 
+    def test_fixed_endpoint_curves_and_cuts(self):
+        self.scene(road(), add_side_road(road()), car("one", "a b", 49, 5), car("two", "b", 13, 3))
+        flags = ("--psim2.ordered-parallel", "--psim2.reference-random")
+        _, reference, arrivals = self.simulate("", *flags)
+        target = "a_0 0,0;50,4;100,0 b_0 100,0;120,-2;140,0"
+        plan = (f"0.2 0 dryReshape 4 {target}\n0.2 0 reshape 4 {target}\n"
+                f"0.4 1 reshape 1 {target}\n0.6 2 build new.xml\n"
+                "0.8 3 reshape 3 b_0 - a_0 0,0;100,0\n1 3 reshape 4 a_0 - b_0 -\n")
+        events, frames, trips = self.simulate(plan, *flags, "--save-state.times", "0,0.4,0.8,1.2",
+                                              "--save-state.files", "early.xml,curved.xml.gz,graph.xml,reset.xml")
+        self.assertEqual([r["status"] for r in events],
+                         ["preview", "published", "published", "published", "rejected", "published"], events)
+        self.assertEqual([r["revision"] for r in events], [0, 1, 2, 3, 3, 4])
+        self.assertEqual(events[0]["physicalMigration"], events[1]["physicalMigration"])
+        migration = events[1]["physicalMigration"]
+        self.assertEqual(migration["policy"], "construction-reshape")
+        self.assertEqual(migration["changedHeadCount"], 2)
+        self.assertEqual(migration["largestLaneShift"], 4)
+        self.assertTrue(events[2]["unchanged"])
+        self.assertIn("displacement", events[4]["reason"])
+        self.assertEqual(trips, arrivals)
+        for (t, data), (clock, original) in zip(frames, reference, strict=True):
+            self.assertEqual(t, clock)
+            if not 0.2 <= t < 1:
+                self.assertEqual(data, original)
+                continue
+            for v, old in zip(ET.fromstring(data), ET.fromstring(original), strict=True):
+                for key in ("id", "lane", "pos", "speed", "x"):
+                    self.assertEqual(v.get(key), old.get(key))
+                pos = float(v.get("pos"))
+                height, length = (4, 100) if v.get("id") == "one" else (-2, 40)
+                self.assertAlmostEqual(float(v.get("y")), height * (1 - abs(2 * pos / length - 1)), delta=0.011)
+        self.assertIn("revision=14 ", (self.d / "early.xml").read_text())
+        self.assertIn("revision=14 ", (self.d / "graph.xml").read_text())
+        self.assertIn("revision=11 ", (self.d / "reset.xml").read_text())
+        for t, name in ((0, "early.xml"), (.4, "curved.xml.gz"), (.8, "graph.xml"), (1.2, "reset.xml")):
+            log, tail, resumed = self.simulate(plan, *flags, "--load-state", name, "--threads", 6)
+            self.assertEqual(log, [r for r in events if r["timeMs"] >= t * 1000])
+            self.assertEqual(tail, [r for r in frames if r[0] >= t])
+            self.assertEqual(resumed, trips)
+
+    def test_curve_bounds_and_overlays(self):
+        old = road().replace("0,0 100,0", "0,0 50,6 100,0")
+        self.scene(old, road().replace("0,0 100,0", "0,0 40,3 100,0"), car("one", "a b", 5, 1))
+        # The old corner is absent in the replacement. Checking only
+        # the new vertices or the one car near the start misses it.
+        plan = ("0.2 0 reshape 5 a_0 0,0;100,0\n0.2 0 reshape 7 a_0 0,0;100,1\n"
+                "0.2 0 reshape 8 a_0 0,0;0,0;100,0\n0.2 0 reshape 6 a_0 0,0;100,0\n"
+                "0.2 1 offsets 10 a_0 0 3\n0.2 1 build new.xml\n0.2 1 offsets 3 b_0 0 2\n"
+                "0.2 2 reshape 6 b_0 100,2;120,3;140,2\n0.2 2 reshape 6 a_0 -\n0.2 3 offsets 2 b_0 0 0\n")
+        rows, frames, trips = self.simulate(plan, "--threads", 4)
+        self.assertEqual([x["status"] for x in rows],
+                         ["rejected"] * 3 + ["published", "rejected", "rejected", "published",
+                                             "rejected", "published", "published"], rows)
+        self.assertIn("displacement", rows[0]["reason"])
+        self.assertIn("endpoints", rows[1]["reason"])
+        self.assertIn("repeated", rows[2]["reason"])
+        self.assertIn("conflicting geometry", rows[5]["reason"])
+        self.assertEqual((frames, trips), self.simulate("")[1:])
+        for invalid in ("a_0", "a_0 0,0", "a_0 0,0;1,", "a_0 0,0;nan,1", "a_0 0,0;1,2,3;100,0"):
+            self.simulate(f"1 0 reshape 4 {invalid}\n", fail=True)
+
     def test_lane_offsets_steps_and_cuts(self):
         self.scene(road(), add_side_road(road()), car("one", "a b", 10, 3), car("two", "b", 8, 3))
         flags = ("--psim2.ordered-parallel", "--psim2.reference-random")
@@ -90,6 +152,77 @@ class Construction(unittest.TestCase):
         self.assertIn("monitored", rows[0]["reason"])
         for invalid in ("0 a_0 0 0", "6 a_0 1", "6 a_0 inf 1", "6 a_0 0 nan"):
             self.simulate(f"1 0 offsets {invalid}\n", fail=True)
+
+    @unittest.skipUnless(LIB.is_file(), "build the in-process library")
+    def test_curves_in_process_and_randomized_displacement(self):
+        self.scene(road(), add_side_road(road()), car("one", "a b", 30, 2), car("two", "b", 9, 2))
+        env = dict(self.env, PYTHONPATH=str(ROOT / "experimental/inprocess"), LIBSUMO_AS_TRACI="quiet")
+        subprocess.run([sys.executable, "-c", """
+import libsumo as sim
+import math, random, unittest
+
+# Independent reference. Evaluate both polylines using a linear search
+# at each corner and extra samples between corners.
+def compare(a, b):
+    def parameter(points):
+        lengths = [0.]
+        for p, q in zip(points, points[1:]):
+            lengths.append(lengths[-1] + math.dist(p, q))
+        return [x / lengths[-1] for x in lengths]
+    def at(points, positions, t):
+        for i, end in enumerate(positions[1:]):
+            if t <= end:
+                f = (t - positions[i]) / (end - positions[i])
+                return tuple(x + f * (y - x) for x, y in zip(points[i], points[i+1]))
+        raise AssertionError(t)
+    u, v = parameter(a), parameter(b)
+    return max(math.dist(at(a, u, t), at(b, v, t)) for t in u + v + [i/71 for i in range(72)])
+
+sim.start(["sumo", "-n", "old.xml", "-r", "cars.xml", "--step-length", 0.2, "--threads", 4])
+try:
+    sim.simulationStep(0.2)
+    initial = sim.getVehicleFrame()
+    original = sim.lane.getShape("a_0")
+    apply = sim.setLaneShapes
+    for invalid in ({}, {"a_0": []}, {"a_0": [(0, 0)]}, {"b_0": [(0,0), (1, False)]},
+                    {"b_0": [(0,0), (1, float("inf"))]}, {"bad": (1, 3)}):
+        with unittest.TestCase().assertRaises(ValueError):
+            apply(invalid, expectedRevision=0)
+    rng = random.Random(371)
+    prev = original
+    for rev in range(32):
+        curve = [(0., 0.)] + [(x, rng.uniform(-4, 4)) for x in sorted(
+            rng.sample(range(1, 100), rng.randint(1, 8)))] + [(100., 0.)]
+        target = {"a_0": curve}
+        before = sim.getVehicleFrameBytes()
+        distance = compare(prev, curve)
+        assert distance > 0.001
+        assert apply(target, expectedRevision=rev, maxDisplacement=distance-0.0001)["status"] == "rejected"
+        trial = apply(target, expectedRevision=rev, dryRun=True, maxDisplacement=distance+0.0001)
+        assert trial["status"] == "preview", trial
+        assert abs(trial["physicalMigration"]["largestLaneShift"]-distance) < 1e-9
+        assert sim.getVehicleFrameBytes() == before
+        commit = apply(target, expectedRevision=rev, maxDisplacement=distance+0.0001)
+        assert commit["status"] == "published" and commit["physicalMigration"] == trial["physicalMigration"]
+        actual = sim.getVehicleFrame()
+        one, two = actual.vehicles
+        assert one.segment == rev + 1 and two == initial.vehicles[1]
+        assert (one.x, one.y) == sim.vehicle.getPosition("one") and one.angle == sim.vehicle.getAngle("one")
+        assert one.lanePosition == initial.vehicles[0].lanePosition and sim.lane.getLength("a_0") == 100
+        assert sim.lane.getShape("a_0") == tuple(curve)
+        prev = curve
+    sim.simulation.saveState("shape.xml.gz")
+    assert apply({"a_0": None}, expectedRevision=31)["status"] == "rejected"
+    assert apply({"a_0": None}, expectedRevision=32, maxDisplacement=40)["status"] == "published"
+    assert sim.lane.getShape("a_0") == original
+    sim.simulation.loadState("shape.xml.gz")
+    assert sim.lane.getShape("a_0") == tuple(prev)
+    assert apply({"a_0": None}, expectedRevision=32, maxDisplacement=40)["status"] == "published"
+    assert sim.lane.getShape("a_0") == original
+    assert [v[:-1] for v in sim.getVehicleFrame().vehicles] == [v[:-1] for v in initial.vehicles]
+finally:
+    sim.close()
+"""], cwd=self.d, env=env, timeout=45, check=True)
 
     @unittest.skipUnless(LIB.is_file(), "build the in-process library")
     def test_offset_api_and_frames(self):
