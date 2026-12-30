@@ -11,12 +11,15 @@
 // (lane-changing stages) do not pay a kernel wake-up each.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -67,6 +70,7 @@ public:
         if (n <= 0) {
             return;
         }
+        if (grain <= 0) throw std::invalid_argument("parallel_for requires a positive grain");
         Stat& st = myStats[myTag];
         const auto t0 = std::chrono::steady_clock::now();
         if (myN == 1 || mySerial || n <= grain) {
@@ -177,7 +181,8 @@ private:
             if (start >= n) {
                 break;
             }
-            const int end = std::min(n, start + g);
+            // Clamp before adding: the final chunk can straddle INT_MAX.
+            const int end = start + std::min(g, n - start);
             if (!myClaim.compare_exchange_weak(c, c + (uint64_t)(end - start), std::memory_order_acq_rel, std::memory_order_acquire)) {
                 continue;  // (c was reloaded)
             }
