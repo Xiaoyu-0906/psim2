@@ -71,6 +71,7 @@ struct NetworkHistory {
 
 struct NetworkUpdates : NetworkHistory {
     std::ofstream receipts;
+    std::string frameEvents;  // writer state for the last committed edit
 };
 
 namespace updates {
@@ -125,6 +126,7 @@ struct Prepared {
     bool unchanged = false;
     bool construction = false;
     bool preloaded = false;
+    std::vector<int> frameBreaks;  // stable slots, only for the extended FCD sidecar
     ConstructionContacts contacts;
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
     std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;

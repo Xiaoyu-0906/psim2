@@ -132,6 +132,23 @@ Do not infer a physical path through the time the vehicle was off the road.
 Ordinary parking does not create teleport events. The original five CSV
 columns and the optional sublane column stay in their usual order.
 
+For native playback across road construction, use `--fcd-edit-events`
+instead of `--fcd-events`. It retains all transfer records and adds
+`event="relocated"` with `kind="network"`. A record gives the vehicle
+ID, the committed revision, the edit time in milliseconds, `fromLane`,
+the new `lane`, its longitudinal `pos` and the operation as `reason`.
+At the first sample at or after the event, close any preceding track
+before appending a new point. Several edits can occur between samples,
+including a move and its inverse in one step.
+
+Only vehicles affected by a successful geometry change receive these
+markers. A changed tail can cause a break even with the same front
+coordinates. Rejections, previews, identical targets and speed-only
+updates produce no relocation marker. The extension keeps the CSV
+layout and does not encode new road polylines. To place cars on edited
+roads, use the matching map revision or read [local XY snapshots](INPROCESS.md#reading-a-vehicle-frame).
+Keep `--fcd-events` with readers that only understand transfer events.
+
 Check the native exit code before using a run. psim2 reports failures
 at the final flush of native CSV, text and rail reports. Earlier
 records may be present even if the last write failed.

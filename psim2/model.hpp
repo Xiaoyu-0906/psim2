@@ -841,6 +841,7 @@ struct Options {
     bool gzip = false;  // the streamed outputs (fcd, person fcd, lane changes) are written gzip-compressed
     bool fcd = false, fcdStdout = false, fcdBuffered = false;
     bool fcdEvents = false;
+    bool fcdEditEvents = false;
     // Output settings belong to the current run, like the FCD paths. A reload
     // samples the restored clock, without resetting the sampling phase.
     Time fcdBegin = -1000, fcdPeriod = 0;

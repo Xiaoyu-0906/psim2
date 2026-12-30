@@ -289,6 +289,9 @@ length. The policy allows width excesses, overhanging tails, short gaps
 and body overlaps without pushing the queue upstream to make it fit.
 It can also move the rear of a vehicle whose front has passed onto a
 different road. Affected vehicle frames begin a new continuous segment.
+For native applications that record trajectories instead of reading
+frames, [`--fcd-edit-events`](ENVIRONMENT.md#recording-trajectories)
+marks affected vehicle IDs even when an edit falls between samples.
 For example, a two-lane merge into `b_0` uses a complete map
 `{"b_0": "b_0", "b_1": "b_0"}`.
 

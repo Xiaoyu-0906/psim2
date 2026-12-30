@@ -338,6 +338,34 @@ struct RestoreOverrides {
     }
 };
 
+// A visible vehicle can be displaced without ever leaving the road.
+// Stage these rows before the commit, publish them only after it. A
+// reader must observe them before the next movement or sampled frame.
+static std::string editEvents(const Sim& live, const Sim& target, const NetworkRequest& r,
+                              const std::vector<int>& moved) {
+    if (moved.empty()) return {};
+    std::ostringstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out << std::setprecision(17);
+    for (int v : moved) {
+        const auto& k = target.kin.at(v);
+        const auto& before = live.net.lanes.at(live.kin.at(v).lane);
+        const auto& lane = target.net.lanes.at(k.lane);
+        out << "{\"timeMs\":" << live.now << ",\"revision\":" << live.net.version + 1
+            << ",\"event\":\"relocated\",\"kind\":\"network\",\"reason\":" << json(r.mode)
+            << ",\"id\":" << json(live.veh.at(v).id) << ",\"fromLane\":" << json(before.id)
+            << ",\"lane\":" << json(lane.id) << ",\"pos\":" << k.pos << "}\n";
+    }
+    return out.str();
+}
+
+static void writeEditEvents(Sim& s, NetworkUpdates& state) {
+    if (state.frameEvents.empty()) return;
+    s.fcdEvents << state.frameEvents;
+    if (!s.fcdEvents) throw std::runtime_error("cannot write FCD road edit events");
+    state.frameEvents.clear();
+}
+
 static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot,
                            bool detailed = true, NetworkDraft* draft = nullptr, Preview* retired = nullptr) {
     Preview cached = std::move(slot), plan;
@@ -345,7 +373,8 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
     GeometryBatch geometry;
     PermissionBatch access;
     RestoreOverrides restore;
-    std::string result;
+    writeEditEvents(s, state);
+    std::string result, events;
     try {
         if (r.base != s.net.version) throw std::runtime_error("stale graph version");
         if (state.drain) throw std::runtime_error("construction already active");
@@ -372,6 +401,10 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
                 plan->prepare(s, r, s.pool, draft);
             }
         }
+        if (s.opt.fcdEditEvents && !r.preview()) {
+            if (plan) events = editEvents(s, plan->next, r, plan->frameBreaks);
+            else if (r.isGeometry()) events = editEvents(s, s, r, geometry.moved);
+        }
         result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed,
                         r.isGeometry() ? &geometry : nullptr);
     } catch (const std::exception& error) {
@@ -394,6 +427,7 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         ++state.attributeBatches;
         s.seenNetVersion = ++s.net.version;
     }
+    state.frameEvents.swap(events);
     return result;
 }
 }  // namespace updates
@@ -555,6 +589,7 @@ std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& 
 void Sim::finishNetworkUpdates() {
     using namespace updates;
     auto& st = *netUpdates;
+    writeEditEvents(*this, st);
     auto seconds = [](Time t) {
         std::ostringstream out;
         out << STEPS2TIME(t) << " s";
@@ -641,6 +676,7 @@ void Sim::processNetworkUpdates() {
             else attempt(*this, st, r, slot);
         }
     }
+    writeEditEvents(*this, st);
     for (auto it = st.waiting.begin(); it != st.waiting.end();) {
         const int v = it->first;
         if (it->second > now) { ++it; continue; }

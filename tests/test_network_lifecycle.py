@@ -41,6 +41,46 @@ class Lifecycle(unittest.TestCase):
         return (lines('plan.jsonl'), lines('fcd-events.jsonl'), (self.d / 'fcd.csv').read_bytes(),
                 (self.d / 'tripinfo.csv').read_bytes())
 
+    def test_edit_events_are_opt_in_and_transactional(self):
+        self.prepare(road(), car("moving", "a b", 10, 3) + car("still", "b", 8, 2),
+                     road().replace("0,0 100,0", "0,2 100,2"))
+        plan = ("0.2 0 dryOffsets 4 a_0 1 0\n0.2 0 offsets 4 a_0 1 0\n0.2 1 offsets 4 a_0 1 0\n"
+                "0.2 1 offsets 4 a_0 0 0\n0.4 2 offsets 4 a_0 0 0\n"
+                "0.6 3 reshape 3 a_0 0,0;50,2;100,0\n0.8 4 reshape 3 a_0 -\n1 5 limits b_0 7\n"
+                "1.2 6 dryBuild next.network\n1.2 6 build next.network\n1.4 7 publish next.network\n")
+        old = self.run_plan(plan)
+        self.assertEqual(old[1], [])
+        new = self.run_plan(plan, "--fcd-edit-events", "--save-state.times", 0.6, "--save-state.files", "cut.xml")
+        self.assertEqual(new[:1] + new[2:], old[:1] + old[2:])
+        receipts, events, _, trips = new
+        self.assertEqual([r["status"] for r in receipts],
+                         ["preview", "published", "published", "rejected", "published", "published",
+                          "published", "published", "preview", "published", "published"], receipts)
+        self.assertEqual([(e["timeMs"], e["revision"], e["reason"]) for e in events],
+                         [(200, 1, "offsets"), (400, 3, "offsets"), (600, 4, "reshape"),
+                          (800, 5, "reshape"), (1200, 7, "build")])
+        for e in events:
+            self.assertEqual((e["event"], e["kind"], e["id"], e["fromLane"], e["lane"]),
+                             ("relocated", "network", "moving", "a_0", "a_0"))
+        self.assertEqual(self.run_plan(plan, "--threads", 6, "--fcd-edit-events",
+                                       "--parallel-min-vehicles", 0), new)
+        _, tail, _, resumed = self.run_plan(plan, "--threads", 4, "--fcd-edit-events", "--load-state", "cut.xml")
+        self.assertEqual(tail, events[2:])
+        self.assertEqual(resumed, trips)
+        # The extension includes transfer events and does not require
+        # FCD sampling or a separate --fcd-events option.
+        self.command(ROOT / "psim2/psim2", "input.psim2", "--out", "./", "--end", 35,
+                     "--fcd-edit-events", "--psim2.net-updates", "plan")
+        self.assertEqual([json.loads(line) for line in (self.d / "fcd-events.jsonl").read_text().splitlines()], events)
+
+    def test_only_a_tail_changed_between_samples(self):
+        self.prepare(road(), car("passing", "a b", 98, 5))
+        plan = "0.6 0 offsets 4 a_0 0 3\n0.6 1 offsets 4 a_0 0 0\n"
+        receipts, events, _, _ = self.run_plan(plan, "--fcd-edit-events", "--device.fcd.period", 2)
+        self.assertEqual([r["physicalMigration"]["changedTailOnlyCount"] for r in receipts], [1, 1])
+        self.assertEqual([(e["id"], e["timeMs"], e["revision"], e["lane"]) for e in events],
+                         [("passing", 600, 1, "b_0"), ("passing", 600, 2, "b_0")])
+
     def test_moving_one_body_into_an_unmoved_lane_rolls_back(self):
         initial = add_side_road(road()).replace("0,40 20,40", "0,4 20,4")
         self.prepare(initial, car('stay', 'a b', 10) + car('move', 'side', 10),

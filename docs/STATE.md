@@ -62,6 +62,10 @@ its own network-history flag.
 | 8 | Custom E2 signal observations or E1 arrival-delay history, with flags for optional collision and delay clocks |
 | 9 | Pending `access` or `dryAccess` requests with per-lane class lists, together with any active signal and collision state |
 | 10 | WAUT clocks and pending GSP transitions, a reported switch time that differs from the event clock, previous `SaveTLSSwitchStates` values or future `restore` and `dryRestore` requests, together with earlier controller and road state |
+| 11 | Reference random stream state and lane assignments |
+| 12 | Construction contacts and pending construction or combined lane rules |
+| 13 | Lane translations and their original shapes, or pending translations |
+| 14 | Fixed-endpoint road curves and their original points, or pending reshapes |
 
 After the last permission request has run, the permanent changes fit the
 existing network ledger. Later saves use the format required by the remaining

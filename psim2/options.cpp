@@ -109,6 +109,7 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--fcd-stdout") o.fcdStdout = true;
         else if (a == "--fcd-buffered") o.fcdBuffered = true;
         else if (a == "--fcd-events") o.fcdEvents = true;
+        else if (a == "--fcd-edit-events") o.fcdEditEvents = o.fcdEvents = true;
         else if (a == "--device.fcd.begin") o.fcdBegin = optionTime(next(), "FCD begin");
         else if (a == "--device.fcd.period") o.fcdPeriod = optionTime(next(), "FCD period");
         else if (a == "--tripinfo-unfinished") o.tripinfoUnfinished = true;

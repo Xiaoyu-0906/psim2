@@ -1107,6 +1107,7 @@ void placeQueues(const Sim& live, Prepared& p, const std::vector<Following>& pri
                 throw std::runtime_error("non-finite vehicle state: " + s.veh[v].id);
             if (migrated(live, s, v)) {
                 if (!s.frameSegments.empty()) s.breakVehicleFrame(v);
+                if (live.opt.fcdEditEvents) p.frameBreaks.push_back(v);
                 if (headChanged(live, s, v)) ++p.counts.changedHeads;
                 else ++p.counts.changedTailsOnly;
                 if (k.backPos < 0) ++p.counts.overhangs;

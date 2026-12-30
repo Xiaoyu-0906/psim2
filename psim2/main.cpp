@@ -12,7 +12,7 @@
 int main(int argc, char** argv) {
     auto printUsage = [](FILE* out) {
         std::fprintf(out, "usage: psim2 <scenario> [--seed N] [--threads N] [--begin S] [--end S] [--out PREFIX]\n"
-                          "  [--time-to-teleport S] [--ignore-junction-blocker S] [--time-to-impatience S] [--fcd | --fcd-stdout] [--fcd-buffered] [--fcd-events] [--collision.stoptime S] [--stop-output] [--no-lc-output] [--gzip]\n"
+                          "  [--time-to-teleport S] [--ignore-junction-blocker S] [--time-to-impatience S] [--fcd | --fcd-stdout] [--fcd-buffered] [--fcd-events | --fcd-edit-events] [--collision.stoptime S] [--stop-output] [--no-lc-output] [--gzip]\n"
                           "  [--deterministic-speedfactor] [--trace VEH] [--sumo-order (forces one thread)]\n"
                           "  [--device.fcd.begin S] [--device.fcd.period S] [--psim2.net-updates FILE] [--psim2.net-receipts FILE]\n"
                           "  [--edgedata-period S] [--summary-period S (0 = off)] [--edits FILE] [--lc-levels|--lc-single] [--parallel-min-vehicles N]\n"
