@@ -288,6 +288,7 @@ void Sim::tripProceed(int pi, int priorIdx) {
     trip.modeSet = (SVCPermissions)t.tripModes;
     trip.edgeFactor = prefFactor(p.type);
     trip.randomFactor = opt.weightsRandomFactor;
+    trip.ordered = replay.get();
     trip.randomSeed64 = opt.seed;
     trip.randomKey = ((uint64_t)pi << 20) ^ (uint64_t)tripIdx ^ ((uint64_t)now << 32);
     double minCost = std::numeric_limits<double>::max();

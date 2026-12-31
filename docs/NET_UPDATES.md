@@ -123,6 +123,10 @@ SECONDS EXPECTED_REVISION dryRun NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION publish NETWORK [LANE_MAP]
 SECONDS EXPECTED_REVISION dryBuild NETWORK [LANE_MAP_OR_DASH [MAX_METRES]]
 SECONDS EXPECTED_REVISION build NETWORK [LANE_MAP_OR_DASH [MAX_METRES]]
+SECONDS EXPECTED_REVISION dryLive NETWORK
+SECONDS EXPECTED_REVISION live NETWORK
+SECONDS EXPECTED_REVISION dryRoam NETWORK
+SECONDS EXPECTED_REVISION roam NETWORK
 SECONDS EXPECTED_REVISION drain NETWORK LANE_MAP_OR_DASH SOURCE_EDGE [SOURCE_EDGE ...] DEADLINE_SECONDS
 SECONDS EXPECTED_REVISION cancel
 ```
@@ -130,7 +134,7 @@ SECONDS EXPECTED_REVISION cancel
 The engine runs requests in time order at the first step boundary at or
 after the stated time. Ties retain file order. Revision starts at zero.
 Each successful publication advances it once, including an equivalent
-network which leaves all simulation arrays in place. Previews and
+network. An equivalent live graph can activate a new policy. Previews and
 rejections leave the revision unchanged. A preview reserves nothing.
 A new run replaces the schedule's `.jsonl` sidecar. Give each concurrent
 run a separate schedule. The native option `--psim2.net-receipts FILE`
@@ -194,7 +198,8 @@ batch.
 
 Batches support permanent lane permissions in discrete road traffic.
 They reject rail traffic, sublanes, continuous lane changes, variable
-speed signs, routing devices, adapted weights and rerouter closures.
+speed signs and rerouter closures. Routing devices and adaptive weights
+require the [live policy](#live-road-work) for permission batches.
 Use the existing TraCI commands or the ordinary edits file when those
 controls must operate with their own devices.
 
@@ -679,7 +684,100 @@ errors may fail before a request reaches the engine.
   during subsequent simulation steps. `retiredRoutes` records the old edge
   IDs for discarded private routes of finished vehicles.
 
-## Scope
+## Live road work
+
+This opt-in policy applies to discrete road traffic. Send a complete
+candidate when changing junctions, lane counts, road identities or
+connectivity. Use the original IDs on surviving roads. A split or merger
+uses new IDs for its new directed edges. Do not reuse an ID for different
+endpoints. A deleted road has no active lane slot. Its stable routing key
+is reserved for a later return.
+
+```python
+request = dict(expectedRevision=api.getNetworkRevision(), live=True)
+trial = api.publishNetwork("changed.net.xml", dryRun=True, **request)
+if trial["status"] == "preview":
+    result = api.publishNetwork("changed.net.xml", **request)
+    if result["status"] == "published":
+        holds = api.getRoadWorkState(includeRoads=True)
+```
+
+Use `live=True` on subsequent structural changes in that episode.
+The policy implies occupied migration. `construction=True` remains a
+separate option that explicitly permits overlaps. The live policy never
+creates a construction overlap exception. The ordinary projection limit
+is separate from relocation via a checked off-road transfer.
+
+| Situation | Live behavior |
+|---|---|
+| A turn or a future leg disappears | Keep the driven prefix and search for a legal suffix. Preserved service stops stay in order. |
+| No connection | Keep a pending vehicle at its origin or let an active vehicle wait at the broken route. Restore connectivity or a permission to wake the request. |
+| `roam=True` and a legal circuit exists | An active car may take a circuit of at most 32 edges back to the same road. The original destination stays pending. Vehicles with stop obligations do not take a discretionary circuit. |
+| The head, tail or occupied internal movement loses its road | Remove the vehicle from the candidate lane queues and reservations. Preserve the slot and original departure. Prefer the same road or a valid continuation from the lost road's upstream junction. When that junction was removed, look back along the driven prefix. |
+| A replacement exists but is full | Use the normal insertion checks and a vehicle-body intersection test. Retry in deterministic slot order after ordinary transfers. The car stays invisible until a real gap opens. |
+| A scheduled origin or destination disappears | Retain the endpoint ID. The task can resume when the road is restored, or the client can remove the task. Missing named routes reserve their names and are restored when all referenced roads return. |
+
+`getRoadWorkState()` distinguishes disconnected journeys, missing
+endpoints, a blocked lane, circulation and waiting for space. The
+`displaced`, `reinserted` and `cancelled` counts refer to construction
+transfers. The ordinary SUMO congestion teleport counters are separate.
+`relocationMeters` tracks XY jumps independently from driving distance.
+Read raw positions only on a visible segment and never interpolate across
+an epoch or segment change.
+
+When an occupied road is split, a compatible planar replacement spanning
+the same upstream and downstream junctions can retain the old position
+on a later segment. The projected world point and longitudinal distance
+must agree within half a lane width. The engine still checks the body
+and the ordinary insertion rules. A mandatory stop is never skipped.
+Post-reconnection jam timing starts afresh. The driver's actual stop
+duration, impatience and journey statistics are preserved.
+For a live endpoint trip to a position behind its starting position on
+the same directed road, keep waiting until a real return path exists.
+The ordinary loader retains SUMO's same-edge fallback. A numeric departure
+speed in live mode is capped by the actual departure lane, including a
+lower speed imposed after the request was accepted.
+
+Set `includeJourneyDetails=False` on live calls to omit the serialized
+repair rows. The default for `publishNetwork` keeps them. The
+`demandMigration` receipt includes `journeyDetails`, `journeyCount`,
+`searches`, `waiting`, `circulating` and `displaced`. A search job can
+serve equivalent requests or try several valid entrances. A compact
+preview cannot supply missing details at publication. A full preview
+can also serve a compact publication while its input and state match.
+`includePhysicalDetails=False` remains independent. The C entry point
+`psim2_publish_network_flags` uses bit 0 for physical rows and bit 1
+for journey rows. The original entry points retain their behavior.
+
+The owner stages all route assignments on a private candidate. Searches
+read one weight snapshot. Results are applied in vehicle order. A preview
+or rejection does not move traffic. Successful lane permission commands
+in live mode trigger a route check at the next step boundary. A full
+deletion also lists any no-longer-applicable tracked lane overrides in
+`demandMigration.retiredOverrides`. Other existing overrides still require
+compatible geometry and attributes.
+
+Ordinary fixed-time traffic lights can be added, changed or removed when
+there are no competing programs, external controls, detectors, schedules
+or signal output bindings. Matching controllers retain their clocks by
+ID. Surviving stop locations and walking paths must be compatible.
+For a live walking area the approach, exit, lane and path geometry are
+rebound together. Changing the active crossing or the walking model can
+reject the candidate. A bus may take a detour between surviving stops
+while its riders retain their vehicle and the next stop occurrence.
+An in-service bus between intact platforms may also lose the road
+under its body. Ordinary timed stops remain mandatory. The rider stays
+on board with a null pose while the carrier is off the road. Cancelling
+that vehicle alone is rejected. An occupied stop, join, split, on-demand
+call, jump or triggered stop can still veto the edit.
+Unsupported cases include a missing mandatory stop, changing an occupied
+platform, arbitrary pedestrian crossing reconstruction, dynamic zones,
+external weight tables, separate turn or bicycle statistics, network-wide
+priority weights, rail and parking. The engine may return a rejection to
+protect these dependencies. A regular traffic jam can still trigger the
+configured SUMO timeout.
+
+## Scope of ordinary publication
 
 A full candidate always passes through the network converter or the native
 network reader. When only ordinary speed limits differ and there is no
@@ -784,7 +882,7 @@ edit far from the affected feature.
 
 ### Automatic routing and disconnected roads
 
-The complete-network API accepts a limited structural change during
+Without `live=True` the complete-network API accepts a limited structural change during
 ordinary road routing. Add or remove a disconnected component while
 retaining the identities, geometry, attributes, lane order and junctions
 of all surviving roads. For example, a trip from `A` to `D` via `B` can
@@ -898,6 +996,9 @@ Build both targets and run from the checkout with the pinned client installed.
 ```sh
 make -C psim2 -j4 all inprocess
 make -C psim2 check-network
+python3 tests/test_live_roads.py -v
+python3 tests/test_live_batches.py -v
+python3 tests/test_city_traffic.py -v
 python3 tests/test_sumo_launcher.py Launcher.test_routing_initial_weights_without_a_weight_file -v
 python3 -m unittest discover -s tests -p 'test_net*.py' -v
 python3 -m unittest discover -s tests -p 'test_speed_state.py' -v

@@ -86,6 +86,15 @@ jobs:
         run: python3 tests/test_runtime_edits.py -v
       - name: Railway regressions
         run: python3 tests/rail_regress.py psim2/psim2
+      - name: Check cleanup of parallel search buffers
+        if: runner.os == 'Linux' && matrix.cxx == 'clang++'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          flags="-O1 -gline-tables-only -fno-omit-frame-pointer -std=c++17 -Wall -Wextra -Wno-unused-parameter"
+          make -C psim2 -j4 -B psim2 CXXFLAGS="$flags -fsanitize=address,undefined -fno-sanitize-recover=all"
+          python3 tests/test_live_batches.py -v
       - name: ThreadSanitizer on four threads
         if: runner.os == 'macOS'
         env:
@@ -100,6 +109,7 @@ jobs:
           cmp "$out/fcd.csv" "$out/parallel/fcd.csv"
           cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_runtime_edits.py -v
+          PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_live_batches.py -v
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=thread tests/fcd_queue.cpp -o "$RUNNER_TEMP/fcd_queue-tsan"
           "$RUNNER_TEMP/fcd_queue-tsan"
 
@@ -128,6 +138,9 @@ jobs:
           make -C psim2 check-inprocess
           test -s psim2/build/libpsim2.so || test -s psim2/build/libpsim2.dylib
           LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_construction.py
+          LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_city.py > "$RUNNER_TEMP/live-city.jsonl"
+          LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_rail.py > "$RUNNER_TEMP/live-rail.jsonl"
+          LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/occupied_bridge.py > "$RUNNER_TEMP/occupied-bridge.jsonl"
           python3 tools/gen_traci_constants.py --check
           python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check
           python3 tools/gen_support.py --check

@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace ps;
@@ -198,6 +199,101 @@ void checkQueueMigration(const std::string& prefix) {
     };
     const auto serial = run("1");
     require(serial == run("6"), "migration depends on worker count");
+}
+
+// Exercise the query, admission and event APIs without a Python client.
+// Two edits displace and reinsert every vehicle, overflowing the bounded
+// history. Even same-step reentries must remain distinct observations.
+void checkRoadWork(const std::string& prefix) {
+    constexpr int count = 1100;
+    const auto scene = prefix + "city.psim2", first = prefix + "city.network", second = prefix + "next.network";
+    std::vector<std::string> edges, ids;
+    for (int i = 0; i < count; ++i) {
+        edges.push_back("edge" + std::to_string(i));
+        ids.push_back("driver" + std::to_string(i));
+    }
+    for (const auto& name : {scene, first, second}) {
+        std::ofstream out(name);
+        if (name == scene) out << "STEP 1\nTYPE car passenger length=5 sigma=0\n";
+        out << "NETVERSION 1 20\nNOINTERNAL 1\n";
+        for (int i = 0; i < count; ++i) {
+            const auto& edge = edges[i];
+            const int y = 8 * i + (name == second);
+            out << "EDGE " << edge << " normal x" << i << " y" << i << " -1 -\n"
+                << "LANE " << edge << "_0 " << edge << " 0 10 400 3.2 8589934591 8589934591 8589934591 0,"
+                << y << ";400," << y << '\n';
+        }
+        for (int i = 0; i < count; ++i)
+            out << "JUNC x" << i << " dead_end - -\nJUNC y" << i << " dead_end " << edges[i] << "_0 -\n";
+        out.close();
+        require(bool(out), "failed to prepare city");
+    }
+    std::vector<psim2_trip> trips(count);
+    for (int i = 0; i < count; ++i) {
+        auto& row = trips[i];
+        row.kind = PSIM2_DRIVE;
+        row.id = ids[i].c_str();
+        row.type = "car";
+        row.origin = row.destination = edges[i].c_str();
+        row.depart_ms = -1;
+        row.origin_pos = 25.;
+        row.destination_pos = 390.;
+    }
+    auto run = [&](const char* workers) {
+        const char* args[] = {scene.c_str(), "--sumo-mode", "--threads", workers, "--out", prefix.c_str()};
+        check(psim2_start(int(std::size(args)), args));
+        const char* result = nullptr;
+        auto publish = [&](const std::string& road, int version) {
+            check(psim2_publish_network_policy(road.c_str(), "", version, 0, 1, 10., 0, 2, &result));
+            receipt(result, "published");
+        };
+        publish(first, 0);
+        int64_t time;
+        long long revision;
+        uint64_t epoch;
+        check(psim2_mobility_clock(&time, &revision, &epoch));
+        require(!time && revision == 1 && epoch, "invalid initial clock");
+        require(psim2_plan_routes(0, count, trips.data(), &result), "accepted obsolete query");
+        check(psim2_plan_routes(1, count, trips.data(), &result));
+        require(std::string(result).find("\"queries\":1100") != std::string::npos, "missing route jobs");
+        check(psim2_mobility_frame(6, &result));
+        require(std::string(result).find("\"vehicles\":[]") != std::string::npos, "route query spawned actors");
+        check(psim2_submit_trips(1, count, trips.data(), &result));
+        require(std::string(result).find("\"slot\":1099") != std::string::npos, "incomplete demand");
+        advance(1);
+        frame(1000, 1, nullptr, count);
+        publish(second, 1);
+        advance(2);
+        frame(2000, 2, nullptr, count);
+        publish(first, 2);
+        advance(3);
+        const auto visible = frame(3000, 3, nullptr, count);
+        check(psim2_transfer_events(0, epoch, &result));
+        const std::string events(result);
+        require(events.find("\"latest\":4400,\"missed\":304") != std::string::npos &&
+                events.find("\"sequence\":305,") != std::string::npos &&
+                events.find("\"sequence\":4400,") != std::string::npos, "incorrect transfer overrun");
+        check(psim2_transfer_events(4400, epoch, &result));
+        require(std::string(result).find("\"missed\":0,\"events\":[]") != std::string::npos, "replayed event");
+        check(psim2_mobility_frame(25, &result));
+        require(std::string(result).find("\"lampHints\":") != std::string::npos, "missing context");
+        const int picked[] = {1099, 5};
+        check(psim2_mobility_details(3000, 3, epoch, 9, 2, picked, 0, nullptr, &result));
+        const std::string selected(result);
+        require(selected.find("\"id\":\"driver1099\"") < selected.find("\"id\":\"driver5\"") &&
+                selected.find("\"id\":\"driver5\"") != std::string::npos &&
+                selected.find("\"id\":\"driver6\"") == std::string::npos, "wrong detail order");
+        require(psim2_mobility_details(3000, 3, epoch, 9, 1, nullptr, 0, nullptr, &result),
+                "accepted missing selected slots");
+        require(psim2_mobility_details(3000, 2, epoch, 9, 2, picked, 0, nullptr, &result),
+                "accepted stale detail revision");
+        require(psim2_mobility_details(3000, 3, epoch, 9, 2, picked, SIZE_MAX, picked, &result),
+                "accepted excess detail count");
+        check(psim2_finish());
+        return std::make_pair(visible.rows, events.substr(events.find("\"latest\"")));
+    };
+    const auto serial = run("1");
+    require(serial == run("6"), "parallel road-work events or positions differ");
 }
 
 // Exercise worker-side visibility and variable-length encoding in
@@ -402,6 +498,8 @@ int main(int argc, char** argv) try {
     }
     checkLargeFrame(prefix);
     checkQueueMigration(prefix);
+    checkRoadWork(prefix);
+    std::cout << "1100 route queries and 4400 bounded transfer events passed\n";
     std::cout << "64 parallel queues and ordered rejection passed\n";
     std::cout << "6 embedded grid runs and 1280-vehicle parallel frame checks passed\n";
     return 0;

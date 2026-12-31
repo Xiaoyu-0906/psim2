@@ -650,11 +650,12 @@ def network_schedule(v, measurements, original_inputs=()):
             elif action in ("dryRestore", "restore"):
                 if len(fields) < 4:
                     raise ValueError("expected one or more lane IDs to restore")
-            elif action in ("dryRun", "publish", "dryBuild", "build", "drain"):
+            elif action in ("dryRun", "publish", "dryBuild", "build", "drain",
+                            "dryLive", "live", "dryRoam", "roam"):
                 if action == "drain":
                     if len(fields) < 7 or not float(at) < float(fields[-1]) <= 9e15:
                         raise ValueError("drain needs source edges and a later deadline")
-                elif action in ("dryBuild", "build"):
+                elif action in ("dryBuild", "build", "dryLive", "live", "dryRoam", "roam"):
                     if len(fields) not in (4, 5, 6):
                         raise ValueError("expected TIME VERSION ACTION NETWORK [LANES_OR_DASH [MAX_METRES]]")
                     if len(fields) == 6 and not 0 < float(fields[5]) <= 100:

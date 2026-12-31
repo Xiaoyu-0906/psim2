@@ -220,6 +220,28 @@ class OrderedWorkers(unittest.TestCase):
         suffix = run("--ordered-parallel", 6, "--load-state", "eight.xml")
         self.assertTrue(ref["fcd.csv"].endswith(suffix["fcd.csv"].split(b"\n", 1)[1]))
 
+    def test_ordered_movement_with_periodic_routing(self):
+        # A routing device by itself has no route mutation in the move
+        # phase. A timed teleport still has to withdraw its approaches
+        # in SUMO order in the middle of these independent groups.
+        self.d.joinpath("routed").write_text(long_tail_scene(independent=170).replace("sigma=0", "sigma=0.5"))
+        self.d.joinpath("limits").write_text("1 LANE_SPEED b60_0 0.01\n1 LANE_SPEED b60_1 0.01\n")
+
+        def run(mode, workers):
+            self.run_process(self.binary, "routed", "--threads", workers, mode, "--end", 60,
+                             "--parallel-min-vehicles", 0, "--device.rerouting.probability", 1,
+                             "--device.rerouting.period", 8, "--edits", "limits", "--time-to-teleport", 2,
+                             "--reference-random", "--sumo-seed", 42, "--seed", 42, "--fcd", "--fcd-events",
+                             "--out", "./")
+            if workers > 1:
+                self.assertRegex((self.d / "summary.txt").read_text(), r"pool\.exec calls=[1-9]")
+            return {x.name: x.read_bytes() for x in self.d.iterdir() if x.suffix in (".csv", ".jsonl")}
+
+        reference = run("--sumo-order", 1)
+        self.assertTrue(reference["fcd-events.jsonl"])
+        for workers in (4, 6):
+            self.assertEqual(run("--ordered-parallel", workers), reference)
+
     def test_grouped_independent_roads_and_worker_threshold(self):
         scene = self.d / "corridors"
         scene.write_text(corridors(64))

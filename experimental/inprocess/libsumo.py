@@ -38,7 +38,32 @@ finally:
     sys.path[:] = _path
 
 PSIM2_INPROCESS = True
+
+
+class _Trip(ct.Structure):
+    _fields_ = [("kind", ct.c_int), ("id", ct.c_char_p), ("type", ct.c_char_p), ("origin", ct.c_char_p),
+                ("destination", ct.c_char_p), ("line", ct.c_char_p), ("depart_ms", ct.c_int64),
+                ("dwell_ms", ct.c_int64), ("origin_pos", ct.c_double), ("destination_pos", ct.c_double),
+                ("edge_count", ct.c_size_t), ("stop_count", ct.c_size_t),
+                ("edges", ct.POINTER(ct.c_char_p)), ("stops", ct.POINTER(ct.c_char_p)),
+                ("depart_lane", ct.c_char_p), ("depart_speed", ct.c_char_p)]
+
+
 _lib = ct.CDLL(str(_root / "psim2/build" / ("libpsim2.dylib" if sys.platform == "darwin" else "libpsim2.so")))
+_lib.psim2_submit_trips.argtypes = (ct.c_longlong, ct.c_size_t, ct.POINTER(_Trip), ct.POINTER(ct.c_char_p))
+_lib.psim2_submit_trips.restype = ct.c_char_p
+_lib.psim2_plan_routes.argtypes = _lib.psim2_submit_trips.argtypes
+_lib.psim2_plan_routes.restype = ct.c_char_p
+_lib.psim2_mobility_frame.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
+_lib.psim2_mobility_frame.restype = ct.c_char_p
+_lib.psim2_mobility_details.argtypes = (
+    ct.c_int64, ct.c_longlong, ct.c_uint64, ct.c_int,
+    ct.c_size_t, ct.POINTER(ct.c_int), ct.c_size_t, ct.POINTER(ct.c_int), ct.POINTER(ct.c_char_p))
+_lib.psim2_mobility_details.restype = ct.c_char_p
+_lib.psim2_mobility_clock.argtypes = (ct.POINTER(ct.c_int64), ct.POINTER(ct.c_longlong), ct.POINTER(ct.c_uint64))
+_lib.psim2_mobility_clock.restype = ct.c_char_p
+_lib.psim2_transfer_events.argtypes = (ct.c_uint64, ct.c_uint64, ct.POINTER(ct.c_char_p))
+_lib.psim2_transfer_events.restype = ct.c_char_p
 _lib.psim2_start.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_exchange.argtypes = (ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_finish.argtypes = ()
@@ -49,6 +74,10 @@ _lib.psim2_publish_network_ex.argtypes = _lib.psim2_publish_network.argtypes[:-1
 _lib.psim2_publish_network_ex.restype = ct.c_char_p
 _lib.psim2_publish_network_policy.argtypes = _lib.psim2_publish_network_ex.argtypes[:-1] + (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_publish_network_policy.restype = ct.c_char_p
+_lib.psim2_publish_network_flags.argtypes = _lib.psim2_publish_network_policy.argtypes
+_lib.psim2_publish_network_flags.restype = ct.c_char_p
+_lib.psim2_road_work_state.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
+_lib.psim2_road_work_state.restype = ct.c_char_p
 _lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_vehicle_frame.restype = ct.c_char_p
 _lib.psim2_vehicle_frame_ex.argtypes = (ct.POINTER(ct.c_double), *_lib.psim2_vehicle_frame.argtypes)
@@ -561,12 +590,186 @@ def discardNetworkPreparation():
     _check(_lib.psim2_discard_network_preparation())
 
 
+def _trip_row(row):
+    if not isinstance(row, dict):
+        raise ValueError("a trip must be a dictionary")
+    extra = set(row) - {"kind", "id", "type", "from", "to", "line", "departMs", "dwellMs",
+                        "departPos", "arrivalPos", "edges", "stops", "departLane", "departSpeed"}
+    if extra:
+        raise ValueError(f"unknown trip fields {extra}")
+    modes = {"drive": 1, "walk": 2, "ride": 3, "bus": 4, "train": 5}
+    kind = row.get("kind", "drive")
+    if not isinstance(kind, str) or kind not in modes:
+        raise ValueError("expected drive, walk, ride, bus or train")
+
+    def name(value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\0" in value:
+            raise ValueError("expected a text identifier")
+        return value.encode("utf-8")
+
+    def names(k):
+        items = row.get(k, ())
+        if not isinstance(items, (tuple, list)) or len(items) > 65536:
+            raise ValueError(f"invalid {k}")
+        return (ct.c_char_p * len(items))(*(name(value) for value in items))
+
+    def milliseconds(k, default):
+        value = row.get(k, default)
+        if type(value) is not int or not -1 <= value < 2**63:
+            raise ValueError(f"invalid {k}")
+        return value
+
+    def offset(k):
+        value = row.get(k, -1.)
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError(f"invalid {k}")
+        return value
+
+    def departure(key):
+        value = row.get(key)
+        if type(value) is int or (key == "departSpeed" and type(value) is float and math.isfinite(value)):
+            return str(value).encode("ascii")
+        return name(value)
+
+    profile = "DEFAULT_PEDTYPE" if kind in ("walk", "ride") else "DEFAULT_VEHTYPE"
+    edges, stops = names("edges"), names("stops")
+    return _Trip(modes[kind], name(row.get("id")), name(row.get("type", profile)), name(row.get("from")),
+                 name(row.get("to")), name(row.get("line")), milliseconds("departMs", -1),
+                 milliseconds("dwellMs", 10000), offset("departPos"), offset("arrivalPos"),
+                 len(edges), len(stops), edges, stops, departure("departLane"), departure("departSpeed"))
+
+
+def submitTrips(rows, *, expectedRevision):
+    """Submit up to 65536 drive, walk, ride, bus or train requests. Check each returned row."""
+    _validate_update(expectedRevision, False)
+    if not isinstance(rows, (tuple, list)) or not 1 <= len(rows) <= 65536:
+        raise ValueError("expected 1 to 65536 trips")
+    batch = (_Trip * len(rows))(*(_trip_row(row) for row in rows))
+    result = ct.c_char_p()
+    _check(_lib.psim2_submit_trips(expectedRevision, len(batch), batch, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def planRoutes(rows, *, expectedRevision):
+    """Cost drive or bus itineraries now, without spawning actors or reserving capacity."""
+    _validate_update(expectedRevision, False)
+    if not isinstance(rows, (tuple, list)) or not 1 <= len(rows) <= 4096:
+        raise ValueError("expected 1 to 4096 route queries")
+    if any(not isinstance(r, dict) or set(r) - {"id", "kind", "type", "from", "to",
+                                               "departPos", "arrivalPos", "stops"} for r in rows):
+        raise ValueError("route queries accept endpoints, vehicle type and bus stops")
+    batch = (_Trip * len(rows))(*(_trip_row(row) for row in rows))
+    result = ct.c_char_p()
+    _check(_lib.psim2_plan_routes(expectedRevision, len(batch), batch, ct.byref(result)))
+    return json.loads(result.value)
+
+
+class MobilityClock(NamedTuple):
+    timeMs: int
+    revision: int
+    epoch: int
+
+
+def getMobilityClock():
+    """Read the three frame identifiers without enumerating agents or roads."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    stamp, revision, epoch = ct.c_int64(), ct.c_longlong(), ct.c_uint64()
+    _check(_lib.psim2_mobility_clock(ct.byref(stamp), ct.byref(revision), ct.byref(epoch)))
+    return MobilityClock(stamp.value, revision.value, epoch.value)
+
+
+def getTransferEvents(*, after=0, epoch=0):
+    """Read recent transfers, including same-step reentries. Continue with latest and epoch."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    if any(type(x) is not int or not 0 <= x < 2**64 for x in (after, epoch)):
+        raise ValueError("expected unsigned event cursor and epoch")
+    result = ct.c_char_p()
+    _check(_lib.psim2_transfer_events(after, epoch, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def getMobilityFrame(*, includeRoutes=False, includePending=False, includeFinished=False,
+                     includeContext=False, includeInfrastructure=False):
+    """Read vehicle and person activities at a single time, revision and epoch."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    choices = (includeRoutes, includePending, includeFinished, includeContext, includeInfrastructure)
+    if any(type(value) is not bool for value in choices):
+        raise ValueError("frame flags must be booleans")
+    flags = sum(int(enabled) << i for i, enabled in enumerate(choices))
+    result = ct.c_char_p()
+    _check(_lib.psim2_mobility_frame(flags, ct.byref(result)))
+    return json.loads(result.value)
+
+
+def getMobilityDetails(snapshot, *, vehicleSlots=(), personSlots=(), includeRoutes=False,
+                       includeContext=True, includeInfrastructure=False):
+    """Read the requested slots at exactly this VehicleFrame or MobilityClock."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    if not isinstance(snapshot, (MobilityClock, VehicleFrame)):
+        raise ValueError("expected a vehicle frame or mobility clock")
+    for value, bits in ((snapshot.timeMs, 63), (snapshot.revision, 63), (snapshot.epoch, 64)):
+        if type(value) is not int or not 0 <= value < 1 << bits:
+            raise ValueError("invalid frame identifier")
+    if any(type(k) is not bool for k in (includeRoutes, includeContext, includeInfrastructure)):
+        raise ValueError("selection flags must be booleans")
+    if (not isinstance(vehicleSlots, (tuple, list)) or not isinstance(personSlots, (tuple, list))
+            or len(vehicleSlots) + len(personSlots) > 65536):
+        raise ValueError("expected at most 65536 activity slots")
+
+    def slots(seq):
+        if any(type(i) is not int or not 0 <= i < 2**31 for i in seq) or len(set(seq)) != len(seq):
+            raise ValueError("expected distinct nonnegative slot numbers in each list")
+        return (ct.c_int * len(seq))(*seq)
+
+    flags = int(includeRoutes) | (8 if includeContext else 0) | (16 if includeInfrastructure else 0)
+    result = ct.c_char_p()
+    _check(_lib.psim2_mobility_details(snapshot.timeMs, snapshot.revision, snapshot.epoch, flags,
+                                       len(vehicleSlots), slots(vehicleSlots), len(personSlots), slots(personSlots),
+                                       ct.byref(result)))
+    return json.loads(result.value)
+
+
+def getRoadWorkState(*, includeRoads=False):
+    """Read waiting trips, reentry totals and optionally the current stable road keys."""
+    if not isLoaded():
+        raise FatalTraCIError("No active psim2 session")
+    _client._socket.check_owner()
+    if type(includeRoads) is not bool:
+        raise ValueError("includeRoads must be a boolean")
+    result = ct.c_char_p()
+    _check(_lib.psim2_road_work_state(includeRoads, ct.byref(result)))
+    return json.loads(result.value)
+
+
 def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupied=False,
-                   maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True, construction=False):
-    """Construction permits overlapping occupied vehicles. Set includePhysicalDetails=False for totals only."""
+                   maxDisplacement=10., laneReplacements=None, includePhysicalDetails=True,
+                   construction=False, live=False, roam=False, includeJourneyDetails=True):
+    """Use live for safe relocation. Optional roam permits a legal circuit while blocked.
+
+    The separate construction policy permits overlaps. Set includePhysicalDetails=False for totals only.
+    """
     _validate_update(expectedRevision, dryRun)
     if type(construction) is not bool:
         raise ValueError("construction must be a boolean")
+    if type(live) is not bool or type(roam) is not bool:
+        raise ValueError("live and roam must be booleans")
+    if live and construction:
+        raise ValueError("choose either live relocation or overlap-permitting construction")
+    if roam and not live:
+        raise ValueError("roam requires live=True")
+    policy = 3 if roam else 2 if live else int(construction)
+    if type(includeJourneyDetails) is not bool or (not live and not includeJourneyDetails):
+        raise ValueError("journey summaries require live=True and a boolean includeJourneyDetails")
     if type(includePhysicalDetails) is not bool:
         raise ValueError("includePhysicalDetails must be a boolean")
     if type(migrateOccupied) is not bool:
@@ -575,8 +778,9 @@ def publishNetwork(networkXML, *, expectedRevision, dryRun=False, migrateOccupie
 
     def submit(path, lanes):
         result = ct.c_char_p()
-        _check(_lib.psim2_publish_network_policy(path, lanes, expectedRevision, dryRun, migrateOccupied,
-                                                 maxDisplacement, includePhysicalDetails, construction, ct.byref(result)))
+        details = int(includePhysicalDetails) | (2 if includeJourneyDetails else 0)
+        _check(_lib.psim2_publish_network_flags(path, lanes, expectedRevision, dryRun, migrateOccupied,
+                                                maxDisplacement, details, policy, ct.byref(result)))
         return json.loads(result.value)
 
     # Single owner: there is no step between the query and submission. Let

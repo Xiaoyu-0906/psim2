@@ -1128,6 +1128,19 @@ public:
     // Main-thread event order between two client simulationStep commands.
     std::vector<int> departedEvents, arrivedEvents, loadedEvents;
     int teleportStarts = 0, teleportEnds = 0;
+    // Owner-thread observations only. Bounded by the embedded session,
+    // never consulted by drivers and reset with the frame epoch.
+    struct TransferNotice {
+        Time at = 0, waiting = 0;
+        long long revision = 0;
+        int vehicle = -1;
+        char event[16]{}, reason[32]{};
+        char limit = 0;
+        bool jumping = false;
+    };
+    std::vector<TransferNotice> transferLog;
+    uint64_t transferSequence = 0;
+    void observeTransfer(int v, const char* event, const char* reason) noexcept;
     std::unordered_map<std::string,int> loadedVehicles;
     std::unordered_map<int,std::deque<std::pair<Time,Time>>> waitIntervals;
     std::map<std::string,int> remainingFlowVehicles;
@@ -1283,6 +1296,7 @@ public:
     std::vector<std::string> tripRows;
     double tTLS = 0, tPlan = 0, tApproach = 0, tExec = 0, tIntegrate = 0, tLC = 0, tInsert = 0, tOther = 0;
     double tAdmission = 0, tInsertionCheck = 0, tAfterInsertion = 0;
+    long long sharedDepartureSearches = 0;  // performance counter, never a simulation input
     int reusedInsertionChecks = 0;
     long long insertionLanesChecked = 0;
     int reusedLaneChangeChecks = 0;
@@ -1427,18 +1441,21 @@ public:
         return std::max(laneVehMaxSpeed(lane, v), 1e-6);
     }
     double laneVehMaxSpeedCapped(int lane, int v, double maxSpeed) const {
+        return laneSpeedFor(lane, veh[v].vclass, veh[v].speedFactor, maxSpeed);
+    }
+    double laneSpeedFor(int lane, SVCPermissions vclass, double speedFactor, double maxSpeed) const {
         // MSLane::getVehicleMaxSpeed: a class restriction replaces the base
         // limit. A subsequent dynamic speed change also caps the chosen speed.
         const Lane& l = net.lanes[lane];
         if (l.speedLimits >= 0) {
             for (const auto& limit : net.speedLimits[l.speedLimits]) {
-                if (limit.first == veh[v].vclass) {
-                    const double speed = std::min(maxSpeed, limit.second * veh[v].speedFactor);
+                if (limit.first == vclass) {
+                    const double speed = std::min(maxSpeed, limit.second * speedFactor);
                     return l.speedModified ? std::min(speed, l.speed) : speed;
                 }
             }
         }
-        return std::min(maxSpeed, l.speed * veh[v].speedFactor);
+        return std::min(maxSpeed, l.speed * speedFactor);
     }
     double vehMaxSpeed(int v) const {
         const VType& t = vt(v);
@@ -1737,7 +1754,15 @@ public:
     bool tryInsert(int v, PreparedDeparture* prepared);
     void checkRoute(int v) const;
     bool hasUnsafeLink(int lane) const;
-    bool isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming);
+    // Proof of a homogeneous stationary queue built from an empty lane
+    // by the current serial reentry pass. Never retained across steps.
+    class ReentryRun {
+        friend class Sim;
+        int lane = -1, front = -1;
+        size_t size = 0;
+    };
+    bool isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming,
+                            ReentryRun* run = nullptr);
     double safeInsertionSpeedSL(int v, int lane, double seen, const LeaderInfo& leaders, double speed) const;
     double insertionPosLat = 0;  // the lateral position of the vehicle being inserted (insertion is serial)
     double departPosLatOf(int v, int lane, int attempt) const;  // MSLane::getDepartPosLat
@@ -1760,6 +1785,20 @@ public:
     void checkTransfers();
 
     // vehicle routing (routing.cpp)
+    // An immutable routing request can exist before a vehicle is built.
+    // Only railway reversals need a real train and its live vehicle slot.
+    struct RouteProfile {
+        SVCPermissions vclass;
+        int type, mode;
+        uint32_t seed;
+        double speedFactor, maxSpeed;
+        int vehicle = -1;
+        bool ignoreTransient() const { return mode > 0 && (mode & 8) != 0; }
+    };
+    RouteProfile routingProfile(int v) const {
+        const auto& x = veh[v];
+        return {x.vclass, kin[v].type, x.routingMode, x.randomSeed, x.speedFactor, vehMaxSpeed(v), v};
+    }
     struct RouteWS {  // per-thread Dijkstra state and the query settings
         bool staticEffort = false;  // MSNet's router (minimum travel times) instead of the routing device's
         bool timeOverflow = false;
@@ -1777,6 +1816,9 @@ public:
         std::vector<int> rrTouched;
         std::vector<int> rrHeap;
     };
+    // One reusable set of search buffers per executing thread. Only
+    // borrow it for one non-nested route calculation at a time.
+    static RouteWS& routingScratch();
     // RailEdge (utils/router/RailEdge.h): a network edge or a train reversal onto the bidi edge
     struct RailRouteEdge {
         int original = -1;              // network edge, -1 for a reversal
@@ -1802,6 +1844,10 @@ public:
     Time rtEngineFrom = TIME_MAX;  // MSRoutingEngine::isEnabled from this step on (the first device is built)
     bool rtEdgeUpdates = false;  // MSRoutingEngine::hasEdgeUpdates
     std::vector<std::vector<std::pair<int, int>>> rtViaSucc;  // (node count: edges and taz connectors)
+    // Dense graph slots can change on publication. Keep the original
+    // random-cost and equal-effort ordering keys independent of storage.
+    std::vector<int> rtIdentity;
+    int routeKey(int edge) const { return rtIdentity.empty() ? edge : rtIdentity[edge]; }
     std::vector<Taz> tazs;
     std::unordered_map<std::string, int> tazIdx;
     int tazNode(int taz, bool source) const { return (int)net.edges.size() + 2 * taz + (source ? 1 : 0); }  // MSEdge::myViaSuccessors (successor, via edge)
@@ -1812,7 +1858,6 @@ public:
     std::vector<std::vector<std::string>> preferenceLines;  // PREFERENCE routingType vClasses vTypes priority
     std::vector<double> rtPref;              // per vehicle type and routing type: MSNet::getPreference
     double rtPriorityFactor = 0, rtMinPriority = 0, rtPriorityRange = 0;
-    double routingExtras(int e, int v, double effort) const;
     double routingExtrasFor(int e, uint32_t randomSeed, int type, double effort) const;
     std::vector<double> rtSpeed;        // MSRoutingEngine::myEdgeSpeeds (empty until first used)
     std::vector<double> rtPast;         // myPastEdgeSpeeds (rtSteps per edge)
@@ -1827,7 +1872,8 @@ public:
     std::vector<std::pair<Time, int>> preRerouteQueue, rerouteQueue;  // min-heaps (step, vehicle)
     std::vector<int> rtDue;
     void initRouting();
-    void buildRoutingGraph();
+    void enableClientRouting();
+    void buildRoutingGraph(ThreadPool* workers = nullptr);
     void refreshRoutingPermissions(int edge) noexcept;
     bool routingTablesConsistent() const noexcept;
     void pushPreReroute(int v, Time t);
@@ -1841,21 +1887,36 @@ public:
     void routingInitWeights();
     void adaptEdgeWeights();
     // t: the time the edge is entered (default: the query time; loaded weights depend on it)
-    double routingEffort(int e, int v, const RouteWS& ws, double t = -1) const;
-    bool routeProhibited(int e, int v, const RouteWS& ws) const;
-    double prohibitionDelay(int e, int v, const RouteWS& ws, double t) const;
-    double routeViaEffort(int via, int v, const RouteWS& ws, double t = -1) const;
+    double routingEffort(int e, const RouteProfile& driver, const RouteWS& ws, double t = -1) const;
+    bool routeProhibited(int e, const RouteProfile& driver, const RouteWS& ws) const;
+    double prohibitionDelay(int e, const RouteProfile& driver, const RouteWS& ws, double t) const;
+    double routeViaEffort(int via, const RouteProfile& driver, const RouteWS& ws,
+                          double t = -1, double accumulated = 0) const;
     // loaded edge weights (--weight-files): per edge (begin, end, travel time), the last loaded wins
     struct LoadedWeight {
         double begin, end, value;
     };
     std::vector<std::vector<LoadedWeight>> loadedWeights;
     bool loadedTravelTime(int e, double t, double& value) const;  // MSEdgeWeightsStorage::retrieveExistingTravelTime
-    bool routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS& ws) const;
-    bool routeComputePos(int from, double fromPos, int to, double toPos, int v, std::vector<int>& into, RouteWS& ws) const;
-    double routeCosts(const std::vector<int>& edges, int v, const RouteWS& ws) const;
+    bool routeCompute(int from, int to, const RouteProfile& driver, std::vector<int>& into, RouteWS& ws) const;
+    bool routeComputePos(int from, double fromPos, int to, double toPos, const RouteProfile& driver,
+                         std::vector<int>& into, RouteWS& ws) const;
+    double routeCosts(const std::vector<int>& edges, const RouteProfile& driver, const RouteWS& ws) const;
     // SUMOAbstractRouter::recomputeCostsPos at time t (seconds)
-    double routeCostsPos(const std::vector<int>& edges, int v, RouteWS& ws, double fromPos, double toPos, double t) const;
+    double routeCostsPos(const std::vector<int>& edges, const RouteProfile& driver, RouteWS& ws,
+                         double fromPos, double toPos, double t) const;
+    bool routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS& ws) const {
+        return routeCompute(from, to, routingProfile(v), into, ws);
+    }
+    bool routeComputePos(int from, double fromPos, int to, double toPos, int v, std::vector<int>& into, RouteWS& ws) const {
+        return routeComputePos(from, fromPos, to, toPos, routingProfile(v), into, ws);
+    }
+    double routeCosts(const std::vector<int>& edges, int v, const RouteWS& ws) const {
+        return routeCosts(edges, routingProfile(v), ws);
+    }
+    double routeCostsPos(const std::vector<int>& edges, int v, RouteWS& ws, double fromPos, double toPos, double t) const {
+        return routeCostsPos(edges, routingProfile(v), ws, fromPos, toPos, t);
+    }
     // MSBaseVehicle::StopEdgeInfo: the targets of a reroute
     struct StopEdgeInfo {
         int edge;
@@ -1874,10 +1935,11 @@ public:
                                          const std::vector<int>& edges, Time maxDelay, RouteWS& ws) const;
     const std::vector<int>& stopAlternatives(const Veh& x, int stop) const;  // MSNet::getStoppingPlaceAlternatives
     int rerouteOriginIdx(int v) const;
-    bool reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge = -1, bool silent = false, int rerouter = -1);
+    bool reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge = -1, bool silent = false, int rerouter = -1,
+                 const std::vector<int>* initialPath = nullptr);
     bool replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int originIdx, bool patchStops = false, int rerouter = -1,
                            std::vector<Stop>* editedStops = nullptr);
-    void deviceReroute(int v, bool onInit, RouteWS& ws);
+    void deviceReroute(int v, bool onInit, RouteWS& ws, const std::vector<int>* initialPath = nullptr);
     void rerouteBatch(const std::vector<int>& due, bool onInit);
     void preInsertionReroutes();
     void periodicReroutes();
@@ -2472,6 +2534,7 @@ public:
     double parsePersonPosLat(const std::string& value, int edge, int departLane) const;
     void applyPedOptions();
     void initPersons();
+    void preparePersonStorage();
     bool personsDone() const { return nPersonsEnded == (int)persons.size(); }
     // persons riding vehicles (transport.cpp)
     std::map<int, std::vector<int>> waiting4Vehicle;  // MSTransportableControl::myWaiting4Vehicle (per edge)

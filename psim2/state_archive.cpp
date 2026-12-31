@@ -15,6 +15,20 @@
 #include <zlib.h>
 
 namespace ps::state {
+inline void fields(Codec& a, RetiredRoad& x) {
+    a(x.key, x.from, x.to);
+}
+inline void fields(Codec& a, SavedItinerary& x) {
+    a(x.edges, x.position, x.time, x.reason);
+}
+inline void fields(Codec& a, LiveTrip& x) {
+    a(x.prefix, x.history, x.origin, x.destination, x.junction, x.lane, x.reason, x.interrupted,
+      x.downstream, x.lastPosition, x.since, x.resumed, x.position, x.offRoad, x.circulating, x.requireReturn);
+}
+inline void fields(Codec& a, LiveTraffic& x) {
+    a(x.enabled, x.roam, x.nextKey, x.accessChanged, x.displaced, x.reinserted,
+      x.cancelled, x.relocationMeters, x.retired, x.retiredStreams, x.programs, x.trips, x.dormant);
+}
 inline void fields(Codec& a, NetworkRequest& x) {
     a(x.at, x.deadline, x.base, x.mode, x.path, x.mapping, x.sources, x.migrateOccupied, x.maxDisplacement, x.limits);
     if (x.isAccess()) a(x.permissions);
@@ -41,8 +55,12 @@ constexpr uint32_t constructionRevision = 12;
 constexpr uint32_t offsetRevision = 13;
 constexpr uint32_t shapeRevision = 14;
 constexpr uint32_t groupRevision = 15;
+constexpr uint32_t liveRoadRevision = 16;
 
 uint32_t payloadRevision(const Sim& s) {
+    if (s.netUpdates && (s.netUpdates->live.enabled ||
+            std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
+                [](const NetworkRequest& r) { return r.liveRoads(); }))) return liveRoadRevision;
     if (s.netUpdates && (!s.netUpdates->originalShape.empty() ||
             std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
                 [](const NetworkRequest& r) { return r.isReshape(); }))) return shapeRevision;
@@ -206,9 +224,9 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > groupRevision) {
+    if (version < sceneRevision || version > liveRoadRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(groupRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(liveRoadRevision));
     }
     // Only grouped runs use the wrapper. The nested revision selects
     // the existing payload for sensors, road history and random draws.
@@ -216,7 +234,8 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     if (version == groupRevision) {
         version = payloadRevision(s);
         a(version);
-        require(version >= sceneRevision && version <= shapeRevision, "invalid grouped checkpoint payload");
+        require((version >= sceneRevision && version <= shapeRevision) || version == liveRoadRevision,
+                "invalid grouped checkpoint payload");
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
     bool replay = version == randomRevision || (version >= constructionRevision && bool(s.replay));
@@ -342,6 +361,7 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
                         current.scale(lane.length) == lane.lengthGeometryFactor, "invalid reshaped lane " + name);
             }
         }
+        if (version == liveRoadRevision) a(s.rtIdentity, s.netUpdates->live);
         require(payloadRevision(s) == version, "missing construction state");
     }
     if (replay) {
@@ -380,6 +400,7 @@ void validate(Sim& x, const Sim& s, Time time) {
             && x.net.tls.size() == x.tlsRT.size() && x.net.links.size() == x.approaching.size(),
             "inconsistent network tables");
     require(x.routingTablesConsistent(), "inconsistent routing tables");
+    updates::validateLiveTraffic(x);
     for (const auto* queue : {&x.preRerouteQueue, &x.rerouteQueue})
         for (const auto& event : *queue)
             require(size_t(event.second) < n, "invalid routing event vehicle");
@@ -623,6 +644,12 @@ void commit(Sim& s, Sim& x) noexcept {
     s.arrivalLoops.swap(x.arrivalLoops);
     exchangeValue(s.opt.tlsDelayRange, x.opt.tlsDelayRange);
     s.rtTurnTT.swap(x.rtTurnTT);
+    s.rtIdentity.swap(x.rtIdentity);
+    exchangeValue(s.pedRouter, x.pedRouter);
+    exchangeValue(s.imNet, x.imNet);
+    s.pedSnapOnLane.swap(x.pedSnapOnLane);
+    s.pedInWave.swap(x.pedInWave);
+    s.pedChanged.swap(x.pedChanged);
     s.rtTurnCount.swap(x.rtTurnCount);
     auto& m = s.sensors;
     m.signals.swap(x.sensors.signals);
@@ -716,6 +743,13 @@ void restore(Sim& s, const std::string& image, Time time, const std::string& hea
 void install(Sim& s, Sim& next, Time time) {
     validate(next, s, time);
     next.net.computeAllowedLanes();
+    if (!next.persons.empty()) {
+        next.pedRouter.walkOppositeFactor = next.opt.walkOppositeFactor;
+        next.pedRouter.build(next.net);
+        next.pedSnapOnLane.resize(next.net.lanes.size());
+        next.pedInWave.assign(next.net.lanes.size(), 0);
+        next.pedChanged.assign(next.persons.size(), 0);
+    }
     if (s.opt.state.offsetSet && s.opt.state.beginSet) next.opt.begin = s.opt.begin;
     adjust(next, time);
     commit(s, next);

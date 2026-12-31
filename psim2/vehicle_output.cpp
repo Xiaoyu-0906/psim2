@@ -1,6 +1,6 @@
 // Adapted from Eclipse SUMO 1.28.0 MSDevice_Vehroutes, SUMOVehicleParameter,
 // MSStopOut and MSAbstractLaneChangeModel::laneChangeOutput (DLR, EPL-2.0).
-#include "model.hpp"
+#include "net_update.hpp"
 #include <iomanip>
 #include <sstream>
 
@@ -137,22 +137,47 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
     if (!unfinished) attr(out, "arrival", formatSumoTime(x.arrivalTime));
     // MSDevice_Vehroutes preserves the untravelled tail after arrivalEdge.
     const auto& edges = routes.at(extra.fullRoute >= 0 ? extra.fullRoute : x.route);
-    if (opt.routeLength) {
+    const auto* trip = updates::liveTrip(*this, v);
+    const size_t prior = trip ? trip->prefix.size() : 0;
+    if (opt.routeLength && trip && (prior || trip->offRoad)) {
+        attr(out, "routeLength", number(x.routeLength + (unfinished ? std::max(0., kin[v].pos) : 0.)));
+    } else if (opt.routeLength) {
         const auto n = std::min(edges.size(), static_cast<size_t>(x.routeIdx + 1));
         const std::vector<int> part(edges.begin(), edges.begin() + n);
         const double to = unfinished ? kin[v].pos : x.arrivalPos;
         attr(out, "routeLength", number(routeDistanceBetween(part, x.departPosActual, to)));
     }
     out << ">\n";
-    if (!extra.replacedRoutes.empty()) out << "        <routeDistribution>\n";
-    for (const auto& old : extra.replacedRoutes) {
+    const bool alternatives = !extra.replacedRoutes.empty() || (trip && !trip->history.empty());
+    if (alternatives) out << "        <routeDistribution>\n";
+    if (trip) for (const auto& old : trip->history) {
         out << "            <route";
-        attr(out, "replacedOnEdge", old.position < 0 ? "" : net.edges.at(old.edges.at(old.position)).id);
+        attr(out, "replacedOnEdge", old.position < 0 ? "" : old.edges.at(old.position));
         if (old.position > 0) attr(out, "replacedOnIndex", std::to_string(old.position));
         attr(out, "reason", old.reason);
         attr(out, "replacedAtTime", timeText(old.time));
         attr(out, "probability", "0");
         std::string ids;
+        for (const auto& id : old.edges) {
+            if (!ids.empty()) ids += ' ';
+            ids += id;
+        }
+        attr(out, "edges", ids);
+        out << "/>\n";
+    }
+    for (const auto& old : extra.replacedRoutes) {
+        out << "            <route";
+        attr(out, "replacedOnEdge", old.position < 0 ? "" : net.edges.at(old.edges.at(old.position)).id);
+        if (old.position >= 0 && prior + old.position > 0)
+            attr(out, "replacedOnIndex", std::to_string(prior + old.position));
+        attr(out, "reason", old.reason);
+        attr(out, "replacedAtTime", timeText(old.time));
+        attr(out, "probability", "0");
+        std::string ids;
+        if (trip) for (const auto& id : trip->prefix) {
+            if (!ids.empty()) ids += ' ';
+            ids += id;
+        }
         for (const int edge : old.edges) {
             if (!ids.empty()) ids += ' ';
             ids += net.edges.at(edge).id;
@@ -164,16 +189,20 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
         }
         out << "/>\n";
     }
-    if (!extra.replacedRoutes.empty()) out << "    ";
+    if (alternatives) out << "    ";
     out << "        <route edges=\"";
-    for (size_t i = 0; i < edges.size(); ++i) {
+    if (trip) for (size_t i = 0; i < prior; ++i) {
         if (i) out << ' ';
+        out << xmlEscape(trip->prefix[i]);
+    }
+    for (size_t i = 0; i < edges.size(); ++i) {
+        if (prior || i) out << ' ';
         out << xmlEscape(net.edges.at(edges[i]).id);
     }
     out << '"';
     if (opt.routeExits) {
         out << " exitTimes=\"";
-        for (size_t i = 0; i < edges.size(); ++i) {
+        for (size_t i = 0; i < prior + edges.size(); ++i) {
             if (i) out << ' ';
             if (i < extra.exitTimes.size()) out << timeText(extra.exitTimes[i]);
             else if (!unfinished && i == extra.exitTimes.size()) out << formatSumoTime(x.arrivalTime);
@@ -182,7 +211,7 @@ void Sim::writeXmlRoute(int v, bool unfinished) {
         out << '"';
     }
     out << "/>\n";
-    if (!extra.replacedRoutes.empty()) out << "        </routeDistribution>\n";
+    if (alternatives) out << "        </routeDistribution>\n";
     const auto writeStop = [&](int index, Time started, Time ended, Time until, Time arrival) {
         if (index >= 0 && static_cast<size_t>(index) < fields.stops.size()) {
             stopFields(out, fields.stops[index], started, ended, until, arrival, opt.routeExits);

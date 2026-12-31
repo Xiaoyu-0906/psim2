@@ -45,6 +45,7 @@ struct PermissionBatch {
         history.originalPermissions.merge(originals);
         if (!lanes.empty()) {
             exchange(s);
+            if (history.live.enabled) history.live.accessChanged = true;
             // A prior static route query can leave these masks populated.
             // Only publish them after the receipt succeeds, never on preview.
             if (!s.rtPerm.empty()) {
@@ -57,8 +58,9 @@ struct PermissionBatch {
 
 private:
     static void checkScene(const Sim& s) {
+        const bool live = s.netUpdates && s.netUpdates->live.enabled;
         if (s.net.haveTransientPermissions || !s.net.permissionChanges.empty() || s.hasRerouters() ||
-            s.rtActive || s.rtAdapt || s.sceneHasSpeedSigns)
+            (!live && (s.rtActive || s.rtAdapt)) || s.sceneHasSpeedSigns)
             throw std::runtime_error("permission batch conflicts with active routing or signs");
         if (s.railActive || s.sublane)
             throw std::runtime_error("permission batch requires discrete road traffic");

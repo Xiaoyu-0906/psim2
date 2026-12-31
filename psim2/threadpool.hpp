@@ -55,7 +55,26 @@ public:
     // Elapsed seconds, not CPU time. A serial call occupies only the
     // caller. The remaining capacity also includes synchronization,
     // load imbalance and any configured workers left idle deliberately.
-    enum Tag { T_PLAN, T_APPROACH, T_EXEC, T_INTEGRATE, T_PARTIALS, T_LC_SNAP, T_LC, T_LC_PUBLISH, T_PED, T_COLLISION, T_OTHER, T_DEPART, T_NUM };
+    enum Tag { T_PLAN, T_APPROACH, T_EXEC, T_INTEGRATE, T_PARTIALS, T_LC_SNAP, T_LC, T_LC_PUBLISH, T_PED, T_COLLISION, T_OTHER, T_DEPART, T_ROUTE, T_NUM };
+    // The regular step may be small even when a large batch arrives
+    // in an empty city. Only the owner may enter a scope, between jobs.
+    class Batch {
+        ThreadPool& pool;
+        bool serial;
+        Tag previous;
+    public:
+        Batch(ThreadPool& p, size_t count, int threshold, Tag tag)
+                : pool(p), serial(p.mySerial), previous(p.myTag) {
+            if (count >= size_t(threshold)) p.mySerial = false;
+            p.myTag = tag;
+        }
+        Batch(const Batch&) = delete;
+        Batch& operator=(const Batch&) = delete;
+        ~Batch() {
+            pool.mySerial = serial;
+            pool.myTag = previous;
+        }
+    };
     struct Stat {
         long long calls = 0, serialCalls = 0;
         double wall = 0, busy = 0, serialWall = 0;
@@ -63,7 +82,7 @@ public:
     void setTag(Tag t) { myTag = t; }
     const Stat& stat(int t) const { return myStats[t]; }
     static const char* tagName(int t) {
-        static const char* names[] = {"plan", "approach", "exec", "integrate", "partials", "lcSnap", "lc", "lcPublish", "ped", "collision", "other", "depart"};
+        static const char* names[] = {"plan", "approach", "exec", "integrate", "partials", "lcSnap", "lc", "lcPublish", "ped", "collision", "other", "depart", "route"};
         return names[t];
     }
 

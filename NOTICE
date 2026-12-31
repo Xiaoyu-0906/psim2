@@ -1,8 +1,13 @@
-psim2 v0.1-experimental
+psim2 v0.2-experimental
 
 psim2 is distributed under the Eclipse Public License 2.0. See LICENSE.
 
 This project adapts microscopic simulation algorithms from Eclipse SUMO 1.28.0.
+
+The optional lamp hints in psim2/city_frame.hpp follow MSVehicle::setBrakingSignals
+and MSVehicle::setBlinkerInformation. Internal-edge routing costs follow
+SUMOAbstractRouter::updateViaEdgeCost (Eclipse SUMO 1.28.0, DLR and contributors,
+EPL-2.0). The city adapter uses original code and SUMO PlainXML inputs.
 
 The optional order of type draws in tools/psim2scen.py, psim2/sim.cpp and
 psim2/demand.cpp follows MSRouteHandler, MSInsertionControl, RandomDistributor

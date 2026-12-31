@@ -634,8 +634,10 @@ def main(argv=None, *, quiet=False, network_context=None):
         """MapMatcher::parseGeoEdges for the class of the vehicle's type (passenger for distributions)"""
         t = types.get(veh_el.get("type", "DEFAULT_VEHTYPE"), {})
         vbit = psim2net.VCLASS_BITS[t.get("vClass", "passenger")]
-        return matcher().match(positions, geo, vbit, is_from, "for %s '%s'" % (veh_el.tag, veh_el.get("id")), tazs_def,
-                               force_edge)
+        # MSRouteHandler::addStop maps a stop directly to an edge
+        # using the owner's ID. Endpoint queries use a tagged route ID.
+        rid = veh_el.get("id") if force_edge else "for %s '%s'" % (veh_el.tag, veh_el.get("id"))
+        return matcher().match(positions, geo, vbit, is_from, rid, tazs_def, force_edge)
 
     def geo_match(el, attr_xy, attr_lonlat, is_from):
         """the edges (or zone connectors) of the positions in attr_xy / attr_lonlat, None without them"""
@@ -736,7 +738,8 @@ def main(argv=None, *, quiet=False, network_context=None):
         """MapMatcher::parseGeoEdges for the class of the person's type"""
         t = types.get(person.get("type", "DEFAULT_PEDTYPE"), {})
         vbit = psim2net.VCLASS_BITS[t.get("vClass", "pedestrian")]
-        return matcher().match(positions, geo, vbit, is_from, "for person '%s'" % person.get("id"), tazs_def, force_edge)
+        rid = person.get("id") if force_edge else "for person '%s'" % person.get("id")
+        return matcher().match(positions, geo, vbit, is_from, rid, tazs_def, force_edge)
 
     junction_stops = {}
 

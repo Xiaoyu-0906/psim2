@@ -109,7 +109,7 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
             throw std::runtime_error(r.isAccess() ? "missing lane permissions" : "missing lane limits");
         return r;
     }
-    if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain" && !r.construction())
+    if (r.mode != "publish" && r.mode != "dryRun" && r.mode != "drain" && !r.construction() && !r.liveRoads())
         throw std::runtime_error("invalid network action " + r.mode);
     if (!(in >> std::quoted(r.path)) || r.path.empty()) throw std::runtime_error("missing network");
     r.path = (directory / r.path).string();
@@ -118,7 +118,7 @@ static NetworkRequest parse(const std::string& line, const std::filesystem::path
         if (!(in >> std::quoted(r.mapping))) throw std::runtime_error("invalid lane mapping path");
         r.mapping = r.mapping == "-" ? "" : (directory / r.mapping).string();
     }
-    if (r.construction() && (in >> std::ws && !in.eof())) {
+    if ((r.construction() || r.liveRoads()) && (in >> std::ws && !in.eof())) {
         if (!(in >> extra)) throw std::runtime_error("missing displacement limit");
         r.maxDisplacement = sceneNumber(extra, "maximum displacement");
         if (!(r.maxDisplacement > 0 && r.maxDisplacement <= 100))
@@ -208,7 +208,7 @@ Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute) {
 
 static std::string report(const Sim& s, const NetworkRequest& r, const std::string& status,
                           const std::string& reason, const Prepared* p = nullptr, bool detailed = true,
-                          const GeometryBatch* geometry = nullptr) {
+                          const GeometryBatch* geometry = nullptr, bool listJourneys = true) {
     std::ostringstream out;
     out << std::setprecision(17)
         << "{\"version\":1,\"timeMs\":" << s.now << ",\"action\":" << json(r.mode)
@@ -225,6 +225,7 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
     const bool same = geometry ? geometry->shapes.empty() : p && p->unchanged;
     const char* policy = r.isOffsets() ? "construction-translation" :
                          r.isReshape() ? "construction-reshape" :
+                         r.liveRoads() ? "live-safe-reentry" :
                          r.construction() ? "construction-relative-length" : "lane-correspondence-relative-length";
     out << ",\"running\":" << s.running.size() << ",\"vehicles\":" << s.veh.size()
         << ",\"unchanged\":" << (same ? "true" : "false")
@@ -263,9 +264,22 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
             << ",\"existingWidthExcessCount\":" << counts.widthExcesses
             << ",\"largestDisplacement\":" << counts.largestDisplacement;
     }
-    out << "},\"demandMigration\":{\"vehicles\":[" << (p ? p->repairs.str() : "")
+    out << "},\"demandMigration\":{\"vehicles\":[" << (p && listJourneys ? p->repairs.str() : "")
         << "],\"retiredRoutes\":[" << (p ? p->retired.str() : "") << ']';
     if (r.construction()) out << ",\"replacedEdges\":[" << (p ? p->replacements.str() : "") << ']';
+    if (r.liveRoads() && p) {
+        out << ",\"journeyDetails\":" << (listJourneys ? "true" : "false")
+            << ",\"journeyCount\":" << p->changedJourneys.size();
+        out << ",\"searches\":" << p->searches << ",\"waiting\":" << p->blocked
+            << ",\"circulating\":" << p->roaming << ",\"displaced\":" << p->evacuate.size();
+        out << ",\"retiredOverrides\":[";
+        bool comma = false;
+        for (const auto& lane : p->retiredOverrides) {
+            out << (comma ? "," : "") << json(lane);
+            comma = true;
+        }
+        out << ']';
+    }
     out << "}}";
     return out.str();
 }
@@ -371,7 +385,8 @@ static void writeEditEvents(Sim& s, NetworkUpdates& state) {
 }
 
 static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& r, Preview& slot,
-                           bool detailed = true, NetworkDraft* draft = nullptr, Preview* retired = nullptr) {
+                           bool detailed = true, NetworkDraft* draft = nullptr, Preview* retired = nullptr,
+                           bool listJourneys = true) {
     Preview cached = std::move(slot), plan;
     Limits limits;
     GeometryBatch geometry;
@@ -397,22 +412,33 @@ static std::string attempt(Sim& s, NetworkUpdates& state, const NetworkRequest& 
         } else {
             if (s.net.version - state.published != state.attributeBatches)
                 throw std::runtime_error("untracked attribute edits cannot be combined with network replacement");
-            if (cached && (!detailed || cached->detailed) && cached->matches(s, r)) {
+            if (cached && (!detailed || cached->detailed) &&
+                    (!listJourneys || cached->listJourneys) && cached->matches(s, r)) {
                 plan = std::move(cached);
             } else {
                 cached.reset();
                 plan = std::make_unique<Prepared>(s, detailed);
+                plan->listJourneys = listJourneys;
                 plan->prepare(s, r, s.pool, draft);
             }
         }
         if (s.opt.fcdEditEvents && !r.preview()) {
-            if (plan) events = editEvents(s, plan->next, r, plan->frameBreaks);
+            if (plan) {
+                events = editEvents(s, plan->next, r, plan->frameBreaks);
+                for (int v : plan->evacuate) {
+                    const auto& lane = s.net.lanes.at(s.kin[v].lane);
+                    events += "{\"timeMs\":" + std::to_string(s.now) + ",\"revision\":" +
+                        std::to_string(s.net.version + 1) + ",\"event\":\"start\",\"kind\":\"teleport\","
+                        "\"reason\":\"road-work\",\"id\":" + json(s.veh[v].id) +
+                        ",\"lane\":" + json(lane.id) + ",\"pos\":" + std::to_string(s.kin[v].pos) + "}\n";
+                }
+            }
             else if (r.isGeometry()) events = editEvents(s, s, r, geometry.moved);
         }
         result = report(s, r, r.preview() ? "preview" : "published", "", plan.get(), detailed,
-                        r.isGeometry() ? &geometry : nullptr);
+                        r.isGeometry() ? &geometry : nullptr, listJourneys);
     } catch (const std::exception& error) {
-        return record(state, report(s, r, "rejected", error.what(), plan.get(), detailed));
+        return record(state, report(s, r, "rejected", error.what(), plan.get(), detailed, nullptr, listJourneys));
     }
     // Even receipt allocation or a failed write must not follow the commit.
     result = record(state, std::move(result));
@@ -580,10 +606,11 @@ void Sim::openUpdateLogs() {
 }
 
 std::string updates::publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed,
-                             NetworkDraft* draft, Preview* retired) {
+                             NetworkDraft* draft, Preview* retired, bool listJourneys) {
+    if (!request.liveRoads() && !listJourneys) throw std::runtime_error("journey summaries require live roads");
     if (request.isLimits() || request.isAccess() || request.isRestore() || request.isGeometry()) slot.reset();
     auto state = live.netUpdates ? live.netUpdates : std::make_shared<NetworkUpdates>();
-    auto result = attempt(live, *state, request, slot, detailed, draft, retired);
+    auto result = attempt(live, *state, request, slot, detailed, draft, retired, listJourneys);
     if (!live.netUpdates && (state->published || state->attributeBatches)) live.netUpdates = std::move(state);
     return result;
 }
@@ -681,6 +708,10 @@ void Sim::processNetworkUpdates() {
         }
     }
     writeEditEvents(*this, st);
+    if (st.live.enabled) {
+        resumeLiveTraffic(*this);
+        return;  // live road holds are event-driven, with no per-tick scan
+    }
     for (auto it = st.waiting.begin(); it != st.waiting.end();) {
         const int v = it->first;
         if (it->second > now) { ++it; continue; }

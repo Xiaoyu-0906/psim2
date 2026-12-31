@@ -1,5 +1,6 @@
 // Pedestrian router, see pedrouter.hpp
 #include "pedrouter.hpp"
+#include "ordered_random.hpp"
 
 #include <functional>
 #include <limits>
@@ -193,6 +194,9 @@ bool PedRouter::prohibits(const Network& net, const Node& n, const Trip& trip) c
 
 // PedestrianEdge::getTravelTime (connectors take no time)
 double PedRouter::effort(const Network& net, const Node& n, const Trip& trip, double time) const {
+    // SUMO evaluates the random multiplier even on zero-time connector
+    // edges. Only the ordered pedestrian sweep can receive this stream.
+    const double ordered = trip.randomFactor > 1 && trip.ordered ? trip.ordered->globalDraw() : 0.;
     if (n.kind != PED) {
         return 0.;
     }
@@ -225,7 +229,9 @@ double PedRouter::effort(const Network& net, const Node& n, const Trip& trip, do
     }
     double tt = length / (trip.speed * (n.opposite ? walkOppositeFactor : 1.)) + tlsDelay;
     if (trip.randomFactor > 1) {
-        tt *= 1. + rand01(trip.randomSeed, trip.randomKey, (uint64_t)(&n - myNodes.data()), RP_PERSON_ROUTE) * (trip.randomFactor - 1.);
+        const double draw = trip.ordered ? ordered :
+            rand01(trip.randomSeed, trip.randomKey, (uint64_t)(&n - myNodes.data()), RP_PERSON_ROUTE);
+        tt *= 1. + draw * (trip.randomFactor - 1.);
     }
     return trip.edgeFactor != nullptr ? tt * (*trip.edgeFactor)[n.edge] : tt;  // IntermodalEdge::getRoutingFactor
 }

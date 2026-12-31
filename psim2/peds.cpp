@@ -613,16 +613,20 @@ void Sim::initPersons() {
         waiting4Departure[step].push_back(p);
     }
     edgePersons.assign(net.edges.size(), 0);
-    if (!persons.empty()) {
-        initWalkingAreaPaths();
-        pedRouter.walkOppositeFactor = opt.walkOppositeFactor;
-        pedRouter.build(net);
-        pedsOnLane.assign(net.lanes.size(), {});
-        pedSnapOnLane.assign(net.lanes.size(), {});
-        pedInWave.assign(net.lanes.size(), 0);
-        approachingPersons.assign(net.links.size(), {});
-        pedChanged.assign(persons.size(), 0);
-    }
+    if (!persons.empty()) preparePersonStorage();
+}
+
+// Used at load, on an isolated replacement graph, or for the very first
+// runtime passenger in an empty session. Never reset existing walkers.
+void Sim::preparePersonStorage() {
+    initWalkingAreaPaths();
+    pedRouter.walkOppositeFactor = opt.walkOppositeFactor;
+    pedRouter.build(net);
+    pedsOnLane.assign(net.lanes.size(), {});
+    pedSnapOnLane.assign(net.lanes.size(), {});
+    pedInWave.assign(net.lanes.size(), 0);
+    approachingPersons.assign(net.links.size(), {});
+    pedChanged.assign(persons.size(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1420,6 +1424,7 @@ PedNextLane Sim::getNextLane(const PState& p, int currentLane, int prevLane) {
             trip.prohibitedEdge = prevLane >= 0 ? net.lanes[prevLane].edge : -1;
             trip.edgeFactor = prefFactor(persons[p.person].type);
             trip.randomFactor = opt.weightsRandomFactor;
+            trip.ordered = replay.get();
             trip.randomSeed = opt.seed;
             trip.randomKey = ((uint64_t)p.person << 24) ^ (uint64_t)now ^ ((uint64_t)currentEdge << 40);
             const std::vector<int> crossingRoute = pedRouter.compute(net, trip);
@@ -1618,6 +1623,7 @@ void Sim::pedAdd(int pi) {
             trip.speed = walkMaxSpeed(pi, stage);
             trip.edgeFactor = prefFactor(persons[pi].type);
             trip.randomFactor = opt.weightsRandomFactor;
+            trip.ordered = replay.get();
             trip.randomSeed = opt.seed;
             trip.randomKey = ((uint64_t)pi << 24) ^ (uint64_t)now ^ ((uint64_t)edge << 40);
             const std::vector<int> crossingRoute = pedRouter.compute(net, trip);
@@ -1645,7 +1651,9 @@ void Sim::pedAdd(int pi) {
             p.posLat = sw * (numStripes(lane) - 1) - p.posLat;
         }
     } else if (p.posLat == RANDOM_POS_LAT) {
-        p.posLat = rand01(opt.seed, (uint64_t)pi, (uint64_t)person.step, RP_PERSON_POSLAT) * sw * (numStripes(lane) - 1);
+        const double draw = replay ? replay->globalDraw() :
+            rand01(opt.seed, (uint64_t)pi, (uint64_t)person.step, RP_PERSON_POSLAT);
+        p.posLat = draw * sw * (numStripes(lane) - 1);
     } else {
         p.posLat = .5 * (net.lanes[lane].width - sw) - p.posLat;  // posLatConversion
     }
@@ -2303,7 +2311,11 @@ void Sim::pedWalk(PState& p, const std::vector<PedObstacle>& obs) {
         p.jammed = false;
     }
     // dawdling
-    const double dawdle = std::min(xSpeed, rand01(opt.seed, (uint64_t)p.person, (uint64_t)step, RP_PED_DAWDLE) * vMax * striping.dawdling);
+    // Even zero dawdling consumes a reference draw before the next
+    // trip search. Reference replay uses the serial active-lane sweep.
+    const double draw = replay ? replay->globalDraw() :
+        rand01(opt.seed, (uint64_t)p.person, (uint64_t)step, RP_PED_DAWDLE);
+    const double dawdle = std::min(xSpeed, draw * vMax * striping.dawdling);
     xSpeed -= dawdle;
     const double maxYSpeed = std::min(std::max(vMax * LATERAL_SPEED_FACTOR, vMax - xSpeed), sw);
     double ySpeed = 0;

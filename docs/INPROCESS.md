@@ -55,6 +55,77 @@ benchmark to catch a different package earlier on the Python search path.
 Keep the ordinary Python client for tests of the TCP path. Do not set
 `LIBTRACI_AS_TRACI` at the same time.
 
+## City demand and activities
+
+The [city example](../examples/live_city.py) submits live road trips,
+walks, scheduled buses and riders after startup. The optional [host
+adapter](../experimental/inprocess/city.py) also compiles road plans in
+the background and resolves building entrances when admitting requests.
+The [rail example](../examples/live_rail.py) uses the same demand API
+on fixed track. See [CITY_TRAFFIC](CITY_TRAFFIC.md) and the
+[operation catalogue](CITY_OPERATIONS.md) for the fields and lifecycle.
+
+- `planRoutes(rows, expectedRevision=...)` sends 1 to 4096 road or bus
+  queries. Activate `live=True` first. A route uses the specified type's
+  mean driver, current weights and an ID-derived cost seed if needed.
+  A bus query uses ordered stops, optionally with start and end depots.
+  Results give edges and a weighted cost in seconds, or an explicit
+  failure. No driver is created, boarding position taken or reservation
+  made. Keep a proposed route paired with its clock, revision and epoch.
+- `submitTrips(rows, expectedRevision=...)` checks the graph generation
+  and returns ordered per-request results for up to 65536 rows. Use
+  `drive`, `walk`, `bus`, `ride` or `train` with predeclared types and
+  stops. Vehicles accept `departLane` and `departSpeed`. The defaults
+  are `best` and `avg`. A stale batch has no effect.
+  The host decides which rejected requests to correct and resubmit.
+  A `ride` may include start and end roads and positions for walking
+  to and from the service. Check `finalDestination` separately from the
+  destination of the person's current stage.
+- `getMobilityClock()` returns the simulation time in milliseconds, road
+  revision and session epoch without visiting any agents.
+- `getMobilityFrame(includeRoutes=False, includePending=False, includeFinished=False, includeContext=False, includeInfrastructure=False)`
+  returns vehicle and person activities, carrier names, stops, and poses
+  where available. Context gives previous speed, acceleration, the closest
+  primary-lane neighbours, raw and jam waiting times, turn/brake cues and
+  the driver's next connection and approach, when defined. Infrastructure
+  includes signal groups, platforms, rail signals and occupied rail routes.
+  The resulting JSON can be large. These views are sampled observations.
+- `getMobilityDetails(frame, vehicleSlots=[...], personSlots=[...])`
+  reads only selected activity rows in the requested order. Pass a
+  `VehicleFrame` or `MobilityClock`. The engine checks epoch, revision
+  and time before dereferencing any slots. Stale requests fail without
+  changing traffic. Each list must be unique, with at most 65536 total
+  entries. Context is on by default. Routes and infrastructure are off
+  by default. The two namespaces may both contain slot zero. Explicit
+  selections can include pending or finished actors.
+- `getRoadWorkState(includeRoads=False)` reports the current holds,
+  cumulative work-site reentries and optional stable road keys.
+- `getTransferEvents()` reads recent events, including transfers completed
+  within one step. Continue with `after=prior["latest"], epoch=prior["epoch"]`.
+  A positive `missed` means earlier events rolled out of the 4096-entry
+  buffer. Refresh the display and persist events separately if required.
+  Restart the cursor on load. Road-work events use `reason="road-work"`,
+  ordinary gridlocks have traffic causes, and scheduled jumps set `jump`.
+
+```python
+visible = api.getVehicleFrame(bounds=(0., -20., 400., 100.))
+detail = api.getMobilityDetails(visible, vehicleSlots=[v.slot for v in visible.vehicles],
+                                includeRoutes=True)
+signals = api.getMobilityDetails(visible, includeInfrastructure=True)
+```
+
+The first request still accounts for off-camera neighbours on those
+lanes. The second reads infrastructure without formatting vehicle or
+person rows. Reading a slot never gives permission to reuse it after
+loading a different checkpoint. The C equivalents are `psim2_plan_routes`, `psim2_submit_trips`,
+`psim2_mobility_clock`, `psim2_mobility_frame`, `psim2_mobility_details`, `psim2_road_work_state`
+and `psim2_transfer_events`. All share the owner and borrowed-buffer rules
+in [psim2.h](../experimental/inprocess/psim2.h). For a default trip use
+a zero-initialized record, set ID, type, kind and endpoints, set
+`depart_ms`, `origin_pos` and `destination_pos` to `-1` and provide
+positive `dwell_ms` for a scheduled service. Times are milliseconds,
+distance is in metres and speed is in metres per second.
+
 ## Reading a vehicle frame
 
 For a local visualization or controller, `sim.getVehicleFrame()` returns
@@ -241,6 +312,9 @@ It then checks a separate 1,280-vehicle scene with six workers,
 repeated translations, moving windows, empty selections and a rewind.
 It compares serial and parallel migration of 64 queues, including two
 out-of-bounds moves in different parts of the graph.
+The native check also queries 1100 routes, tests a 4400-event overrun
+and compares the resulting poses and transfer order with one and six
+workers. The selection checks guard the slot arrays and version.
 
 Pass a compiled scene with `--sumo-mode` to `psim2_start`. Use TraCI
 command bodies with `psim2_exchange`. The outer socket length is omitted.
@@ -289,7 +363,9 @@ from the same revision.
   process. Use the socket server if process isolation is required.
 - The executable and library share a worker pool policy. At step boundaries
   with fewer than 256 running vehicles and fewer than 256 running people,
-  the submitting thread executes all regions in order. The thread count
+  the submitting thread normally executes the step alone. Large batches
+  of route requests, departures and construction reentries can reactivate
+  workers for that batch only. The thread count
   still controls chunk layout. The native option `--parallel-min-vehicles 0`
   disables this shortcut for profiling and sanitizer runs.
 - Independent of this threshold, the engine runs a lane-change stage

@@ -1056,9 +1056,13 @@ static void executeOrdered(Sim& s, const std::vector<int>& order, Execute& execu
         if (s.opt.sumoOrder && v >= 0) s.removeApproaches(v);
     };
     constexpr int minParallelLanes = 16;
+    // Ordinary routing devices read their vehicle's committed route
+    // during this phase. Pre-insertion and periodic searches run at
+    // separate step boundaries. Keep inline rerouters, per-turn updates
+    // and shared boarding or parking state in the ordered sweep.
     if (!s.pool.parallelEnabled() || order.size() < minParallelLanes || s.haveJoinSplit || s.railActive || s.sublane ||
             s.opt.disconnectedTimeout >= 0 || s.hasParkingAreas() || s.hasRerouters() ||
-            s.rtActive || !s.persons.empty()) {
+            s.rtTurnTT || !s.persons.empty()) {
         for (int i : order) serial(i);
         return;
     }
@@ -1189,8 +1193,12 @@ void Sim::executeMovements() {
         // the disconnected limit is longer, or explicitly zero.
         const int next = opt.disconnectedTimeout >= 0 && firstNotStopped >= 0 ? routeEdge(firstNotStopped, 1) : -1;
         const bool disconnected = next >= 0 && !net.allowedLanes(curEdge(firstNotStopped), next, veh[firstNotStopped].vclass);
-        const bool r1 = !disconnected && firstNotStopped >= 0 && ttt > 0 && veh[firstNotStopped].waitingTime > ttt;
-        const bool r3 = disconnected && veh[firstNotStopped].waitingTime > opt.disconnectedTimeout;
+        const Time limit = disconnected ? opt.disconnectedTimeout : ttt;
+        const bool overdue = firstNotStopped >= 0 && (disconnected || limit > 0) &&
+            veh[firstNotStopped].waitingTime > limit &&
+            (!netUpdates || updates::jamWaiting(*this, firstNotStopped, true) > limit);
+        const bool r1 = !disconnected && overdue;
+        const bool r3 = disconnected && overdue;
         const bool r4 = !r1 && !disconnected && firstNotStopped >= 0 && tttb > 0 && net.lanes[lane].bidi >= 0
                         && veh[firstNotStopped].waitingTime > tttb;
         // trains in a rail signal deadlock
@@ -2135,6 +2143,10 @@ std::string formatSumoTime(double seconds) {
 // unfinished: a vehicle still on the way at the end (--tripinfo-output.write-unfinished, arrival -1)
 // an arrived (or removed) vehicle keeps only what the outputs at the end need (memory of long simulations)
 void Sim::releaseVehicle(int v) {
+    if (netUpdates && netUpdates->live.enabled) {
+        netUpdates->waiting.erase(v);
+        netUpdates->live.trips.erase(v);
+    }
     if (!opt.xmlSummaryPath.empty() || opt.state.scheduled() || opt.interactive()) {
         if (veh[v].departTime < 0) ++xmlDiscarded;
         else xmlTravelTime += now - TIME2STEPS(veh[v].departTime);
@@ -2399,6 +2411,7 @@ void Sim::finishRun() {
                  tAdmission, tInsertionCheck, tAfterInsertion, reusedInsertionChecks, insertionLanesChecked);
     std::fprintf(f, "reusedLaneChangeChecks %d\nlaneChangeLanesChecked %lld\n",
                  reusedLaneChangeChecks, laneChangeLanesChecked);
+    std::fprintf(f, "sharedDepartureSearches %lld\n", sharedDepartureSearches);
     std::fprintf(f, "lcScheduleConflicts %lld\nmaxSpanEdges %d\nfurtherOverflow %lld\n", nLcScheduleConflicts.load(), lcMaxSpanEdges.load(),
                  nFurtherOverflow);
     if (!railSignals.empty()) {

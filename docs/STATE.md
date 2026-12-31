@@ -74,6 +74,22 @@ its own network-history flag.
 | 13 | Lane translations and their original shapes, or pending translations |
 | 14 | Fixed-endpoint road curves and their original points, or pending reshapes |
 | 15 | Grouped lane-change schedule, followed by the compatible payload revision and its state |
+| 16 | Active or scheduled live road work, stable routing keys, dormant templates, waits, reconnection times, interrupted itineraries, relocation counts, prior signal definitions and lane random streams |
+
+The grouped wrapper can carry payload 16. A reader that predates this
+feature cannot resume a live road-work checkpoint. The ordinary formats
+remain available without this policy. Restore rebinds the walking router
+and its scratch storage to the decoded network. Use the native checkpoint
+for interrupted trips. A plain SUMO snapshot cannot express the work-site
+holds. Save the host's entrance table and unsent tasks separately, and
+recreate the host queue after the session epoch changes.
+
+An embedded transfer cursor is part of an observation session. The recent
+event buffer and frame continuity counters start over on load. The vehicle
+and person state, committed route and remaining stops are saved. Capture
+any required event history outside the simulator before a rewind. A
+reconnected car retains its true waiting time and the point from which
+the new congestion timeout runs.
 
 After the last permission request has run, the permanent changes fit the
 existing network ledger. Later saves use the format required by the remaining

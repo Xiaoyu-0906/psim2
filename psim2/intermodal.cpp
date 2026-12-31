@@ -9,6 +9,7 @@
 #include <queue>
 
 #include "pedrouter.hpp"
+#include "ordered_random.hpp"
 
 namespace ps {
 
@@ -822,7 +823,9 @@ double IntermodalNet::travelTime(const Network& net, const IEdge& e, const IMTri
     if (trip.randomFactor > 1) {
         // IntermodalEdge::getTravelTimeStaticRandomized: RandHelper::rand(1, factor)
         const uint64_t id = (uint64_t)(&e - myEdges.data());
-        tt *= 1. + rand01(trip.randomSeed64, trip.randomKey, id, RP_PERSON_ROUTE) * (trip.randomFactor - 1.);
+        const double draw = trip.ordered ? trip.ordered->globalDraw() :
+            rand01(trip.randomSeed64, trip.randomKey, id, RP_PERSON_ROUTE);
+        tt *= 1. + draw * (trip.randomFactor - 1.);
     }
     // IntermodalEdge::getTravelTimeStatic: the routing preference of the network edge for the person's type
     if (trip.edgeFactor != nullptr && e.edge >= 0 && e.edge < myNumNetEdges) {

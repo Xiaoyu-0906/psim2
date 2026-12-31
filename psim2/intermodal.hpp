@@ -13,6 +13,7 @@
 #include "net.hpp"
 
 namespace ps {
+struct OrderedRandom;
 
 // IntermodalTrip (the vehicle is described by its type: a routing vehicle of the personTrip modes)
 struct IMTrip {
@@ -32,6 +33,7 @@ struct IMTrip {
     // IntermodalEdge::getTravelTimeStaticRandomized (--weights.random-factor): psim2's random numbers per query and edge
     double randomFactor = 1;
     uint64_t randomSeed64 = 0, randomKey = 0;
+    OrderedRandom* ordered = nullptr;  // only on the owner during reference replay
 };
 
 // ModeChangeOptions

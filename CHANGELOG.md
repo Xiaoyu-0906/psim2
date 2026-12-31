@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.2-experimental
+
+The [city interface](docs/CITY_TRAFFIC.md) and [live road policy](docs/NET_UPDATES.md#live-road-work) are opt-in.
+The [previous main snapshot](https://github.com/Xiaoyu-0906/psim2/tree/snapshot-before-v0.2)
+and the original [v0.1 release](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.1-experimental)
+remain available. Keep a copy of old checkpoints before using payload 16.
 
 ### Parallel phases and reference comparisons
+
+- Parallelize ordinary routing-device traffic in eligible ordered movement ranges. Keep withdrawal, conflict, inline routing, passenger, parking and railway barriers.
+- Accumulate individual internal-lane costs in SUMO order. Grouping the costs of a split turn could change the chosen route on a symmetric grid.
+- Add paired driver, bus, walker, passenger, rail and lamp checks and a reproducible 20-seed city comparison with separate reference-stream diagnostics.
 
 - Preserve the order of roads with registrations at the same upcoming junction in grouped mode. A vehicle on another approach could otherwise merge before seeing a priority vehicle's new turn.
 
@@ -28,6 +37,20 @@
 - Replay type draws in the SUMO loader's order for supported fixed demand under `--psim2.sumo-order`. Keep the existing sampler in ordinary parallel runs.
 
 ### Runtime road edits and trajectory output
+
+- Add opt-in live road work and bounded circulation, stable routing keys, safe construction transfers, fixed signal replacement, blocked-trip recovery and native format 16.
+- Batch simple departure and detour searches with identical inputs. Keep private route decisions for randomized costs and individual stop sequences. Refresh ordinary lane permissions on the next live step.
+- Add an in-process city adapter for road plans, building entrances, bounded demand batches and activity snapshots of vehicles, walkers and public transport passengers. Keep active walks and stops protected when the graph changes.
+- Name lanes independently of their profile index. Edit turn bindings, visibility, crosswalks and fixed signals. Reject stale signal layouts and unsupported active walking-area changes.
+- Query road and bus itineraries without generating traffic. Dispatch fixed-path train services, query signal groups, rail occupancy and neighbouring vehicles, and read recent transfer events with an epoch and cursor.
+- Use the ordinary average departure speed and a real waiting stage for runtime riders. Preserve the observed wait when resetting the congestion timer on reconnection.
+- Keep a one-way return trip pending when its destination is behind the start and the circuit has been cut. Recheck the speed of a scheduled live departure after a limit changes.
+- Return compiled lane key bindings only on a successful draft publication. Support summary-only journey repairs without changing the full receipt defaults of the direct API.
+- Keep the two walking legs and the designated ride under one passenger ID. Use explicit platform accesses or walks on the station road.
+- Initialize temporary routing buffers on the worker that uses them. Verify cleanup on exit in the parallel departure checks.
+- Follow the reference generator for randomized intermodal costs and striping in ordered replay. Distinguish coordinate stops from route endpoints in map-matching diagnostics.
+- Request selected vehicle and person activity at a particular frame boundary. Preserve off-camera neighbours and reject stale selections.
+- Share reroutes from the same retired approach where driver profiles agree. Reuse the nearest follower check for a stationary homogeneous line inserted from an initially empty lane in position order.
 
 - Keep ordinary routing devices, pending trips, private client routes and travel-time histories across full publications that add or remove disconnected roads. Preserve the original event order and validate routing tables on restart.
 - Refresh affected routing permissions when a lane reopens, including routers created by a client query. Avoid rebuilding the road graph for each ordinary permission edit.

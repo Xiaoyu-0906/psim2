@@ -11,7 +11,7 @@ CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -Wno-unused-parameter
 SRC := measurements.cpp xml_output.cpp traci.cpp traci_domains.cpp net.cpp lateral.cpp leaderinfo.cpp lanes.cpp link.cpp move.cpp cfmodels.cpp tls.cpp actuated.cpp stops.cpp insert.cpp transfer.cpp lc.cpp sublane.cpp edit.cpp demand.cpp pedrouter.cpp peds.cpp routing.cpp rerouter.cpp parking.cpp rail.cpp jcollision.cpp transport.cpp intermodal.cpp trips.cpp sim.cpp main.cpp
 SRC += delay.cpp collision_stop.cpp net_update.cpp net_migration.cpp traci_vehicle.cpp traci_stops.cpp induction.cpp vehicle_output.cpp options.cpp
 SRC += state.cpp state_types.cpp state_public.cpp state_xml.cpp state_archive.cpp state_import.cpp state_adjust.cpp
-SRC += signal_programs.cpp
+SRC += signal_programs.cpp live_roads.cpp
 OBJ := $(SRC:%.cpp=build/%.o)
 TSANOBJ := $(SRC:%.cpp=build/tsan/%.o)
 

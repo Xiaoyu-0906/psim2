@@ -45,7 +45,23 @@ void Sim::removeFromNet(int v, int dwReason) {
 
 // Transfer transitions are published by the serial owner. Keep them separate
 // from sampled positions: a car can leave and re-enter in the very same step.
+void Sim::observeTransfer(int v, const char* event, const char* reason) noexcept {
+    if (transferLog.empty()) return;
+    auto& row = transferLog[transferSequence++ % transferLog.size()];
+    row.at = now;
+    row.revision = net.version;
+    row.vehicle = v;
+    row.waiting = veh[v].waitingTime;
+    row.jumping = veh[v].jumping;
+    const int l = kin[v].lane;
+    const bool beginning = !std::strcmp(event, "start") || !std::strcmp(event, "removed");
+    row.limit = beginning && l >= 0 && lanes[l].teleportVeh == v ? lanes[l].teleportLimit : 0;
+    std::snprintf(row.event, sizeof(row.event), "%s", event);
+    std::snprintf(row.reason, sizeof(row.reason), "%s", reason ? reason : "");
+}
+
 void Sim::writeTransferEvent(int v, const char* event, const char* reason) {
+    observeTransfer(v, event, reason);
     if (!fcdEvents.is_open()) return;
     const auto& k = kin[v];
     fcdEvents << "{\"timeMs\":" << now << ",\"revision\":" << net.version
@@ -67,6 +83,9 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
     }
     const int oldLane = k.lane;
     breakVehicleFrame(v);
+    // removeFromNet clears the driver's waiting clock. Sample the cause
+    // and the original lane before releasing junctions and detectors.
+    if (!parking) writeTransferEvent(v, "start", reason);
     removeFromNet(v, parking ? DWR_PARKING : DWR_TELEPORT);
     x.lf.clear();
     endLaneChangeManeuver(v);
@@ -79,7 +98,6 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
             nTeleported++;
             x.nTeleports++;
         }
-        writeTransferEvent(v, "start", reason);
         if (routeEdge(v, 1) < 0) {
             writeTransferEvent(v, "arrived");
             // teleports beyond the arrival edge (MSDevice_Tripinfo::notifyLeave, NOTIFICATION_TELEPORT_ARRIVED)
@@ -514,9 +532,14 @@ bool Sim::freeInsertion(int v, int lane, double mspeed, bool departure) {
 void Sim::checkTransfers() {
     std::sort(transfer.begin(), transfer.end());
     std::vector<int> keep;
+    std::vector<int> reentry;
     std::vector<StopEvent> stopEv;
     for (int v : transfer) {
         Veh& x = veh[v];
+        if (netUpdates && netUpdates->live.enabled && x.status == VehStatus::TELEPORTING && kin[v].lane < 0) {
+            reentry.push_back(v);
+            continue;
+        }
         if (x.status == VehStatus::PARKING) {
             Kin& k = kin[v];
             if (now != x.transferTime) {
@@ -658,6 +681,9 @@ void Sim::checkTransfers() {
         }
         keep.push_back(v);
     }
+    // Ordinary parking and SUMO transfers own their existing admission
+    // order. Construction vehicles then see that complete occupancy.
+    if (!reentry.empty()) updates::reenterRoads(*this, reentry, keep);
     transfer.swap(keep);
     for (const StopEvent& ev : stopEv) {
         if (ev.enter) {

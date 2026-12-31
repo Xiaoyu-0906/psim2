@@ -14,6 +14,30 @@ shared lanes and in walking areas. Individual walks can take different
 times in the two engines. For a controlled comparison, use a fixed walking
 speed and speed factor and set `--pedestrian.striping.dawdling 0`.
 
+## Runtime city input
+
+An [embedded city session](CITY_TRAFFIC.md) can also submit a walk,
+a timed bus, a train on [fixed track](../examples/live_rail.py) and a ride
+between registered stops. A rider can also supply `from` and `to` roads
+with optional positions for the first and last walks. The adapter
+validates both foot paths before registering the person. Platform access
+uses a sidewalk or an explicit access link. Without an initial walk,
+a zero-duration stop assigns a waiting position, released on boarding.
+`getMobilityFrame` reports walking, waiting, riding and
+transfer states. A rider is linked to the actual vehicle. Active walks and
+stop bindings are preserved only on compatible corridors. A protected
+walk or platform can veto a structural edit. A pedestrian may keep
+walking through an unchanged crossing when an unrelated road changes.
+The occupied walking-area curve, approaches and continuation must still
+match. Full walking-area and rail reconstruction are outside the live
+road policy. [Operational details](CITY_OPERATIONS.md) distinguish line
+IDs, actual vehicles and host responsibilities.
+
+With `--reference-random` the ordered pedestrian sweep uses the global
+simulation generator for randomized intermodal costs, striping dawdling
+and random lateral starts. Zero dawdling still consumes a reference draw.
+Ordinary parallel runs retain the per-agent and per-query sampler.
+
 ## Movement order
 
 For each direction, psim2 processes crossings, walking areas, then other

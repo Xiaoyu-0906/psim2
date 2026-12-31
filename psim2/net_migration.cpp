@@ -190,6 +190,8 @@ struct Correspondence {
     std::set<std::string> changed;
     std::vector<char> stable;  // old road and both incident junctions survived
     bool retainedRoadsStable = true;  // adds/removals in detached components only
+    bool fixedSignals = false;
+    std::vector<int> signalSources;  // candidate -> surviving old program, or -1
     bool identical = true;  // except for the ordinary speed changes below
     std::vector<std::pair<int, double>> speeds;
 
@@ -213,7 +215,57 @@ struct Correspondence {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
                                                   [&](int i, int j) { return lanes[i] == j; });
     }
-    void signals(const Sim& live) {
+    // A fixed controller with no other owner can be created, removed or
+    // rebuilt. Retain phase clocks by ID only for identical movements.
+    bool bindFixedSignals(const Sim& live, const std::vector<SignalProgram>& input) {
+        auto simple = [](const Network& n) {
+            return n.signalLoops.empty() && std::all_of(n.tls.begin(), n.tls.end(), [](const TLSDef& d) {
+                return d.type == "static" && d.alternatives.empty();
+            });
+        };
+        if (!simple(old) || !simple(net) || !live.programSchedules.empty() ||
+                !live.client.inactivePrograms.empty() || !live.sensors.signals.empty() ||
+                !live.sensors.switches.empty() || !live.signalAreas.empty()) return false;
+        auto invalidate = [&](const Network& graph, const TLSDef& signal) {
+            identical = false;
+            for (const auto& group : signal.links) for (int link : group) {
+                const auto& lane = graph.lanes.at(graph.links.at(link).laneBefore);
+                changed.insert(graph.edges.at(lane.edge).to);
+            }
+        };
+        signalSources.assign(net.tls.size(), -1);
+        for (size_t i = 0; i < old.tls.size(); ++i) {
+            const auto& a = old.tls[i];
+            const auto& base = input.empty() ? static_cast<const SignalProgram&>(a) : input.at(i);
+            const int j = lookup(net.tlsIdx, a.id);
+            bool keep = j >= 0 && sameProgram(base, net.tls[j]) && a.links.size() == net.tls[j].links.size();
+            for (size_t k = 0; keep && k < a.links.size(); ++k) {
+                std::vector<int> mapped, incoming(net.tls[j].links[k]);
+                for (int l : a.links[k]) mapped.push_back(movements[l]);
+                std::sort(mapped.begin(), mapped.end());
+                std::sort(incoming.begin(), incoming.end());
+                keep = mapped == incoming;
+            }
+            if (keep) {
+                signalSources[j] = int(i);
+                static_cast<SignalProgram&>(net.tls[j]) = a;
+            } else {
+                require(sameProgram(base, a), "cannot replace client-controlled signal ", a.id);
+                invalidate(old, a);
+            }
+        }
+        for (size_t j = 0; j < net.tls.size(); ++j)
+            if (signalSources[j] < 0) invalidate(net, net.tls[j]);
+        return true;
+    }
+    void signals(const Sim& live, Prepared& plan) {
+        const auto& input = live.netUpdates && live.netUpdates->live.enabled ?
+                live.netUpdates->live.programs : live.initialPrograms;
+        if (plan.liveRoads) {
+            plan.traffic.programs.assign(net.tls.begin(), net.tls.end());
+            fixedSignals = bindFixedSignals(live, input);
+            if (fixedSignals) return;
+        }
         require(net.tls.size() == old.tls.size(), "signal set changed");
         require(net.signalLoops.size() == old.signalLoops.size(), "signal detector set changed");
         for (const auto& [name, loop] : old.signalLoops) {
@@ -228,8 +280,8 @@ struct Correspondence {
             // The live definition may already have been replaced by a
             // client, even under the very same ID. Check the input against
             // the original program before restoring the effective one.
-            const SignalProgram& base = live.initialPrograms.empty()
-                ? static_cast<const SignalProgram&>(a) : live.initialPrograms.at(t);
+            const SignalProgram& base = input.empty()
+                ? static_cast<const SignalProgram&>(a) : input.at(t);
             require(a.id == b.id && sameProgram(base, b) && a.alternatives.size() == b.alternatives.size()
                     && std::equal(a.alternatives.begin(), a.alternatives.end(), b.alternatives.begin(), sameProgram)
                     && a.links.size() == b.links.size(), "signal program or index changed: ", a.id);
@@ -240,7 +292,7 @@ struct Correspondence {
                 std::sort(current.begin(), current.end());
                 require(mapped == current, "controlled movement changed: ", a.id);
             }
-            if (!live.initialPrograms.empty() && !sameProgram(a, b)) {
+            if (!input.empty() && !sameProgram(a, b)) {
                 require(base.type == "static" && a.type == "static",
                         "incompatible live signal program: ", a.id);
                 static_cast<SignalProgram&>(b) = a;
@@ -409,7 +461,7 @@ struct Correspondence {
                 }
             }
         }
-        signals(live);
+        signals(live, plan);
         explicitLanes(mapping, snapshot, plan, live.netUpdates.get());
         identical = identical && changed.empty();
         for (size_t i = 0; i < old.edges.size(); ++i) {
@@ -432,9 +484,11 @@ void checkRoutingScope(const Sim& s, const Correspondence& m) {
             "randomized or priority-based routing weights");
 }
 
-void checkScope(const Sim& s, const Correspondence& m) {
+void checkScope(const Sim& s, const Correspondence& m, bool liveRoads) {
     const Network& net = m.net;
-    require(s.persons.empty() && s.triggeredWaiting.empty(), "persons, containers or triggered departures");
+    require((s.persons.empty() || liveRoads) && s.triggeredWaiting.empty(),
+            "persons, containers or triggered departures");
+    if (!s.persons.empty()) require(s.imPrefFactor.empty(), "intermodal routing preferences");
     require(!s.railActive && s.railSignals.empty() && s.driveWays.empty(), "railway reservations");
     require(s.parkingAreas.empty(), "parking facilities");
     for (int v : s.transfer)
@@ -443,7 +497,14 @@ void checkScope(const Sim& s, const Correspondence& m) {
     require(!s.edFile, "native edge interval measurements");
     require(!s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty() &&
             s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "rerouters, external weights, zones or signs");
-    if (s.rtActive || s.rtAdapt) checkRoutingScope(s, m);
+    if (liveRoads) {
+        require(!s.rtTurnTT && !s.rtTurnCount && !s.opt.bikeSpeeds && s.opt.weightsSeparateTurns == 0.,
+                "turn or bicycle routing weights");
+        require(s.opt.weightsPriorityFactor == 0., "network-wide priority routing weights");
+    } else {
+        require(!s.netUpdates || !s.netUpdates->live.enabled, "continue live road work with the live policy");
+        if (s.rtActive || s.rtAdapt) checkRoutingScope(s, m);
+    }
     // Flow templates are expanded into pending vehicles at load (generateFlows)
     // and never read again; those vehicles are remapped like any other.
     for (auto graph : {&s.net, &net}) {
@@ -451,7 +512,8 @@ void checkScope(const Sim& s, const Correspondence& m) {
             require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
                 "unsupported signal ", tls.id);
         for (const auto& e : graph->edges) {
-            require(!e.isWalkingArea() && !e.isCrossing() && e.bidi < 0, "pedestrian or bidirectional edge ", e.id);
+            require((liveRoads || (!e.isWalkingArea() && !e.isCrossing())) && e.bidi < 0,
+                    "pedestrian or bidirectional edge ", e.id);
             require(e.lanes.size() <= MAX_LANES, "too many lanes on ", e.id);
         }
         for (const auto& l : graph->lanes)
@@ -522,11 +584,11 @@ void checkSubscriptions(const Sim& live, const Sim& next, const Correspondence& 
             case tc::CMD_GET_ROUTE_VARIABLE:
                 require(next.routeIdx.count(sub.id), "retired subscribed route ", sub.id);
                 break;
-            // The simulation and vehicle slots survive. Signal and E1
-            // identities have already been checked, including their bindings.
+            case tc::CMD_GET_TL_VARIABLE:
+                require(next.net.tlsIdx.count(sub.id), "removed subscribed signal ", sub.id);
+                break;
             case tc::CMD_GET_SIM_VARIABLE:
             case tc::CMD_GET_VEHICLE_VARIABLE:
-            case tc::CMD_GET_TL_VARIABLE:
             case tc::CMD_GET_INDUCTIONLOOP_VARIABLE:
                 break;
             default:
@@ -538,7 +600,7 @@ void checkSubscriptions(const Sim& live, const Sim& next, const Correspondence& 
 // Roadside stops come from the original additional files, not the new net.
 // Keep facility indices and occupancy in their original order. Lane indices
 // can change even on an untouched platform when an earlier edge is removed.
-void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m) {
+void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m, bool work) {
     if (live.busStops.empty()) return;
     next.busStops = live.busStops;
     next.stopsForbidOvertaking = live.stopsForbidOvertaking;
@@ -546,7 +608,7 @@ void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m) {
     next.busStopIdx = live.busStopIdx;
     for (size_t i = 0; i < next.busStops.size(); ++i) {
         auto& stop = next.busStops[i];
-        require(stop.category == 'B' && stop.accesses.empty() && stop.numWaitingPersons == 0 &&
+        require(stop.category == 'B' && stop.accesses.empty() && (work || stop.numWaitingPersons == 0) &&
                 stop.lastParking < 0, "unsupported roadside stop ", stop.id);
         const int lane = m.lane(stop.lane);
         const auto& old = m.old.lanes.at(stop.lane);
@@ -563,6 +625,83 @@ void preserveRoadStops(const Sim& live, Sim& next, const Correspondence& m) {
         }
         stop.lane = lane;
     }
+}
+
+// The striping model keeps edge, lane and link slots in different tables.
+// Migrate unaffected walks and wait lists together. A lost pedestrian
+// corridor needs a new walk plan, never a guessed nearby car lane.
+void preservePeople(const Sim& live, Sim& next, const Correspondence& m) {
+    next.pedNonInteracting = live.pedNonInteracting;
+    bool internal = false, walking = false;
+    for (const auto& e : next.net.edges) {
+        internal |= e.internal;
+        walking |= e.isWalkingArea();
+    }
+    next.pedUsingInternalLanes = internal && walking && !next.pedNonInteracting;
+    if (live.persons.empty()) return;
+    require(!live.nWalking || live.pedUsingInternalLanes == next.pedUsingInternalLanes,
+            "walking model changes during an active walk");
+    next.persons = live.persons;
+    next.preparePersonStorage();
+    auto rebind = [&](int& e, const Person& p, bool walking) {
+        if (e < 0) return;
+        require(size_t(e) < m.edges.size(), "zone-based trip for ", p.id);
+        const int target = m.edges[e];
+        if (!p.terminated)
+            require(target >= 0 && (!walking || m.stable[e]), "changed pedestrian itinerary for ", p.id);
+        e = target;
+    };
+    for (auto& p : next.persons) {
+        require(!p.container && !p.triggered, "container or triggered rider ", p.id);
+        rebind(p.onEdge, p, false);
+        for (auto& step : p.plan) {
+            const bool walking = step.kind == PStage::WALKING || step.kind == PStage::ACCESS;
+            rebind(step.destination, p, walking);
+            rebind(step.currentInternalEdge, p, true);
+            rebind(step.origin, p, false);
+            rebind(step.waitingEdge, p, false);
+            rebind(step.tripFrom, p, false);
+            for (int& e : step.route) rebind(e, p, walking);
+        }
+    }
+    next.pstates = live.pstates;
+    for (auto& p : next.pstates) {
+        if (p.dead) {
+            p.lane = p.nli.lane = p.nli.link = -1;
+            continue;
+        }
+        if (p.wap >= 0) {
+            const auto& previous = live.waPaths.at(p.wap);
+            const auto key = std::make_pair(m.lane(previous.from), m.lane(previous.to));
+            const auto path = next.waPathIdx.find(key);
+            require(path != next.waPathIdx.end(), "lost walking area path");
+            const auto& current = next.waPaths.at(path->second);
+            require(current.lane == m.lane(previous.lane) && current.shape == previous.shape &&
+                    current.length == previous.length && current.dir == previous.dir,
+                    "changed occupied walking area");
+            p.wap = path->second;
+        }
+        p.lane = m.lane(p.lane);
+        p.nli.lane = m.lane(p.nli.lane);
+        if (p.nli.link >= 0) {
+            p.nli.link = m.previousLink(p.nli.link);
+            require(p.nli.link >= 0, "changed pedestrian approach");
+        }
+    }
+    for (size_t i = 0; i < live.pedsOnLane.size(); ++i) if (!live.pedsOnLane[i].empty()) {
+        const int lane = m.lane(int(i));
+        next.pedsOnLane[lane] = live.pedsOnLane[i];
+        next.pedActiveLanes.insert(lane);
+    }
+    for (size_t i = 0; i < live.approachingPersons.size(); ++i) if (!live.approachingPersons[i].empty()) {
+        const int link = m.previousLink(int(i));
+        require(link >= 0, "changed crossing with an active pedestrian");
+        next.approachingPersons[link] = live.approachingPersons[i];
+    }
+    for (size_t i = 0; i < live.edgePersons.size(); ++i)
+        if (live.edgePersons[i]) next.edgePersons[m.edge(int(i))] = live.edgePersons[i];
+    for (const auto& [edge, ids] : live.waiting4Vehicle)
+        if (!ids.empty()) next.waiting4Vehicle.emplace(m.edge(edge), ids);
 }
 
 // TLAREA is stored on the simulation, outside Network. A change to only
@@ -588,6 +727,14 @@ void preserveSignalAreas(const Sim& live, Sim& next, const Correspondence& m) {
 // Recreate detector placement on the candidate before transferring history.
 // A changed approach can move a loop upstream even with identical TLS XML.
 void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
+    if (m.fixedSignals) {
+        for (size_t t = 0; t < next.tlsRT.size(); ++t) {
+            const int old = m.signalSources[t];
+            if (old >= 0) next.tlsRT[t] = live.tlsRT.at(old);
+            next.setTLSignals(int(t));
+        }
+        return;
+    }
     require(live.loops.size() == next.loops.size(), "actuated detector count changed");
     for (size_t i = 0; i < live.loops.size(); ++i) {
         const auto& a = live.loops[i];
@@ -678,6 +825,13 @@ void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
         if (!m.changed.count(id)) continue;
         for (const auto& a : s.approaching[i]) {
             if (!a.willPass || s.veh[a.veh].status != VehStatus::RUNNING) continue;
+            if (plan.liveRoads) {
+                const auto& k = s.kin[a.veh];
+                if (s.isInternal(k.lane) || s.net.lanes[k.lane].length - k.pos < s.cfBrakeGap(a.veh, k.speed))
+                    plan.evacuate.insert(a.veh);
+                ++plan.counts.replannedApproaches;
+                continue;
+            }
             require(plan.construction && canReplanApproach(s, m, a.veh, s.net.links[i]),
                     "committed junction ", id);
             ++plan.counts.replannedApproaches;
@@ -686,6 +840,10 @@ void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
     for (int v : s.running) {
         const Kin& k = s.kin[v];
         auto protect = [&](int l) {
+            if (plan.liveRoads && s.net.lanes[l].internal && m.changed.count(junction(s.net, l))) {
+                plan.evacuate.insert(v);
+                return;
+            }
             if (s.net.lanes[l].internal)
                 require(!m.changed.count(junction(s.net, l)), "occupied internal movement ", s.net.lanes[l].id);
         };
@@ -694,6 +852,10 @@ void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
         const auto& id = junction(s.net, k.lane);
         if (!m.changed.count(id)) continue;
         const Lane& lane = s.net.lanes[k.lane];
+        if (plan.liveRoads && lane.length - k.pos < s.cfBrakeGap(v, k.speed) && s.routeEdge(v, 1) >= 0) {
+            plan.evacuate.insert(v);
+            continue;
+        }
         require(lane.length - k.pos >= s.cfBrakeGap(v, k.speed) || s.routeEdge(v, 1) < 0,
                 "cannot brake before changed junction ", id);
     }
@@ -875,7 +1037,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     const auto& extra = x.exr();
     if (const auto* control = x.control()) {
         require(privateRouteOnly(*control), "unsupported vehicle control ", x.id);
-        if (!live.rtActive && !live.rtAdapt) checkRoutingScope(live, m);
+        if (!plan.liveRoads && !live.rtActive && !live.rtAdapt) checkRoutingScope(live, m);
     }
     require(k.shadowLane < 0 && k.shadowFurther.empty() && !x.lc.isChangingLanes() && !x.departTriggered && !x.jumpPending &&
             extra.jumpEdge < 0 && extra.dwOldRoute.empty() && extra.fullRoute < 0 &&
@@ -955,6 +1117,10 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         x.departNetworkLane = lookup(m.net.laneIdx, id);
         if (x.departNetworkLane < 0 && (active || transferring)) projection.departure = origin;
     }
+    if (plan.liveRoads && transferring && k.lane < 0) {
+        require(plan.traffic.trips.at(v).offRoad, "missing displaced vehicle ", x.id);
+        return;
+    }
     if (transferring) {
         // transferAdd installs reminders on the first lane of this edge.
         // A failed freeInsertion can leave k.lane on a different lane of
@@ -974,6 +1140,7 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     }
     if (active) projection.translated = translated;
     if (!active && !pending && !transferring) return;
+    if (plan.liveRoads && pending && plan.traffic.trips.count(v)) return;
     auto ordinal = [&](int old, int i) {
         int l = m.lane(m.old.edges[old].lanes.at(i));
         require(m.net.lanes[l].allows(x.vclass), "requested lane excludes ", x.id);
@@ -1335,12 +1502,18 @@ void checkBodies(const Sim& live, Prepared& plan, ThreadPool& workers) {
     }
 }
 
-void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) {
+void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request, Prepared& plan) {
     if (!live.netUpdates) return;
     const auto& history = *live.netUpdates;
+    auto retiring = [&](const std::string& id) {
+        if (!plan.liveRoads || s.net.laneIdx.count(id)) return false;
+        plan.retiredOverrides.insert(id);
+        return true;
+    };
     // Accept the original or the effective geometry on an unrelated
     // publication. A third shape requires releasing the edit first.
     auto carryShape = [&](const std::string& id, const Shape& original) {
+        if (retiring(id)) return;
         const auto target = s.net.laneIdx.find(id);
         require(target != s.net.laneIdx.end(), "missing edited lane ", id);
         const auto& before = live.net.lanes.at(live.net.laneIdx.at(id));
@@ -1365,6 +1538,7 @@ void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) 
         return b;
     };
     for (const auto& [id, base] : history.originalSpeed) {
+        if (retiring(id)) continue;
         auto& b = overrideLane(id);
         const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
         require(b.speed == base || b.speed == a.speed, "conflicting speed on ", id);
@@ -1372,6 +1546,7 @@ void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request) 
         b.speedModified = a.speedModified;
     }
     for (const auto& [id, base] : history.originalPermissions) {
+        if (retiring(id)) continue;
         auto& b = overrideLane(id);
         const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
         require(b.permissions == base || b.permissions == a.permissions, "conflicting permissions on ", id);
@@ -1397,7 +1572,7 @@ void preserveApproaches(const Sim& live, Sim& s, const Correspondence& m) {
         if (link < 0) continue;
         auto& target = s.approaching[link];
         for (auto a : live.approaching[i]) {
-            if (live.veh[a.veh].status != VehStatus::RUNNING) continue;
+            if (s.veh[a.veh].status != VehStatus::RUNNING) continue;
             if (!a.willPass && a.lane >= 0 && m.lanes.at(a.lane) < 0) continue;
             a.lane = m.lane(a.lane);
             target.push_back(a);
@@ -1420,29 +1595,54 @@ void swapLaneSchedule(Sim& a, Sim& b) noexcept {
 // Stage edge-indexed state without calling initRouting (which assigns
 // devices, allocates route slots and resets clocks). The first adaptation
 // may still be pending. An empty table must stay lazy across publication.
-void preserveRoutingWeights(const Sim& live, Sim& s) {
+void preserveRoutingWeights(const Sim& live, Prepared& plan, const Correspondence& m) {
+    auto& s = plan.next;
     require(live.routingTablesConsistent(), "inconsistent routing tables");
     if (live.rtSpeed.empty()) return;
     const size_t steps = size_t(std::max(0, live.rtSteps));
     const size_t count = s.net.edges.size();
     s.rtSpeed.reserve(count);
-    s.rtPast.reserve(count * steps);
+    auto sameSamples = [&](int prior, int next) {
+        if (prior < 0) return false;
+        if (m.stable[prior]) return true;
+        const auto& a = live.net.edges[prior];
+        const auto& b = s.net.edges[next];
+        if (a.internal || a.lanes.size() != b.lanes.size()) return false;
+        for (size_t k = 0; k < a.lanes.size(); ++k) {
+            const auto& from = live.net.lanes[a.lanes[k]];
+            const auto& to = s.net.lanes[b.lanes[k]];
+            if (from.id != to.id || from.speed != to.speed || from.length != to.length ||
+                    from.permissions != to.permissions) return false;
+        }
+        return true;
+    };
+    // Search reads the smoothed speed, never the sample ring. With a
+    // matching layout retain that ring in place, even through previews.
+    plan.keepSpeedHistory = count == live.rtSpeed.size() && steps > 0;
+    if (!plan.keepSpeedHistory) s.rtPast.reserve(count * steps);
     for (size_t i = 0; i < count; ++i) {
         const int prior = lookup(live.net.edgeIdx, s.net.edges[i].id);
-        if (prior < 0) {
-            // Detached new roads start empty, as in routingInitWeights.
+        const bool keep = sameSamples(prior, int(i));
+        if (plan.keepSpeedHistory && (!keep || prior != int(i))) {
+            plan.keepSpeedHistory = false;
+            s.rtPast.reserve(count * steps);
+            s.rtPast.insert(s.rtPast.end(), live.rtPast.begin(), live.rtPast.begin() + i * steps);
+        }
+        if (!keep) {
             const double speed = s.initialRoutingSpeed(int(i));
             s.rtSpeed.push_back(speed);
             s.rtPast.insert(s.rtPast.end(), steps, speed);
         } else {
             s.rtSpeed.push_back(live.rtSpeed[prior]);
+            if (plan.keepSpeedHistory || !steps) continue;
             const auto start = live.rtPast.begin() + prior * steps;
             s.rtPast.insert(s.rtPast.end(), start, start + steps);
         }
     }
 }
 
-void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool preloaded) {
+void prepareRoadTables(const Sim& live, Prepared& plan, const Correspondence& m, ThreadPool& workers) {
+    auto& s = plan.next;
     const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
     s.lanes.resize(nl);
     s.edgesRT.resize(ne);
@@ -1475,11 +1675,11 @@ void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool pr
     s.maxMinGap = live.maxMinGap;
     s.minDecel = live.minDecel;
     s.updateMaxBrakeDist();
-    if (!preloaded) s.computeEdgeLevels();
+    if (!plan.preloaded) s.computeEdgeLevels();
     else if (live.netUpdates && !live.netUpdates->originalPermissions.empty())
         s.refreshLaneChangeChecks(s.lcEdges);
-    s.buildRoutingGraph();
-    preserveRoutingWeights(live, s);
+    s.buildRoutingGraph(&workers);
+    preserveRoutingWeights(live, plan, m);
 }
 
 void publishJourney(Prepared& plan, const Correspondence& m, int v, const JourneyProjection& projection) {
@@ -1530,8 +1730,8 @@ void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, d
     // A detached edit cannot break or repair a surviving journey. Do not
     // route an endpoint pair before its insertion event or turn an existing
     // permission restriction into an unscheduled detour. Keep retry times.
-    const bool checkRoutes = !m.retainedRoadsStable || !plan.removedAhead.empty();
-    if (!checkRoutes && live.netUpdates) plan.waiting = live.netUpdates->waiting;
+    const bool checkRoutes = !plan.liveRoads && (!m.retainedRoadsStable || !plan.removedAhead.empty());
+    if (!checkRoutes && !plan.liveRoads && live.netUpdates) plan.waiting = live.netUpdates->waiting;
     // Bound speculative work and storage on rejected graphs. Within each
     // batch workers only read route arrays. Repairs after the barrier append
     // new routes or replace one with a proven sole owner (remapRoutes).
@@ -1632,6 +1832,7 @@ static bool unchangedFile(const std::string& path, const std::string& bytes) {
 
 bool Prepared::matches(const Sim& live, const NetworkRequest& r) const {
     if (next.now != live.now || next.step != live.step || previewBase != r.base || construction != r.construction() ||
+            liveRoads != r.liveRoads() || (liveRoads && traffic.roam != r.roam()) ||
             previewOccupied != r.migrateOccupied || previewDisplacement != r.maxDisplacement ||
             r.mapping.empty() != previewMap.empty() || sourcePath != std::filesystem::absolute(r.path).string()) return false;
     // Dictionary-based callers can use a different temporary path for
@@ -1677,6 +1878,11 @@ bool NetworkDraft::take(const Sim& live, Sim& target, const std::string& path, u
 void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPool& workers, NetworkDraft* draft) {
     Sim& s = next;
     construction = request.construction();
+    liveRoads = request.liveRoads();
+    if (liveRoads) {
+        if (live.netUpdates) traffic = live.netUpdates->live;
+        traffic.roam = request.roam();
+    }
     if (live.netUpdates) contacts = live.netUpdates->constructionContacts;
     s.now = live.now;
     s.step = live.step;
@@ -1703,13 +1909,16 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
                 "unsupported signal ", tls.id);
     s.initTLS();
-    carryLaneOverrides(live, s, request);
+    carryLaneOverrides(live, s, request, *this);
     Correspondence m(live, s.net, request.mapping, keep ? &previewMap : nullptr, *this);
     preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
-    if (unchanged) return;
+    if (unchanged && !liveRoads) return;
+    // An equivalent first live publication still arms the wait policy
+    // for future trips. Do not let the speed-only fast path bypass it.
+    if (liveRoads) unchanged = false;
     require(request.migrateOccupied || live.running.empty(), "occupied graph requires migrateOccupied");
-    if (m.identical && request.mapping.empty()) {
+    if (m.identical && request.mapping.empty() && !liveRoads) {
         // A pure static limit change does not displace a vehicle or move a
         // runtime detector. Even stopped vehicles and transfers keep their slots.
         require(!live.sceneHasSpeedSigns, "variable speed signs control this network");
@@ -1717,7 +1926,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         return;
     }
     require(!live.sublane, "continuous lane changes or sublanes");
-    checkScope(live, m);
+    checkScope(live, m, liveRoads);
     for (const auto& item : live.typeCalibration) {
         const auto found = s.net.edgeIdx.find(item.first);
         require(found != s.net.edgeIdx.end(), "missing type calibrator edge ", item.first);
@@ -1725,7 +1934,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         require(target.isNormal() && target.lanes.size() == 1 && target.bidi < 0 &&
                 !isRailway(s.net.lanes.at(target.lanes.front()).permissions), "changed type calibrator edge ", item.first);
     }
-    preserveRoadStops(live, s, m);
+    preserveRoadStops(live, s, m, liveRoads);
     preserveSignals(live, s, m);
     preserveMeasurements(live, *this, m);
     scheduledEdits = live.scheduledEdits;
@@ -1749,10 +1958,18 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         auto& streams = s.replay->streams;
         streams.byLane.clear();
         streams.byLane.reserve(s.net.lanes.size());
+        if (liveRoads) {
+            for (size_t i = 0; i < m.lanes.size(); ++i) if (m.lanes[i] < 0) {
+                traffic.retiredStreams[live.net.lanes[i].id] = oldStreams.byLane.at(i);
+            }
+        }
         for (const auto& lane : s.net.lanes) {
             auto it = live.net.laneIdx.find(lane.id);
-            if (it == live.net.laneIdx.end()) streams.append();
-            else streams.byLane.push_back(oldStreams.byLane.at(it->second));
+            if (it != live.net.laneIdx.end()) streams.byLane.push_back(oldStreams.byLane.at(it->second));
+            else if (auto old = traffic.retiredStreams.find(lane.id); old != traffic.retiredStreams.end()) {
+                streams.byLane.push_back(old->second);
+                traffic.retiredStreams.erase(old);
+            } else streams.append();
         }
     }
     if (live.netUpdates) departureIDs = live.netUpdates->departureIDs;
@@ -1761,11 +1978,15 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     s.kin = live.kin;
     s.frameSegments = live.frameSegments;
     s.running = live.running;
-    remapRoutes(live, *this, m);
+    ThreadPool::Batch batch(workers, live.veh.size(), live.opt.parallelMinVehicles, ThreadPool::T_OTHER);
+    if (liveRoads) stageLiveRoads(live, *this, m.edges, m.lanes, m.stable);
+    else remapRoutes(live, *this, m);
     checkSubscriptions(live, s, m);
-    prepareRoadTables(live, s, m, preloaded);
+    prepareRoadTables(live, *this, m, workers);
+    preservePeople(live, s, m);
     workers.setTag(ThreadPool::T_OTHER);
     migrateJourneys(live, *this, m, request.maxDisplacement, workers);
+    if (liveRoads) routeLiveTraffic(*this, workers);
     const auto prior = leaders(live, request.maxDisplacement, workers);
     placeQueues(live, *this, prior, request.maxDisplacement, workers);
     restoreLaneOccupancy(live, s, m, workers);
@@ -1785,6 +2006,7 @@ void Prepared::observeNewSlots(const Sim& live) {
     require(next.veh.size() == live.veh.size(), "stale preview vehicle slots");
     const auto first = next.frameSegments.size();
     next.frameSegments.resize(live.frameSegments.size());
+    for (int v : evacuate) if (size_t(v) >= first) next.breakVehicleFrame(v);
     for (int v : next.running) {
         if (size_t(v) >= first && migrated(live, next, v)) next.breakVehicleFrame(v);
     }
@@ -1819,6 +2041,37 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.frameSegments, next.frameSegments);
         swap(s.routes, next.routes);
         swap(s.routeIdx, next.routeIdx);
+        if (liveRoads) {
+            swap(s.running, next.running);
+            swap(s.transfer, next.transfer);
+            swap(s.client.routeNames, next.client.routeNames);
+            swap(s.pedUsingInternalLanes, next.pedUsingInternalLanes);
+            if (!s.persons.empty()) {
+                swap(s.persons, next.persons);
+                swap(s.pstates, next.pstates);
+                swap(s.pedsOnLane, next.pedsOnLane);
+                swap(s.pedActiveLanes, next.pedActiveLanes);
+                swap(s.approachingPersons, next.approachingPersons);
+                swap(s.waiting4Vehicle, next.waiting4Vehicle);
+                swap(s.pedSnapOnLane, next.pedSnapOnLane);
+                swap(s.pedInWave, next.pedInWave);
+                swap(s.pedChanged, next.pedChanged);
+                swap(s.minNextLength, next.minNextLength);
+                swap(s.waFoes, next.waFoes);
+                swap(s.waPaths, next.waPaths);
+                swap(s.waPathIdx, next.waPathIdx);
+                swap(s.pedRouter, next.pedRouter);
+                swap(s.imNet, next.imNet);
+            }
+            swap(s.rtIdentity, next.rtIdentity);
+            for (const auto& id : retiredOverrides) {
+                state.originalPermissions.erase(id);
+                state.originalSpeed.erase(id);
+                state.laneOffsets.erase(id);
+                state.originalShape.erase(id);
+            }
+            swap(state.live, traffic);
+        }
         swap(s.lanes, next.lanes);
         swap(s.edgesRT, next.edgesRT);
         swap(s.edgeDelayed, next.edgeDelayed);
@@ -1873,7 +2126,7 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         // The sample cursor and adaptation times remain live. Both event
         // heaps refer to stable vehicle slots. Preserve their exact tie order.
         swap(s.rtSpeed, next.rtSpeed);
-        swap(s.rtPast, next.rtPast);
+        if (!keepSpeedHistory) swap(s.rtPast, next.rtPast);
         swap(state.waiting, waiting);
         swap(state.departureIDs, departureIDs);
     }
@@ -1882,5 +2135,6 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
     state.sourceCRC = sourceCRC;
     state.attributeBatches = 0;
     state.published = s.seenNetVersion = s.net.version = version;
+    for (int v : evacuate) s.observeTransfer(v, "start", "road-work");
 }
 }  // namespace ps::updates

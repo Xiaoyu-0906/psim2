@@ -17,6 +17,7 @@
 #include <cstdio>
 
 #include "departure.hpp"
+#include "net_update.hpp"
 
 namespace ps {
 
@@ -56,7 +57,7 @@ void Sim::refreshRoutingPermissions(int e) noexcept {
 
 // MSEdge::closeBuilding (successors with the via edge of the first link to them), myCombinedPermissions,
 // MSEdge::recalcCache (myTimePenalty: minor links and turnarounds without traffic light)
-void Sim::buildRoutingGraph() {
+void Sim::buildRoutingGraph(ThreadPool* workers) {
     const int nE = (int)net.edges.size();
     // MSRoutingEngine::initWeightConstants
     rtPriorityFactor = opt.weightsPriorityFactor;
@@ -116,7 +117,7 @@ void Sim::buildRoutingGraph() {
     rtPenalty.assign(nNodes, 0);
     rtPerm.assign(nNodes, VC_ALL);
     rtPermOrig.assign(nNodes, VC_ALL);
-    for (int e = 0; e < nE; ++e) {
+    auto buildRow = [&](int e) {
         const Edge& ed = net.edges[e];
         refreshRoutingPermissions(e);
         for (int lane : ed.lanes) {
@@ -139,7 +140,9 @@ void Sim::buildRoutingGraph() {
                 rtPenalty[e] = k.isTurnaround() ? opt.turnaroundPenalty : opt.minorPenalty;
             }
         }
-    }
+    };
+    if (workers && nE >= 1024) workers->parallel_for(nE, buildRow, 128);
+    else for (int e = 0; e < nE; ++e) buildRow(e);
     // taz connectors (NLHandler::addDistrict, junction-taz): the source leads to its edges, the edges to the sink
     for (int i = 0; i < (int)tazs.size(); ++i) {
         for (int e : tazs[i].sources) {
@@ -150,6 +153,16 @@ void Sim::buildRoutingGraph() {
         }
     }
     buildRailRouter();
+}
+
+void Sim::enableClientRouting() {
+    if (rtViaSucc.empty()) buildRoutingGraph(&pool);
+    if (!rtAdapt) {
+        rtAdapt = true;
+        rtEdgeUpdates = opt.adaptWeight < 1 && opt.adaptInterval > 0;
+        rtNextAdaptation = rtEdgeUpdates ? now : TIME_MAX;
+    }
+    rtEngineFrom = std::min(now, rtEngineFrom);
 }
 
 // which vehicles get a routing device (MSDevice_Routing::buildVehicleDevices), their route slots and
@@ -412,7 +425,7 @@ double Sim::patchSpeedForTurns(int e, double currSpeed) {
 
 // MSRoutingEngine::getEffort: travel time at the smoothed speed, at least the minimum travel time;
 // MSNet::getTravelTime (vehicles without a routing device): the minimum travel time
-double Sim::routingEffort(int e, int v, const RouteWS& ws, double t) const {
+double Sim::routingEffort(int e, const RouteProfile& driver, const RouteWS& ws, double t) const {
     if (e >= (int)net.edges.size()) {
         return 0;  // taz connector (MSEdge::getMinimumTravelTime)
     }
@@ -421,15 +434,16 @@ double Sim::routingEffort(int e, int v, const RouteWS& ws, double t) const {
         return loaded;  // MSNet::getTravelTime: the loaded weights come first
     }
     const Edge& ed = net.edges[e];
-    const double minTT = ed.length / laneTravelSpeed(ed.lanes[0], v) + rtPenalty[e];
+    const double minTT = ed.length / std::max(laneSpeedFor(ed.lanes[0], driver.vclass,
+            driver.speedFactor, driver.maxSpeed), 1e-6) + rtPenalty[e];
     // MSRoutingEngine's router (the routing device): smoothed weights; MSNet::getTravelTime: by routing mode
-    const int mode = std::max(0, (int)veh[v].routingMode);
+    const int mode = std::max(0, driver.mode);
     const bool smoothed = !ws.staticEffort || (mode & (1 | 4)) != 0;
     const bool extras = (mode & 4) != 0 || ((mode & 1) == 0 && rtHaveExtras) || (!ws.staticEffort && rtHaveExtras);
     // MSRoutingEngine::getEffortBike: bicycles use their own speeds
-    const std::vector<double>& speeds = opt.bikeSpeeds && veh[v].vclass == VC_BICYCLE ? rtBikeSpeed : rtSpeed;
+    const std::vector<double>& speeds = opt.bikeSpeeds && driver.vclass == VC_BICYCLE ? rtBikeSpeed : rtSpeed;
     const double effort = !smoothed || speeds.empty() ? minTT : std::max(ed.length / std::max(speeds[e], NUMERICAL_EPS), minTT);
-    return extras ? routingExtras(e, v, effort) : effort;
+    return extras ? routingExtrasFor(e, driver.seed, driver.type, effort) : effort;
 }
 
 bool Sim::loadedTravelTime(int e, double t, double& value) const {
@@ -473,13 +487,9 @@ double Sim::edgeMeanSpeedBike(int e) const {
 
 // MSRoutingEngine::applyExtras (the device's getEffortExtra, MSNet::getTravelTime): random factors from SUMO's
 // vehicle and edge hash (the same values as SUMO), the edge priority factor
-double Sim::routingExtras(int e, int v, double effort) const {
-    return routingExtrasFor(e, veh[v].randomSeed, kin[v].type, effort);
-}
-
 double Sim::routingExtrasFor(int e, uint32_t randomSeed, int type, double effort) const {
     if (opt.weightsRandomFactor != 1.) {
-        long long key = (long long)randomSeed ^ (long long)e;
+        long long key = (long long)randomSeed ^ (long long)routeKey(e);
         if (opt.weightsRandomDynamic) {
             key ^= now;
         }
@@ -500,10 +510,10 @@ double Sim::routingExtrasFor(int e, uint32_t randomSeed, int type, double effort
 // router (DijkstraRouter, SUMOAbstractRouter)
 // ---------------------------------------------------------------------------
 // MSEdge::prohibits and the edges closed by a rerouter (SUMOAbstractRouter::isProhibited)
-bool Sim::routeProhibited(int e, int v, const RouteWS& ws) const {
-    const SVCPermissions vc = veh[v].vclass;
+bool Sim::routeProhibited(int e, const RouteProfile& driver, const RouteWS& ws) const {
+    const SVCPermissions vc = driver.vclass;
     // MSEdge::prohibits: routing mode 8 ignores the transient permission changes (rerouter closings)
-    if (((veh[v].ignoreTransientPermissions() ? rtPermOrig[e] : rtPerm[e]) & vc) != vc) {
+    if (((driver.ignoreTransient() ? rtPermOrig[e] : rtPerm[e]) & vc) != vc) {
         return true;
     }
     if (ws.prohibited != nullptr) {
@@ -517,9 +527,9 @@ bool Sim::routeProhibited(int e, int v, const RouteWS& ws) const {
 }
 
 // SUMOAbstractRouter::getEffort: an edge closed until a known time is passed after the closing ends
-double Sim::prohibitionDelay(int e, int v, const RouteWS& ws, double t) const {
+double Sim::prohibitionDelay(int e, const RouteProfile& driver, const RouteWS& ws, double t) const {
     if (ws.prohibited != nullptr) {
-        const SVCPermissions vc = veh[v].vclass;
+        const SVCPermissions vc = driver.vclass;
         for (const RouterProhibition& p : *ws.prohibited) {
             if (p.edge == e && p.end > t && t >= 0 && (p.permissions & vc) != vc) {
                 return p.end - t;
@@ -530,20 +540,25 @@ double Sim::prohibitionDelay(int e, int v, const RouteWS& ws, double t) const {
 }
 
 // effort of the junction-internal edges between an edge and its successor (updateViaEdgeCost)
-double Sim::routeViaEffort(int via, int v, const RouteWS& ws, double t) const {
-    double effort = 0;
+double Sim::routeViaEffort(int via, const RouteProfile& driver, const RouteWS& ws,
+                           double t, double accumulated) const {
+    // SUMOAbstractRouter::updateViaEdgeCost adds each internal edge to
+    // the full effort. Computing a local sum first changes rounding at a
+    // split turn and can turn a strict improvement into an exact tie.
     while (via >= 0 && net.edges[via].internal) {
-        effort += routingEffort(via, v, ws, t < 0 ? -1 : t + effort);
+        const double delta = routingEffort(via, driver, ws, t);
+        accumulated += delta;
+        if (t >= 0) t += delta;
         via = rtViaSucc[via].empty() ? -1 : rtViaSucc[via].front().second;
     }
-    return effort;
+    return accumulated;
 }
 
-bool Sim::routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS& ws) const {
-    if (useRailRouter(v, ws)) {
-        return railRouteCompute(from, to, v, into, ws, false);  // MSRouterProvider::getVehicleRouter
+bool Sim::routeCompute(int from, int to, const RouteProfile& driver, std::vector<int>& into, RouteWS& ws) const {
+    if (driver.vehicle >= 0 && useRailRouter(driver.vehicle, ws)) {
+        return railRouteCompute(from, to, driver.vehicle, into, ws, false);  // MSRouterProvider::getVehicleRouter
     }
-    if (routeProhibited(from, v, ws) || routeProhibited(to, v, ws)) {
+    if (routeProhibited(from, driver, ws) || routeProhibited(to, driver, ws)) {
         return false;
     }
     const int nE = (int)rtViaSucc.size();  // edges and taz connectors
@@ -563,12 +578,12 @@ bool Sim::routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS&
     // EdgeInfoByEffortComparator: smallest effort first, ties by the smaller numerical id
     auto cmp = [&](int a, int b) {
         if (ws.effort[a] == ws.effort[b]) {
-            return a > b;
+            return routeKey(a) > routeKey(b);
         }
         return ws.effort[a] > ws.effort[b];
     };
-    const SVCPermissions vc = veh[v].vclass;
-    const bool ignoreTransient = veh[v].ignoreTransientPermissions();
+    const SVCPermissions vc = driver.vclass;
+    const bool ignoreTransient = driver.ignoreTransient();
     ws.effort[from] = 0;
     ws.touched.push_back(from);
     ws.heap.push_back(from);
@@ -586,15 +601,15 @@ bool Sim::routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS&
         std::pop_heap(ws.heap.begin(), ws.heap.end(), cmp);
         ws.heap.pop_back();
         // (the effort is a travel time: the vehicle enters edge m at the query time plus its effort)
-        const double base = ws.effort[m] + routingEffort(m, v, ws, ws.queryTime + ws.effort[m])
-                            + prohibitionDelay(m, v, ws, ws.queryTime + ws.effort[m]);
+        const double base = ws.effort[m] + routingEffort(m, driver, ws, ws.queryTime + ws.effort[m])
+                            + prohibitionDelay(m, driver, ws, ws.queryTime + ws.effort[m]);
         for (const std::pair<int, int>& f : rtViaSucc[m]) {
             // MSEdge::getViaSuccessors(vClass): successors reachable with lanes allowing the class
             const bool connector = m >= (int)net.edges.size() || f.first >= (int)net.edges.size();
-            if ((!connector && net.allowedLanes(m, f.first, vc, ignoreTransient) == nullptr) || routeProhibited(f.first, v, ws)) {
+            if ((!connector && net.allowedLanes(m, f.first, vc, ignoreTransient) == nullptr) || routeProhibited(f.first, driver, ws)) {
                 continue;
             }
-            const double effort = base + routeViaEffort(f.second, v, ws, ws.queryTime + base);
+            const double effort = routeViaEffort(f.second, driver, ws, ws.queryTime + base, base);
             const int s = f.first;
             const double old = ws.effort[s];
             if (!ws.visited[s] && effort < old) {
@@ -614,21 +629,21 @@ bool Sim::routeCompute(int from, int to, int v, std::vector<int>& into, RouteWS&
 }
 
 // SUMOAbstractRouter::compute with positions: computeLooped when the target lies behind the start
-bool Sim::routeComputePos(int from, double fromPos, int to, double toPos, int v, std::vector<int>& into, RouteWS& ws) const {
+bool Sim::routeComputePos(int from, double fromPos, int to, double toPos, const RouteProfile& driver, std::vector<int>& into, RouteWS& ws) const {
     if (from != to || fromPos <= toPos) {
-        return routeCompute(from, to, v, into, ws);
+        return routeCompute(from, to, driver, into, ws);
     }
     double minEffort = UNREACHED;
     std::vector<int> best, tmp;
-    const SVCPermissions vc = veh[v].vclass;
+    const SVCPermissions vc = driver.vclass;
     for (const std::pair<int, int>& f : rtViaSucc[from]) {
-        if (net.allowedLanes(from, f.first, vc, veh[v].ignoreTransientPermissions()) == nullptr) {
+        if (net.allowedLanes(from, f.first, vc, driver.ignoreTransient()) == nullptr) {
             continue;
         }
         tmp.clear();
-        routeCompute(f.first, to, v, tmp, ws);
+        routeCompute(f.first, to, driver, tmp, ws);
         if (!tmp.empty()) {
-            const double effort = routeCosts(tmp, v, ws);
+            const double effort = routeCosts(tmp, driver, ws);
             if (effort < minEffort) {
                 minEffort = effort;
                 best = tmp;
@@ -644,34 +659,34 @@ bool Sim::routeComputePos(int from, double fromPos, int to, double toPos, int v,
 }
 
 // SUMOAbstractRouter::recomputeCosts
-double Sim::routeCosts(const std::vector<int>& edges, int v, const RouteWS& ws) const {
+double Sim::routeCosts(const std::vector<int>& edges, const RouteProfile& driver, const RouteWS& ws) const {
     double effort = 0;
     int prev = -1;
     for (int e : edges) {
         if (prev >= 0) {
             for (const std::pair<int, int>& f : rtViaSucc[prev]) {
                 if (f.first == e) {
-                    effort += routeViaEffort(f.second, v, ws, ws.queryTime + effort);
+                    effort = routeViaEffort(f.second, driver, ws, ws.queryTime + effort, effort);
                     break;
                 }
             }
         }
-        effort += routingEffort(e, v, ws, ws.queryTime + effort) + prohibitionDelay(e, v, ws, ws.queryTime + effort);
+        effort += routingEffort(e, driver, ws, ws.queryTime + effort) + prohibitionDelay(e, driver, ws, ws.queryTime + effort);
         prev = e;
     }
-    if (useRailRouter(v, ws)) {
+    if (driver.vehicle >= 0 && useRailRouter(driver.vehicle, ws)) {
         // RailwayRouter::recomputeCosts: reversal corrections
-        const double vehLength = vt(v).length;
+        const double vehLength = types[driver.type].length;
         prev = -1;
         for (int e : edges) {
             if (prev >= 0 && e < (int)net.edges.size() && net.edges[e].bidi == prev) {
                 if (net.edges[e].length > vehLength) {
                     // the train does not need to drive to the end of the edge
                     const double savingsFactor = 1 - vehLength / net.edges[e].length;
-                    double correction = routingEffort(prev, v, ws) + routingEffort(e, v, ws);
+                    double correction = routingEffort(prev, driver, ws) + routingEffort(e, driver, ws);
                     for (const std::pair<int, int>& f : rtViaSucc[prev]) {
                         if (f.first == e) {
-                            correction += routeViaEffort(f.second, v, ws);
+                            correction += routeViaEffort(f.second, driver, ws);
                             break;
                         }
                     }
@@ -705,10 +720,10 @@ static double addStopPriority(double p1, double p2) {
     return p1 < 0 || p2 < 0 ? p1 : p1 + p2;
 }
 
-double Sim::routeCostsPos(const std::vector<int>& edges, int v, RouteWS& ws, double fromPos, double toPos, double t) const {
+double Sim::routeCostsPos(const std::vector<int>& edges, const RouteProfile& driver, RouteWS& ws, double fromPos, double toPos, double t) const {
     const double savedTime = ws.queryTime;
     ws.queryTime = t;
-    double effort = routeCosts(edges, v, ws);
+    double effort = routeCosts(edges, driver, ws);
     if (!edges.empty()) {
         int first = edges.front();
         int last = edges.back();
@@ -720,8 +735,8 @@ double Sim::routeCostsPos(const std::vector<int>& edges, int v, RouteWS& ws, dou
             last = edges.size() > 1 && len(edges[edges.size() - 2]) > 0 ? edges[edges.size() - 2] : -1;
         }
         if (first >= 0 && last >= 0) {
-            const double firstEffort = routingEffort(first, v, ws, t) + prohibitionDelay(first, v, ws, t);
-            const double lastEffort = routingEffort(last, v, ws, t) + prohibitionDelay(last, v, ws, t);
+            const double firstEffort = routingEffort(first, driver, ws, t) + prohibitionDelay(first, driver, ws, t);
+            const double lastEffort = routingEffort(last, driver, ws, t) + prohibitionDelay(last, driver, ws, t);
             effort -= firstEffort * fromPos / len(first);
             effort -= lastEffort * (len(last) - toPos) / len(last);
         }
@@ -988,7 +1003,8 @@ int Sim::rerouteOriginIdx(int v) const {
 
 // device: info "device.rerouting" (savings check), sinkEdge: a new destination (rerouters), silent: no
 // replacement when the destination cannot be reached
-bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bool silent, int rerouter) {
+bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bool silent, int rerouter,
+                  const std::vector<int>* initialPath) {
     ws.timeOverflow = false;
     Veh& x = veh[v];
     const std::vector<int>& route = routes[x.route];
@@ -1006,12 +1022,16 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
     const int curIdx = onInit ? 0 : x.routeIdx;
     std::vector<int> oldRemaining(route.begin() + (source == route[curIdx] ? curIdx : curIdx + 1), route.end());
     std::vector<int> edges;
-    if (source != sink || !routeProhibited(sink, v, ws)) {
+    if (source != sink || !routeProhibited(sink, routingProfile(v), ws)) {
         edges.push_back(source);
     }
     double sourcePos = onInit ? 0 : kin[v].pos;
+    const bool liveDeparture = onInit && netUpdates && netUpdates->live.enabled && x.forceReroute &&
+                               x.fromTaz < 0 && x.toTaz < 0 && x.stops.empty() && x.exr().via.empty();
     if (onInit && x.departPosMode == DP_GIVEN) {
         sourcePos = x.departPos;
+    } else if (liveDeparture && source == sink && x.departPosMode == DP_BASE) {
+        sourcePos = basePosition(*this, source, vt(v));
     } else if (!onInit && kin[v].lane >= 0 && source != net.lanes[kin[v].lane].edge) {
         sourcePos = 0;  // routing starts on the next edge
     }
@@ -1130,7 +1150,8 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
             continue;
         }
         into.clear();
-        routeComputePos(source, sourcePos, se.edge, se.pos, v, into, ws);
+        if (initialPath) into = *initialPath;
+        else routeComputePos(source, sourcePos, se.edge, se.pos, v, into, ws);
         if (!into.empty()) {
             while (stopIt < (int)x.stops.size() && net.lanes[x.stops[stopIt].lane].edge != se.edge) {
                 stopIt++;
@@ -1172,7 +1193,10 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
             hasSkipped = true;
         } else if (se.sink) {
             edges.clear();
-            if (onInit && source == se.edge && stops.size() == 1 && sourcePos > x.arrivalPos) {
+            // Normal SUMO-compatible loading can fall back to the edge
+            // alone. A live journey must not finish on the wrong side
+            // of a one-way road while its return path is still missing.
+            if (onInit && !liveDeparture && source == se.edge && stops.size() == 1 && sourcePos > x.arrivalPos) {
                 edges.push_back(se.edge);
             }
         } else if (source == se.edge && se.stop >= 0 && x.stops[se.stop].endPos >= sourcePos) {
@@ -1217,7 +1241,7 @@ bool Sim::reroute(int v, bool onInit, RouteWS& ws, bool device, int sinkEdge, bo
         bool ok = routeCost == 0
                   || (previousCost / routeCost > opt.rerouteThresholdFactor && previousCost - routeCost > opt.rerouteThresholdTime);
         for (int e : oldRemaining) {
-            ok |= routeProhibited(e, v, ws);
+            ok |= routeProhibited(e, routingProfile(v), ws);
         }
         if (!ok) {
             return !edges.empty();
@@ -1389,7 +1413,7 @@ bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int ori
 }
 
 // MSDevice_Routing::reroute
-void Sim::deviceReroute(int v, bool onInit, RouteWS& ws) {
+void Sim::deviceReroute(int v, bool onInit, RouteWS& ws, const std::vector<int>* initialPath) {
     Veh& x = veh[v];
     routingInitWeights();
     if (x.rerouteLast >= rtLastAdaptation) {
@@ -1399,7 +1423,7 @@ void Sim::deviceReroute(int v, bool onInit, RouteWS& ws) {
     ws.staticEffort = false;
     ws.queryTime = STEPS2TIME(now);
     ws.prohibited = nullptr;
-    reroute(v, onInit, ws, true);
+    reroute(v, onInit, ws, true, -1, false, -1, initialPath);
 }
 
 // ---------------------------------------------------------------------------
@@ -1427,6 +1451,10 @@ void Sim::preInsertionReroutes() {
         if (x.status != VehStatus::PENDING || x.rerouteNextPre == NO_EVENT) {
             continue;  // (descheduled)
         }
+        if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(v)) {
+            x.rerouteNextPre = NO_EVENT;
+            continue;
+        }
         if (x.skipRoutingAt == now) {
             pushPreReroute(v, t + DELTA_T);  // MSDevice_Routing::preInsertionReroute: retried in the next step
             continue;
@@ -1453,6 +1481,12 @@ void Sim::preInsertionReroutes() {
     rerouteBatch(due, true);
     for (int v : due) {
         if (veh[v].routeError) {
+            if (netUpdates && netUpdates->live.enabled && veh[v].fromTaz < 0 &&
+                    veh[v].stops.empty() && veh[v].exr().via.empty()) {
+                veh[v].routeError = false;
+                updates::waitForRoute(*this, v);
+                continue;
+            }
             if (!opt.ignoreRouteErrors) {
                 throw std::runtime_error("Vehicle '" + veh[v].id + "' has no valid route.");
             }
@@ -1513,6 +1547,7 @@ void Sim::periodicReroutes() {
         x.rerouteNext += x.reroutePeriod;
         rerouteQueue.push_back({x.rerouteNext, ev.second});
         std::push_heap(rerouteQueue.begin(), rerouteQueue.end(), later);
+        if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(ev.second)) continue;
         if (isStopped(ev.second) || x.status != VehStatus::RUNNING) {
             x.rerouteAfterStop = x.status == VehStatus::RUNNING;
         } else {
@@ -1532,16 +1567,73 @@ void Sim::periodicReroutes() {
     rerouteBatch(due, false);
 }
 
+Sim::RouteWS& Sim::routingScratch() {
+    // Every worker must execute the declaration. Referencing an outer
+    // block-scope thread_local directly from a task may bypass dynamic
+    // initialization and destructor registration on the worker.
+    thread_local RouteWS workspace;
+    return workspace;
+}
+
 void Sim::rerouteBatch(const std::vector<int>& due, bool onInit) {
     // A reroute can change which lane supplies the next continuation
     // tie. Preserve event order for batches with such draws.
     const bool ordered = replay && std::any_of(due.begin(), due.end(),
         [&](int v) { return vt(v).lcContRight < 1; });
-    pool.setTag(ThreadPool::T_OTHER);
-    pool.parallel_for((int)due.size(), [&](int i) {
-        thread_local RouteWS ws;
-        deviceReroute(due[i], onInit, ws);
-    }, ordered ? std::max(1, int(due.size())) : 4);
+    ThreadPool::Batch batch(pool, due.size(), opt.parallelMinVehicles, ThreadPool::T_ROUTE);
+    // The batch has one time/graph/weight snapshot. Share only a simple
+    // departure's edge search. Apply position corrections, arrival, error
+    // handling, history and each vehicle's route individually.
+    if (!onInit || ordered || due.size() < 64 || railActive || hasRerouters() ||
+            opt.weightsRandomFactor != 1. || !tazs.empty()) {
+        pool.parallel_for(int(due.size()), [&](int i) {
+            deviceReroute(due[i], onInit, routingScratch());
+        }, ordered ? std::max(1, int(due.size())) : 4);
+        return;
+    }
+    using Key = std::tuple<int, int, int, double, SVCPermissions, int>;
+    struct Job { int vehicle; std::vector<int> path; };
+    // Retain at most one path per repeated key in this block. No entry
+    // can outlive the batch or reach a later network revision.
+    constexpr int limit = 4096;
+    for (int base = 0; base < int(due.size()); base += limit) {
+        const int n = std::min(limit, int(due.size()) - base);
+        std::map<Key, int> first;
+        std::vector<int> group(n, -1);
+        std::vector<Job> jobs;
+        for (int i = 0; i < n; ++i) {
+            const int v = due[base + i];
+            const auto& x = veh[v];
+            if (!x.forceReroute || x.rerouteLast >= rtLastAdaptation || x.routeIdx || !x.stops.empty() ||
+                    !x.exr().via.empty() || x.fromTaz >= 0 || x.toTaz >= 0 || x.exr().fullRoute >= 0) continue;
+            const auto& path = routes[x.route];
+            if (path.size() != 2 || path.front() == path.back()) continue;
+            const Key key{path.front(), path.back(), kin[v].type, x.speedFactor, x.vclass, x.routingMode};
+            const auto [it, distinct] = first.try_emplace(key, i);
+            if (distinct) continue;
+            int& job = group[it->second];
+            if (job < 0) {
+                job = int(jobs.size());
+                jobs.push_back({due[base + it->second], {}});
+            }
+            group[i] = job;
+            ++sharedDepartureSearches;
+        }
+        pool.parallel_for(int(jobs.size()), [&](int i) {
+            auto& ws = routingScratch();
+            auto& job = jobs[i];
+            const auto& path = routes[veh[job.vehicle].route];
+            ws.staticEffort = false;
+            ws.queryTime = STEPS2TIME(now);
+            ws.prohibited = nullptr;
+            ws.timeOverflow = false;
+            routeCompute(path.front(), path.back(), job.vehicle, job.path, ws);
+        }, 2);
+        pool.parallel_for(n, [&](int i) {
+            const auto* path = group[i] < 0 ? nullptr : &jobs[group[i]].path;
+            deviceReroute(due[base + i], true, routingScratch(), path);
+        }, 4);
+    }
 }
 
 // MSDevice_Routing::notifyStopEnded (called from the parallel move planning: own vehicle only)
@@ -1674,9 +1766,10 @@ void Sim::rrInsertOriginalEdges(int re, double length, std::vector<int>& into) c
 
 // RailwayRouter::getTravelTimeStatic (the effort of the routing device)
 double Sim::rrEffort(int re, int v, const RouteWS& ws) const {
+    const auto driver = routingProfile(v);
     const RailRouteEdge& r = rrEdges[re];
     if (r.original >= 0) {
-        return routingEffort(r.original, v, ws);
+        return routingEffort(r.original, driver, ws);
     }
     if (r.isVirtual) {
         std::vector<int> repl;
@@ -1686,7 +1779,7 @@ double Sim::rrEffort(int re, int v, const RouteWS& ws) const {
         double seenDist = 0;
         double result = 0;
         for (int e : repl) {
-            result += routingEffort(e, v, ws);
+            result += routingEffort(e, driver, ws);
             seenDist += net.edges[e].length;
         }
         const double lengthOnLastEdge = std::max(0.0, length - seenDist);
@@ -1697,10 +1790,11 @@ double Sim::rrEffort(int re, int v, const RouteWS& ws) const {
 
 // DijkstraRouter on the rail edges (RailEdge::prohibits, RailEdge::getViaSuccessors(vClass))
 bool Sim::rrDijkstra(int from, int to, int v, std::vector<int>& into, RouteWS& ws) const {
+    const auto driver = routingProfile(v);
     const double vehLength = vt(v).length;
     auto prohibits = [&](int re) {
         const RailRouteEdge& r = rrEdges[re];
-        return vehLength > r.maxLength || (r.original >= 0 && routeProhibited(r.original, v, ws));
+        return vehLength > r.maxLength || (r.original >= 0 && routeProhibited(r.original, driver, ws));
     };
     if (prohibits(from) || prohibits(to)) {
         return false;
@@ -1743,7 +1837,7 @@ bool Sim::rrDijkstra(int from, int to, int v, std::vector<int>& into, RouteWS& w
         std::pop_heap(ws.rrHeap.begin(), ws.rrHeap.end(), cmp);
         ws.rrHeap.pop_back();
         const double base = ws.rrEffort[m] + rrEffort(m, v, ws)
-                            + (rrEdges[m].original >= 0 ? prohibitionDelay(rrEdges[m].original, v, ws, ws.queryTime + ws.rrEffort[m]) : 0.);
+                            + (rrEdges[m].original >= 0 ? prohibitionDelay(rrEdges[m].original, driver, ws, ws.queryTime + ws.rrEffort[m]) : 0.);
         const int orig = rrEdges[m].original;
         for (const std::pair<int, int>& f : rrEdges[m].via) {
             const int succOrig = rrEdges[f.first].original;
@@ -1754,7 +1848,7 @@ bool Sim::rrDijkstra(int from, int to, int v, std::vector<int>& into, RouteWS& w
             if (prohibits(f.first)) {
                 continue;
             }
-            const double effort = base + routeViaEffort(f.second, v, ws, ws.queryTime + base);
+            const double effort = routeViaEffort(f.second, driver, ws, ws.queryTime + base, base);
             const int s = f.first;
             const double old = ws.rrEffort[s];
             if (!ws.rrVisited[s] && effort < old) {

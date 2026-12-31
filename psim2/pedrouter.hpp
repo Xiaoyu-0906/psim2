@@ -10,6 +10,7 @@
 #include "net.hpp"
 
 namespace ps {
+struct OrderedRandom;
 
 class PedRouter {
 public:
@@ -24,6 +25,7 @@ public:
         // getTravelTimeStaticRandomized (--weights.random-factor): psim2's random numbers per query and edge
         double randomFactor = 1;
         uint64_t randomSeed = 0, randomKey = 0;
+        OrderedRandom* ordered = nullptr;  // only on the owner during reference replay
     };
 
     void build(const Network& net);

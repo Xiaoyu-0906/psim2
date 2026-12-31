@@ -3,6 +3,10 @@
 #include "model.hpp"
 
 namespace ps {
+inline double basePosition(const Sim& s, int edge, const VType& type) {
+    return std::min(type.length + POSITION_EPS, s.net.edges.at(edge).length);
+}
+
 // A fixed lane must currently permit the vehicle. With automatic
 // placement, routing mode 8 may plan through a temporary closure.
 inline bool mayDepartFrom(const Network& net, const Veh& v, int edge) {

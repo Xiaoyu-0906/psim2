@@ -4,6 +4,9 @@
 #include "options.hpp"
 #include "net_update.hpp"
 #include "traci.hpp"
+#include "city_input.hpp"
+#include "city_routing.hpp"
+#include "city_frame.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -93,6 +96,7 @@ struct Episode {
     std::vector<ps::Sim::FramePoint> framePoints;
     std::vector<ps::wire::Writer> frameBlocks;
     std::string receipt;
+    ps::city::Catalog catalog;
     ps::updates::Preview preview;
     std::unique_ptr<RoadCleanup> cleanup;
     void clearPreview() {
@@ -193,6 +197,7 @@ extern "C" const char* psim2_start(int count, const char* const* args) noexcept 
         auto next = std::make_unique<Episode>(options);
         next->sim.load(args[0]);
         next->sim.beginRun();
+        next->sim.transferLog.resize(4096);
         next->session = std::make_unique<ps::TraciSession>(next->sim);
         current = std::move(next);
     });
@@ -312,15 +317,29 @@ extern "C" const char* psim2_discard_network_preparation() noexcept {
 extern "C" const char* psim2_publish_network_policy(const char* path, const char* mapping, long long base,
                                                     int preview, int migrate, double limit, int detailed,
                                                     int construction, const char** result) noexcept {
+    return psim2_publish_network_flags(path, mapping, base, preview, migrate, limit, detailed ? 3 : 2,
+                                       construction, result);
+}
+
+extern "C" const char* psim2_publish_network_flags(const char* path, const char* mapping, long long base,
+                                                   int preview, int migrate, double limit, int details,
+                                                   int construction, const char** result) noexcept {
     return guarded([&] {
         auto& e = episode();
         if (!path || !mapping || !result || e.failed) throw std::runtime_error("invalid network publication");
+        if (details < 0 || details > 3 || (construction < 2 && !(details & 2)))
+            throw std::runtime_error("invalid network detail flags");
         if (!(limit > 0 && limit <= 100)) throw std::runtime_error("invalid maximum displacement");
         ps::NetworkRequest request;
         request.at = e.sim.now;
         request.base = base;
-        if (construction != 0 && construction != 1) throw std::runtime_error("invalid construction mode");
-        request.mode = construction ? (preview ? "dryBuild" : "build") : (preview ? "dryRun" : "publish");
+        switch (construction) {
+            case 0: request.mode = preview ? "dryRun" : "publish"; break;
+            case 1: request.mode = preview ? "dryBuild" : "build"; break;
+            case 2: request.mode = preview ? "dryLive" : "live"; break;
+            case 3: request.mode = preview ? "dryRoam" : "roam"; break;
+            default: throw std::runtime_error("invalid construction mode");
+        }
         request.path = path;
         request.mapping = mapping;
         request.migrateOccupied = migrate != 0 || construction != 0;
@@ -332,10 +351,121 @@ extern "C" const char* psim2_publish_network_policy(const char* path, const char
         }
         ps::updates::Preview retired;
         const auto version = e.sim.net.version;
-        e.receipt = ps::updates::publish(e.sim, request, e.preview, detailed != 0, draft.get(), &retired);
+        e.receipt = ps::updates::publish(e.sim, request, e.preview, details & 1, draft.get(), &retired, details & 2);
         if (version != e.sim.net.version) e.framePoints.clear();
         if (e.cleanup) e.cleanup->offer(retired);
         if (version != e.sim.net.version) discardDraft(e);
+        *result = e.receipt.c_str();
+    });
+}
+
+extern "C" const char* psim2_submit_trips(long long base, size_t count, const psim2_trip* trips,
+                                           const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || e.failed || !count || count > 65536 || !trips)
+            throw std::runtime_error("invalid demand batch");
+        if (base != e.sim.net.version) throw std::runtime_error("stale demand revision");
+        e.clearPreview();
+        e.lastFrame.reset();
+        e.framePoints.clear();
+        if (!e.sim.frameEpoch) e.sim.frameEpoch = ++lastFrameEpoch;
+        // Invalid commands have individual receipts. An unexpected engine
+        // failure during admission invalidates the session, as for exchange.
+        e.failed = true;
+        e.receipt = ps::city::submit(e.sim, e.catalog, count, trips);
+        *result = e.receipt.c_str();
+        e.failed = false;
+    });
+}
+
+extern "C" const char* psim2_plan_routes(long long base, size_t count, const psim2_trip* trips,
+                                         const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        auto& s = e.sim;
+        if (!result || e.failed || !count || count > 4096 || !trips)
+            throw std::runtime_error("invalid route batch");
+        if (base != s.net.version) throw std::runtime_error("stale route revision");
+        if (!s.netUpdates || !s.netUpdates->live.enabled || s.rtViaSucc.empty())
+            throw std::runtime_error("activate live roads before planning routes");
+        if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+        e.receipt = ps::city::planRoutes(s, s.pool, count, trips);
+        *result = e.receipt.c_str();
+    });
+}
+
+extern "C" const char* psim2_mobility_clock(int64_t* time, long long* revision, uint64_t* epoch) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!time || !revision || !epoch || e.failed) throw std::runtime_error("invalid mobility clock request");
+        if (!e.sim.frameEpoch) e.sim.frameEpoch = ++lastFrameEpoch;
+        *time = e.sim.now;
+        *revision = e.sim.net.version;
+        *epoch = e.sim.frameEpoch;
+    });
+}
+
+extern "C" const char* psim2_transfer_events(uint64_t after, uint64_t epoch, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        auto& s = e.sim;
+        if (!result || e.failed || after > s.transferSequence) throw std::runtime_error("invalid transfer cursor");
+        if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+        if ((epoch && epoch != s.frameEpoch) || (after && !epoch))
+            throw std::runtime_error("missing or stale transfer epoch");
+        e.receipt = ps::city::transfers(s, after);
+        *result = e.receipt.c_str();
+    });
+}
+
+static void observeFrameSlots(Episode& e) {
+    auto& s = e.sim;
+    if (s.frameSegments.size() != s.veh.size()) {
+        // A preview preceding the first observation must learn about
+        // the same slots, or be abandoned if allocation fails.
+        auto plan = std::move(e.preview);
+        s.frameSegments.resize(s.veh.size());
+        if (plan) plan->observeNewSlots(s);
+        e.preview = std::move(plan);
+    }
+    if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+}
+
+extern "C" const char* psim2_mobility_details(int64_t time, long long revision, uint64_t epoch, int flags,
+                                               size_t nv, const int* cars, size_t np, const int* people,
+                                               const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        auto& s = e.sim;
+        if (!result || e.failed || (flags & ~(1 | 8 | 16)) || nv > 65536 || np > 65536 - nv ||
+                (nv && !cars) || (np && !people))
+            throw std::runtime_error("invalid activity selection");
+        if (!epoch || epoch != s.frameEpoch || time != s.now || revision != s.net.version)
+            throw std::runtime_error("stale activity selection");
+        if (nv) observeFrameSlots(e);
+        const ps::city::Selection selected{cars, nv, people, np};
+        e.receipt = ps::city::frame(s, flags, &selected);
+        *result = e.receipt.c_str();
+    });
+}
+
+extern "C" const char* psim2_mobility_frame(int flags, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || e.failed || flags < 0 || flags > 31) throw std::runtime_error("invalid mobility frame");
+        observeFrameSlots(e);
+        e.receipt = ps::city::frame(e.sim, flags);
+        *result = e.receipt.c_str();
+    });
+}
+
+extern "C" const char* psim2_road_work_state(int roads, const char** result) noexcept {
+    return guarded([&] {
+        auto& e = episode();
+        if (!result || e.failed || (roads != 0 && roads != 1)) throw std::runtime_error("invalid road status query");
+        if (!e.sim.frameEpoch) e.sim.frameEpoch = ++lastFrameEpoch;
+        e.receipt = ps::updates::roadWorkState(e.sim, roads != 0);
         *result = e.receipt.c_str();
     });
 }
@@ -414,15 +544,7 @@ extern "C" const char* psim2_vehicle_frame_ex(const double* bounds, const uint8_
                 throw std::runtime_error("invalid vehicle frame bounds");
         }
         auto& s = e.sim;
-        if (s.frameSegments.size() != s.veh.size()) {
-            // First observation, or a new client vehicle. On failure
-            // never leave a plan whose counters lag the live slots.
-            auto plan = std::move(e.preview);
-            s.frameSegments.resize(s.veh.size());
-            if (plan) plan->observeNewSlots(s);
-            e.preview = std::move(plan);
-        }
-        if (!s.frameEpoch) s.frameEpoch = ++lastFrameEpoch;
+        observeFrameSlots(e);
         auto& out = e.vehicleReply;
         const Episode::FrameKey key{s.now, s.net.version, s.frameEpoch, bounds != nullptr,
             bounds ? std::array<double, 4>{bounds[0], bounds[1], bounds[2], bounds[3]} : std::array<double, 4>{}};

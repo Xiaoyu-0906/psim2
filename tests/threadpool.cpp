@@ -18,6 +18,23 @@ int main() {
     const auto solo = pool.stat(ps::ThreadPool::T_PLAN);
     assert(solo.serialCalls == 1 && solo.calls == 0);
     assert(solo.wall == solo.busy && solo.wall == solo.serialWall);
+    // A burst may use workers before there is a single car on the road.
+    // Unwinding the batch must restore the serial mode and the host tag.
+    pool.setTag(ps::ThreadPool::T_DEPART);
+    bool batchError = false;
+    try {
+        ps::ThreadPool::Batch batch(pool, 128, 64, ps::ThreadPool::T_ROUTE);
+        pool.parallel_for(128, [](int) {}, 1);
+        pool.parallel_for(128, [](int i) {
+            if (i == 78) throw std::runtime_error("invalid route");
+        }, 1);
+    } catch (const std::runtime_error& error) {
+        batchError = std::string(error.what()) == "invalid route";
+    }
+    assert(batchError);
+    assert(pool.stat(ps::ThreadPool::T_ROUTE).calls == 1);
+    pool.parallel_for(128, [](int) {}, 1);
+    assert(pool.stat(ps::ThreadPool::T_DEPART).serialCalls == 1);
     pool.setTag(ps::ThreadPool::T_OTHER);
     for (bool serial : {false, true, false}) {
         pool.setSerial(serial);

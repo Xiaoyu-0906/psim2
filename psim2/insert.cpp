@@ -6,6 +6,7 @@
 // Lane and speed decisions, admission and side effects stay in SUMO's
 // departure order. Route validation and immutable lookahead can run ahead.
 #include "departure.hpp"
+#include "net_update.hpp"
 #include "sublanequery.hpp"
 #include <exception>
 
@@ -440,7 +441,8 @@ bool Sim::hasUnsafeLink(int lane) const {
     return false;
 }
 
-bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming) {
+bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool patchSpeed, bool resuming,
+                             ReentryRun* run) {
     Veh& x = veh[v];
     Kin& k = kin[v];
     const VType& t = vt(v);
@@ -448,6 +450,17 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
     if (pos < 0 || pos > laneLength) {
         pos = laneLength;
     }
+    // For cars restored in increasing position order on an initially
+    // empty lane, each prior occupant has the same type, zero speed and
+    // zero acceleration. All require the same braking gap to this ego.
+    // The nearest one has the tightest gap. No inference is made about
+    // older occupants, a mixed queue, a rear footprint or a failed pose.
+    int stationaryRear = -1;
+    const double followerThreshold = (pos - t.length) + t.length;  // match followersOnConsecutive rounding
+    if (run && run->front >= 0 && run->lane == lane && lanes[lane].partials.empty() &&
+            run->size == lanes[lane].vehs.size() && run->front == lanes[lane].vehs.back() &&
+            kin[run->front].pos < std::min(pos, followerThreshold))
+        stationaryRear = run->front;
     // setTentativeLaneAndPosition + updateBestLanes
     const int oldLane = k.lane;
     const double oldPos = k.pos;
@@ -507,7 +520,7 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
             return fail();
         }
     } else {
-        const int leader = lastVehicleFrom(lane, pos, v);
+        const int leader = stationaryRear >= 0 ? -1 : lastVehicleFrom(lane, pos, v);
         const double nspeed = safeInsertionSpeed(v, lane, -pos, leader, speed);
         if (nspeed == INVALID_SPEED || checkFailure(v, speed, dist, nspeed, patchSpeed, IC_LEADER_GAP)) {
             return fail();
@@ -699,7 +712,13 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
     } else {
         // (MSCriticalFollowerDistanceInfo::addFollower selects with the vehicle's current speed: 0 before the
         // departure, a teleporting vehicle keeps its speed)
-        const CritFollower f = followersOnConsecutive(lane, v, backOffset, x.status == VehStatus::PENDING ? 0.0 : k.speed, t.decel);
+        CritFollower f;
+        if (stationaryRear >= 0) {
+            f.veh = stationaryRear;
+            f.dist = backOffset - kin[stationaryRear].pos - vt(stationaryRear).minGap;
+        } else {
+            f = followersOnConsecutive(lane, v, backOffset, x.status == VehStatus::PENDING ? 0.0 : k.speed, t.decel);
+        }
         if (f.veh >= 0) {
             const double backGapNeeded = cfSecureGap(f.veh, v, kin[f.veh].speed, speed, t.decel);
             if (f.dist < backGapNeeded
@@ -733,6 +752,18 @@ bool Sim::isInsertionSuccess(int v, int lane, double speed, double pos, bool pat
         }
     }
     incorporate(v, lane, pos, speed);
+    if (run) {
+        const auto& occupants = lanes[lane].vehs;
+        if (!sublane && !railActive && net.lanes[lane].bidi < 0 && lanes[lane].partials.empty() &&
+                k.speed == 0 && k.accel == 0 && k.further.empty() && occupants.back() == v &&
+                (occupants.size() == 1 || (stationaryRear >= 0 && kin[stationaryRear].type == k.type))) {
+            run->lane = lane;
+            run->front = v;
+            run->size = occupants.size();
+        } else {
+            *run = {};
+        }
+    }
     // A short departure lane can leave the rear over a junction. Later
     // insertions in this same serial pass must see it, before the end-of-step
     // rebuild. Never publish a tentative or failed placement.
@@ -861,6 +892,10 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
     // MSBaseVehicle::getRouteValidity checks the chosen start before
     // any attempt to place the vehicle, even under --ignore-route-errors.
     if (!mayDepartFrom(net, x, e)) {
+        if (netUpdates && netUpdates->live.enabled && x.stops.empty() && x.exr().via.empty()) {
+            updates::waitForRoute(*this, v);
+            return false;
+        }
         const std::string reason = x.departLane >= 0
             ? "Invalid departLane definition for vehicle '" + x.id + "'."
             : "Vehicle '" + x.id + "' is not allowed to depart on any lane of edge '" + edge.id + "'.";
@@ -955,7 +990,8 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
     bool patchSpeed = true;
     // MSBaseVehicle::hasValidRouteStart and MSEdge::validateDepartSpeed.
     // Vehicle overrides and a speed written to a route file may have been rounded.
-    if (x.departSpeedMode == DS_GIVEN && x.departSpeed > laneVehMaxSpeed(edge.lanes.front(), v) + SPEED_EPS) {
+    const bool live = netUpdates && netUpdates->live.enabled;
+    if (!live && x.departSpeedMode == DS_GIVEN && x.departSpeed > laneVehMaxSpeed(edge.lanes.front(), v) + SPEED_EPS) {
         if (x.departSpeed > t.maxSpeed + SPEED_EPS && !opt.ignoreRouteErrors) {
             throw std::runtime_error("Departure speed for vehicle '" + x.id + "' is too high for the vehicle type '" + t.id + "'.");
         }
@@ -977,7 +1013,10 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
     // MSLane::getDepartSpeed
     switch (x.departSpeedMode) {
         case DS_GIVEN:
-            speed = x.departSpeed;
+            // A valid scheduled request may outlive the lane's old
+            // limit. Preserve its request and recheck the chosen lane
+            // on every attempt, without drawing another speed factor.
+            speed = live ? std::min(x.departSpeed, vMax) : x.departSpeed;
             patchSpeed = false;
             break;
         case DS_RANDOM:
@@ -1067,7 +1106,7 @@ bool Sim::tryInsert(int v, PreparedDeparture* prepared) {
                 break;
             }
             // MSBaseVehicle::basePos
-            pos = std::min(t.length + POSITION_EPS, edge.length);
+            pos = basePosition(*this, e, t);
             // An internal stop shares its predecessor's route index, not its coordinates.
             if (!x.stops.empty() && x.stops.front().routeIdx == 0 && x.routeIdx == 0
                     && net.lanes[x.stops.front().lane].edge == e) {
@@ -1231,6 +1270,7 @@ void Sim::insertVehicles() {
     // vehicles whose triggered departure happened in this step (MSInsertionControl::add, behind the loaded ones)
     pending.insert(pending.end(), triggeredDue.begin(), triggeredDue.end());
     triggeredDue.clear();
+    ThreadPool::Batch admission(pool, pending.size(), opt.parallelMinVehicles, ThreadPool::T_OTHER);
     // MSInsertionControl::checkCandidates: with the routing engine enabled, only the vehicles whose departure
     // edge has room (MSEdge::insertVehicle(checkOnly)) are tried; the others skip their pre-insertion reroute
     const bool preCheck = now >= rtEngineFrom;
@@ -1238,16 +1278,19 @@ void Sim::insertVehicles() {
     bool anyCandidate = false;
     if (preCheck) {
         candidate.assign(pending.size(), 0);
+        // The check only reads the occupancy snapshot. Admission is
+        // ordered below, after the complete pre-insertion route batch.
+        auto inspect = [&](int i) {
+            const int v = pending[i];
+            if (veh[v].status != VehStatus::PENDING || (netUpdates && updateHolds(v))) return;
+            candidate[i] = insertCheckOnly(v) ? 1 : 0;
+        };
+        if (pending.size() >= 1024) pool.parallel_for(int(pending.size()), inspect, 128);
+        else for (int i = 0; i < int(pending.size()); ++i) inspect(i);
         for (size_t i = 0; i < pending.size(); ++i) {
             const int v = pending[i];
-            if (veh[v].status != VehStatus::PENDING) {
-                continue;
-            }
-            candidate[i] = insertCheckOnly(v) ? 1 : 0;
-            anyCandidate |= candidate[i] != 0;
-            if (!candidate[i] && veh[v].routingDevice) {
-                veh[v].skipRoutingAt = now;
-            }
+            if (candidate[i]) anyCandidate = true;
+            else if (veh[v].status == VehStatus::PENDING && veh[v].routingDevice) veh[v].skipRoutingAt = now;
         }
     }
     preInsertionReroutes();  // insertion events (MSDevice_Routing::preInsertionReroute)
@@ -1288,6 +1331,8 @@ void Sim::insertVehicles() {
             if (opt.interactive()) departedEvents.push_back(v);
             nInserted++;
             nRunning++;
+        } else if (netUpdates && netUpdates->live.enabled && updateHolds(v)) {
+            refused.push_back(v);
         } else if (!descheduled.empty() && std::find(descheduled.begin(), descheduled.end(), v) != descheduled.end()) {
             discard(v);
         } else if (veh[v].status == VehStatus::PENDING && opt.maxDepartDelay >= 0 && now - veh[v].depart > opt.maxDepartDelay) {

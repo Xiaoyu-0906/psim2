@@ -24,6 +24,8 @@ struct NetworkRequest {
     std::vector<std::pair<std::string, Shape>> shapes;  // empty target restores the original
     std::vector<std::string> restoreLanes;
     bool construction() const { return mode == "build" || mode == "dryBuild"; }
+    bool roam() const { return mode == "roam" || mode == "dryRoam"; }
+    bool liveRoads() const { return mode == "live" || mode == "dryLive" || roam(); }
     bool isOffsets() const { return mode == "offsets" || mode == "dryOffsets"; }
     bool isReshape() const { return mode == "reshape" || mode == "dryReshape"; }
     bool isGeometry() const { return isOffsets() || isReshape(); }
@@ -32,7 +34,7 @@ struct NetworkRequest {
     bool isAccess() const { return mode == "access" || mode == "dryAccess" || isRules(); }
     bool isLimits() const { return mode == "limits" || mode == "dryLimits" || isRules(); }
     bool preview() const {
-        return mode == "dryRun" || mode == "dryBuild" || mode == "dryLimits" ||
+        return mode == "dryRun" || mode == "dryBuild" || mode == "dryLive" || mode == "dryRoam" || mode == "dryLimits" ||
                mode == "dryAccess" || mode == "dryRestore" || mode == "dryRules" ||
                mode == "dryOffsets" || mode == "dryReshape";
     }
@@ -43,6 +45,49 @@ using ConstructionContacts = std::set<std::pair<int, int>>;
 struct LaneOffset {
     Shape original;
     Pos offset;
+};
+
+// Only removed roads need a dictionary entry. Live IDs are resolved by
+// Network::edgeIdx and their persistent routing keys by Sim::routeKey.
+struct RetiredRoad {
+    int key = -1;
+    std::string from, to;
+};
+
+struct SavedItinerary {
+    std::vector<std::string> edges;
+    int position = -1;
+    Time time = 0;
+    std::string reason;
+};
+
+struct LiveTrip {
+    // Frozen occurrences have no indices into the current graph.
+    std::vector<std::string> prefix;
+    std::vector<SavedItinerary> history;
+    std::string origin, destination, junction, lane, reason, interrupted, downstream;
+    Pos lastPosition{};
+    Time since = -1;
+    Time resumed = -1;  // exclude a construction hold from the ordinary jam timer
+    double position = 0;
+    bool offRoad = false;
+    bool circulating = false;
+    bool requireReturn = false;
+};
+
+struct LiveTraffic {
+    bool enabled = false;
+    bool roam = false;
+    int nextKey = 0;
+    bool accessChanged = false;
+    long long displaced = 0, reinserted = 0, cancelled = 0;
+    double relocationMeters = 0;
+    std::map<std::string, RetiredRoad> retired;
+    std::map<std::string, uint8_t> retiredStreams;
+    std::vector<SignalProgram> programs;  // input programs, independent of client overrides
+    std::map<int, LiveTrip> trips;
+    // Template slots stay reserved while a road in the template is absent.
+    std::map<int, std::pair<std::string, std::vector<std::string>>> dormant;
 };
 
 // The open receipt stream belongs to the receiving process.
@@ -67,6 +112,7 @@ struct NetworkHistory {
     // Unordered pairs of stable vehicle slots already touching at a
     // construction boundary. Retire each pair at its first separation.
     ConstructionContacts constructionContacts;
+    LiveTraffic live;
 };
 
 struct NetworkUpdates : NetworkHistory {
@@ -117,6 +163,7 @@ private:
 struct Prepared {
     Prepared(const Sim& live, bool includeDetails);
     const bool detailed;
+    bool listJourneys = true;
     PhysicalSummary counts;
     Sim next;
     std::string sourcePath;
@@ -125,6 +172,13 @@ struct Prepared {
     std::map<int, std::string> departureIDs;
     bool unchanged = false;
     bool construction = false;
+    bool liveRoads = false;
+    bool keepSpeedHistory = false;
+    LiveTraffic traffic;
+    std::set<int> evacuate;
+    std::vector<int> changedJourneys;
+    std::set<std::string> retiredOverrides;
+    size_t searches = 0, blocked = 0, roaming = 0;
     bool preloaded = false;
     std::vector<int> frameBreaks;  // stable slots, only for the extended FCD sidecar
     ConstructionContacts contacts;
@@ -152,12 +206,23 @@ private:
 // also have their projection recorded in the retained plan.
 using Preview = std::unique_ptr<Prepared>;
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
-                    NetworkDraft* draft = nullptr, Preview* retired = nullptr);
+                    NetworkDraft* draft = nullptr, Preview* retired = nullptr, bool listJourneys = true);
 
 enum class Repair { Valid, Repaired, Waiting };
 // The first disconnected turn, the final index if connected, or -1
 // when the current road is prohibited. Check before mutating the route.
 int firstBrokenTurn(const Sim& s, int v);
 Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute = false);
+
+void stageLiveRoads(const Sim& live, Prepared& plan, const std::vector<int>& edges,
+                    const std::vector<int>& lanes, const std::vector<char>& stable);
+void routeLiveTraffic(Prepared& plan, ThreadPool& workers);
+void resumeLiveTraffic(Sim& s);
+void waitForRoute(Sim& s, int v);
+void reenterRoads(Sim& s, const std::vector<int>& arrivals, std::vector<int>& keep);
+std::string roadWorkState(const Sim& s, bool roads);
+const LiveTrip* liveTrip(const Sim& s, int v);
+Time jamWaiting(const Sim& s, int v, bool afterMove = false);
+void validateLiveTraffic(const Sim& s);
 }  // namespace updates
 }  // namespace ps

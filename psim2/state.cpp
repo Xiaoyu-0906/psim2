@@ -131,6 +131,7 @@ void Sim::loadState(const std::string& path) {
     state::readXml(*this, data, path);
     // A successful rewind can restore the very same time and revision.
     frameEpoch = 0;
+    transferSequence = 0;
     frameSegments.clear();
 }
 }  // namespace ps

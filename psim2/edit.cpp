@@ -235,6 +235,7 @@ void Sim::applyEdits() {
         // edit they are rebuilt on its next attempt. The closings of rerouters
         // leave them alone, as in SUMO.
         if (permanent) {
+            if (netUpdates && netUpdates->live.enabled) netUpdates->live.accessChanged = true;
             for (int v : pending) {
                 veh[v].bestLanes.clear();
             }

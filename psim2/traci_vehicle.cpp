@@ -1,6 +1,7 @@
 // Vehicle queries and controls adapted from Eclipse SUMO 1.28.0
 // libsumo/Vehicle.cpp, MSVehicle::Influencer and MSBaseVehicle::addStops (EPL-2.0).
 #include "traci.hpp"
+#include "net_update.hpp"
 #include "scene.hpp"
 
 namespace ps {
@@ -55,6 +56,7 @@ template<class Visit>
 Continuation walkContinuation(const Sim& s, int v, Visit visit) {
     const Veh& x = s.veh[v];
     const Kin& k = s.kin[v];
+    if (s.routes.at(x.route).empty()) return {-1, 1, 0};
     if (x.status != VehStatus::RUNNING)
         return {-1, 1, s.net.edges[s.curEdge(v)].length - k.pos};
     int lane = k.lane, view = 1;
@@ -289,8 +291,26 @@ Writer TraciSession::getVehicle(int v, int var, Reader* args) const {
             w.typedString(size_t(x.route) >= routeNames.size() || routeNames[x.route].empty() ? "!" + x.id : routeNames[x.route]);
             break;
         case tc::VAR_ROUTING_MODE: w.typedInt(x.routingMode); break;
-        case tc::VAR_EDGES: w.strings(edgeNames(s, s.routes[x.route])); break;
-        case tc::VAR_ROUTE_INDEX: w.typedInt(x.departTime < 0 ? tc::INVALID_INT_VALUE : x.routeIdx); break;
+        case tc::VAR_EDGES: {
+            auto names = edgeNames(s, s.routes[x.route]);
+            if (const auto* trip = updates::liveTrip(s, v)) {
+                if (!trip->reason.empty() && x.status == VehStatus::PENDING &&
+                        !s.net.edgeIdx.count(trip->origin)) names.insert(names.begin(), trip->origin);
+                if (!trip->interrupted.empty() && (names.empty() || names.front() != trip->interrupted))
+                    names.insert(names.begin(), trip->interrupted);
+                if (!trip->reason.empty() && !s.net.edgeIdx.count(trip->destination))
+                    names.push_back(trip->destination);
+                names.insert(names.begin(), trip->prefix.begin(), trip->prefix.end());
+            }
+            w.strings(names);
+            break;
+        }
+        case tc::VAR_ROUTE_INDEX: {
+            const auto* trip = updates::liveTrip(s, v);
+            w.typedInt(x.departTime < 0 || (trip && trip->offRoad) ? tc::INVALID_INT_VALUE :
+                       x.routeIdx + (trip ? int(trip->prefix.size()) : 0));
+            break;
+        }
         case tc::VAR_DISTANCE: w.typedDouble(x.departTime < 0 ? tc::INVALID_DOUBLE_VALUE : x.routeLength + k.pos); break;
         case tc::DISTANCE_REQUEST: w.typedDouble(drivingDistance(s, v, input())); break;
         case tc::VAR_NEXT_TLS: nextSignals(w, s, v); break;
@@ -392,18 +412,21 @@ void checkId(const std::string& id) {
         throw Error("Expected a nonempty identifier without whitespace or reserved characters");
 }
 
-void enableRouting(Sim& s) {
-    if (s.rtViaSucc.empty()) s.buildRoutingGraph();
-    if (!s.rtAdapt) {
-        s.rtAdapt = true;
-        s.rtEdgeUpdates = s.opt.adaptWeight < 1 && s.opt.adaptInterval > 0;
-        s.rtNextAdaptation = s.rtEdgeUpdates ? s.now : TIME_MAX;
-    }
-    s.rtEngineFrom = std::min(s.now, s.rtEngineFrom);
-}
-
 void removeVehicle(Sim& s, int v) {
     Veh& x = s.veh[v];
+    if (const auto* trip = updates::liveTrip(s, v); trip && trip->offRoad) {
+        if (!x.exr().riders.empty() || !x.exr().cargo.empty())
+            throw Error("Cannot cancel a displaced vehicle carrying passengers or cargo");
+        s.transfer.erase(std::remove(s.transfer.begin(), s.transfer.end(), v), s.transfer.end());
+        ++s.netUpdates->live.cancelled;
+        s.observeTransfer(v, "cancelled", "road-work");
+        x.status = VehStatus::REMOVED;
+        x.arrivalTime = STEPS2TIME(s.now);
+        x.arrivalPos = 0;
+        s.writeTripinfo(v);
+        s.releaseVehicle(v);
+        return;
+    }
     if (x.departTriggered || s.sublane || s.railActive || !s.persons.empty() ||
         (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING))
         throw Error("Can only remove active or pending ordinary road vehicles");
@@ -449,6 +472,8 @@ void removeVehicle(Sim& s, int v) {
 void TraciSession::addRoute(const std::string& id, Reader& in) {
     checkId(id);
     if (s.routeIdx.count(id)) throw Error("Route already exists");
+    if (s.netUpdates) for (const auto& it : s.netUpdates->live.dormant)
+        if (it.second.first == id) throw Error("Route name reserved during road work");
     auto edges = readEdges(s, in);
     if (edges.size() != 2) checkRoute(s, edges, 0);
     s.routeIdx[id] = static_cast<int>(s.routes.size());
@@ -503,7 +528,7 @@ void TraciSession::addVehicle(const std::string& id, Reader& in) {
         sampleSpeedFactor(t, s.opt.seed, static_cast<int>(s.veh.size()), RP_SPEEDFACTOR);
     if (trip || s.hasRerouters()) {
         if (trip) {
-            enableRouting(s);
+            s.enableClientRouting();
             x.forceReroute = x.routingDevice = s.rtActive = true;
         }
         x.editControl().privateRoute = true;
@@ -523,6 +548,7 @@ void TraciSession::addVehicle(const std::string& id, Reader& in) {
 
 void TraciSession::makePrivateRoute(int v) {
     Veh& x = s.veh[v];
+    if (routeNames.size() < s.routes.size()) routeNames.resize(s.routes.size());
     if (x.control() && x.control()->privateRoute) return;
     const int old = x.route;
     x.route = static_cast<int>(s.routes.size());
@@ -538,7 +564,7 @@ void TraciSession::prepareRouter(Sim& sim, int v, Sim::RouteWS& query) {
     query.queryTime = STEPS2TIME(sim.now);
     query.staticEffort = sim.veh[v].routingMode != 1;
     if (!query.staticEffort) {
-        enableRouting(sim);
+        sim.enableClientRouting();
         sim.routingInitWeights();
     } else if (sim.rtViaSucc.empty()) {
         sim.buildRoutingGraph();
@@ -607,6 +633,13 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
         if (!pending) s.updateBestLanes(v, true);
     }
     if (pending) s.resolveArrival(v);
+    if (s.netUpdates && s.netUpdates->live.enabled && s.netUpdates->waiting.erase(v)) {
+        auto& trip = s.netUpdates->live.trips.at(v);
+        if (!pending) trip.resumed = s.now;
+        trip.reason.clear();
+        trip.since = -1;
+        trip.circulating = false;
+    }
     if (!name.empty()) routeNames[x.route] = name;
     else if (x.nReroutes != previous) routeNames[x.route] = "!" + x.id + "!var#" + std::to_string(x.nReroutes);
 }
@@ -617,8 +650,14 @@ void TraciSession::changeRoute(int v, int var, Reader& in) {
 void TraciSession::setVehicle(int v, int var, Reader& in) {
     Veh& x = s.veh[v];
     const auto& k = s.kin[v];
-    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING)
+    const auto* trip = updates::liveTrip(s, v);
+    const bool cancel = var == tc::REMOVE;
+    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING &&
+            !(cancel && trip && trip->offRoad))
         throw Error("Vehicle is neither running nor awaiting departure");
+    if (trip && !cancel && x.status == VehStatus::PENDING && !trip->reason.empty() &&
+            (!s.net.edgeIdx.count(trip->origin) || !s.net.edgeIdx.count(trip->destination)))
+        throw Error("Pending road work trip has an unavailable endpoint");
     switch (var) {
         case tc::VAR_SPEED:
         case tc::CMD_SLOWDOWN:
