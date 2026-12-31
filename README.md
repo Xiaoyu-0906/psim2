@@ -8,6 +8,8 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 
 [Quick start](#quick-start) · [Live road edits](#live-road-edits) · [Parallel modes](#scheduling-and-random-draws) · [Performance](#performance) · [SUMO compatibility](#scope) · [Tests](#testing) · [Changelog](CHANGELOG.md)
 
+The [dynamic road network development plan (中文)](docs/DYNAMIC_NETWORK_PLAN.md) separates current capabilities from proposed work on live road edits, parallel routing and statistical validation against SUMO.
+
 | Goal | Start here |
 |---|---|
 | Run a bundled scenario with no Python dependencies | [Native 3×3 grid](#quick-start) |
