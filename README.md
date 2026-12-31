@@ -87,6 +87,8 @@ For scripted changes, pass [`--psim2.net-updates FILE`](docs/NET_UPDATES.md#batc
 
 **Publishing a change.** Preview on the owner thread between steps. Check the returned status and revision before committing. A preview reserves nothing. A stale revision or a failed validation leaves the live graph in place. Local shape edits keep lane length, vehicle speed and connectivity. Use a complete graph for lane merges, length changes or new turns.
 
+**Editing while vehicles find routes.** Ordinary road trips can keep routing through [the addition or removal of a disconnected component](docs/NET_UPDATES.md#automatic-routing-and-disconnected-roads). Every surviving road and its junctions must stay unchanged. A new branch attached to an existing junction falls outside this case. Use the standard lane or edge permissions for a temporary restriction and request a reroute when needed.
+
 **Keeping the session responsive.** [`precompileNetwork(..., native=True)`](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs) prepares a detached road graph while the original episode advances. The owner still validates live traffic at publication. A full-network switch can pause the simulation. Read-only [view queries](docs/INPROCESS.md#reading-the-live-map) can share a preview. Use `discardNetworkPreparation()` to cancel an unused draft.
 
 **Construction and playback.** The construction policy allows temporary vehicle overlap while retaining identity and checking displacement and route validity. Normal collision handling resumes for an affected pair after separation. Exclude these artificial contacts from collision-rate studies.

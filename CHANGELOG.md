@@ -29,6 +29,10 @@
 
 ### Runtime road edits and trajectory output
 
+- Keep ordinary routing devices, pending trips, private client routes and travel-time histories across full publications that add or remove disconnected roads. Preserve the original event order and validate routing tables on restart.
+- Refresh affected routing permissions when a lane reopens, including routers created by a client query. Avoid rebuilding the road graph for each ordinary permission edit.
+- Fall back to free-flow travel time when `--device.rerouting.init-with-loaded-weights` is set without any loaded weights. The first trip could previously crash during insertion.
+
 - Check independent vehicle projections and remaining turns in bounded batches. Restore tails, apply repairs and report failures in demand order. Summary-only clients can also project independent lane queues concurrently.
 - Keep a staged publication through the first vehicle frame and read-only map, pose, clock and signal queries. Read current lane polylines, or all active translations and reshapes, with a versioned in-process geometry snapshot.
 - Include committed road displacements and tail-only changes in the optional native `--fcd-edit-events` stream. Keep the original CSV and transfer-only mode compatible.

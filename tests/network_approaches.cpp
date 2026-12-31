@@ -23,23 +23,110 @@ auto fields(const ps::Approach& a) {
 // Insert a detached edge before the grid. Removing it reindexes the lanes.
 void writeGrid(const std::string& example) {
     std::ifstream source(example);
-    std::ofstream initial("initial.psim2"), candidate("without.network");
+    std::ofstream initial("initial.psim2"), candidate("without.network"), extended("with.network");
     bool network = false;
     for (std::string line; std::getline(source, line);) {
         if (line.rfind("NETVERSION ", 0) == 0) network = true;
         if (line.rfind("ROUTE ", 0) == 0) network = false;
         if (network) candidate << line << '\n';
-        initial << line << '\n';
+        auto append = [&](const std::string& text) {
+            initial << text;
+            if (network) extended << text;
+        };
+        append(line + '\n');
         if (line.rfind("NETVERSION ", 0) == 0) {
-            initial << "EDGE side normal left right -1 -\n"
-                       "LANE side_0 side 0 10 20 3.2 8589934591 8589934591 8589934591 0,500;20,500\n";
+            append("EDGE side normal left right -1 -\n"
+                   "LANE side_0 side 0 10 20 3.2 8589934591 8589934591 8589934591 0,500;20,500\n");
         }
         if (line.rfind("JUNC A0 ", 0) == 0)
-            initial << "JUNC left dead_end - -\nJUNC right dead_end side_0 -\n";
+            append("JUNC left dead_end - -\nJUNC right dead_end side_0 -\n");
     }
     initial.close();
     candidate.close();
-    require(source.eof() && initial && candidate, "fixture creation failed");
+    extended.close();
+    require(source.eof() && initial && candidate && extended, "fixture creation failed");
+}
+
+void checkRouting(int steps, double weight) {
+    ps::Options opt;
+    opt.embedded = opt.sumoMode = true;
+    opt.threads = 4;
+    opt.parallelMinVehicles = 0;
+    opt.rerouteProb = 1;
+    opt.reroutePeriod = 2;
+    opt.adaptSteps = 5;
+    opt.adaptWeight = weight;
+    ps::Sim sim(opt);
+    sim.load("initial.psim2");
+    sim.beginRun();
+    for (int i = 0; i < steps; ++i) require(!sim.advance(), "expected ongoing demand");
+    require(sim.rtActive && sim.rtAdapt && sim.net.edgeIdx.at("side") == 0, "routing fixture");
+    const bool cold = steps == 0;
+    require(sim.rtSpeed.empty() == cold, "first weight initialization");
+    if (!cold) {
+        require(!sim.preRerouteQueue.empty() && !sim.rerouteQueue.empty(), "missing routing events");
+        if (!weight) require(sim.rtPastIdx > 0 && sim.rtSteps == 5, "history must cross a ring boundary");
+    }
+    const auto pre = sim.preRerouteQueue, periodic = sim.rerouteQueue;
+    auto clocks = [&] {
+        return std::make_tuple(sim.rtActive, sim.rtAdapt, sim.rtEngineFrom, sim.rtEdgeUpdates,
+                               sim.rtSteps, sim.rtPastIdx, sim.rtLastAdaptation, sim.rtNextAdaptation);
+    };
+    const auto before = clocks();
+    const auto speeds = sim.rtSpeed, past = sim.rtPast;
+    const auto ids = sim.net.edgeIdx;
+    auto publish = [&](const std::string& path) {
+        ps::NetworkRequest request;
+        request.path = path;
+        request.base = sim.net.version;
+        request.mode = "dryRun";
+        ps::updates::Preview preview;
+        const auto saved = ps::state::encode(sim);
+        const auto trial = ps::updates::publish(sim, request, preview);
+        require(trial.find("\"status\":\"preview\"") != std::string::npos, trial);
+        require(ps::state::encode(sim) == saved, "routing preview changed the live checkpoint");
+        request.mode = "publish";
+        const auto reply = ps::updates::publish(sim, request, preview);
+        require(reply.find("\"status\":\"published\"") != std::string::npos, reply);
+        require(sim.preRerouteQueue == pre && sim.rerouteQueue == periodic && clocks() == before,
+                "routing clocks or event order changed");
+        require(sim.rtSpeed.size() == (cold ? 0 : sim.net.edges.size()) &&
+                sim.rtPast.size() == sim.rtSpeed.size() * sim.rtSteps, "wrong weight table size");
+        if (cold) return;
+        for (const auto& [name, old] : ids) {
+            if (!old) continue;
+            const int edge = sim.net.edgeIdx.at(name);
+            require(edge == old - 1 && sim.rtSpeed.at(edge) == speeds.at(old), "speed reindex: " + name);
+            for (int i = 0; i < sim.rtSteps; ++i)
+                require(sim.rtPast.at(edge * sim.rtSteps + i) == past.at(old * sim.rtSteps + i),
+                        "speed history reindex: " + name);
+        }
+    };
+    publish("without.network");
+    require(!sim.net.edgeIdx.count("side"), "removed edge survived");
+    publish("with.network");
+    const int side = sim.net.edgeIdx.at("side");
+    if (!cold) {
+        require(sim.rtSpeed.at(side) == 10, "new edge speed");
+        for (int i = 0; i < sim.rtSteps; ++i)
+            require(sim.rtPast.at(side * sim.rtSteps + i) == 10, "new edge history");
+    }
+    require(!sim.advance() && !sim.rtSpeed.empty(), "routing did not resume");
+    // A validly encoded checkpoint with a truncated row must fail before
+    // replacing the live session. The next permission edit indexes it directly.
+    const auto original = ps::state::encode(sim);
+    const auto mask = sim.rtPermOrig.back();
+    sim.rtPermOrig.pop_back();
+    const auto invalid = ps::state::encode(sim);
+    sim.rtPermOrig.push_back(mask);
+    bool rejected = false;
+    try {
+        ps::state::restore(sim, invalid, sim.now, ps::state::metadata(sim));
+    } catch (const std::runtime_error& e) {
+        rejected = std::string(e.what()).find("routing tables") != std::string::npos;
+    }
+    require(rejected && ps::state::encode(sim) == original, "damaged routing tables accepted or state changed");
+    sim.finishRun();
 }
 
 void checkActivationOrder() {
@@ -191,6 +278,9 @@ int main(int argc, char** argv) try {
     checkLongChain();
     checkShapeFields();
     writeGrid(argv[1]);
+    checkRouting(0, 0);
+    checkRouting(12, 0);
+    checkRouting(12, 0.25);
     ps::Options opt;
     opt.embedded = opt.sumoMode = true;
     opt.threads = 4;

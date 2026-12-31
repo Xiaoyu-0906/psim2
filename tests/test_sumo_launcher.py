@@ -239,6 +239,22 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Negative value", r.stderr)
 
+    def test_routing_initial_weights_without_a_weight_file(self):
+        # The weights table is allocated only by the first WEIGHT record.
+        # With none, initialize from the empty travel time and still route.
+        scene = ROOT / "examples/signal"
+        args = ["-n", scene / "road.net.xml", "-r", scene / "demand.rou.xml",
+                "--device.rerouting.probability", "1", "--end", "70", "--no-step-log"]
+
+        def trips(name, *flags):
+            result = self.launch(*args, *flags, "--tripinfo-output", name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return [row.attrib for row in ET.parse(self.cwd / name).iter("tripinfo")]
+
+        baseline = trips("baseline.xml")
+        self.assertCountEqual([row["id"] for row in baseline], ["north.0", "east.0", "east.1"])
+        self.assertEqual(trips("init.xml", "--device.rerouting.init-with-loaded-weights"), baseline)
+
     def test_configuration(self):
         cfg = self.input / "road.sumocfg"
         cfg.write_text('<configuration><input><net-file value="road.net.xml"/><route-files value="missing.xml"/>'

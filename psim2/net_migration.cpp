@@ -189,6 +189,7 @@ struct Correspondence {
     std::vector<int> movements;
     std::set<std::string> changed;
     std::vector<char> stable;  // old road and both incident junctions survived
+    bool retainedRoadsStable = true;  // adds/removals in detached components only
     bool identical = true;  // except for the ordinary speed changes below
     std::vector<std::pair<int, double>> speeds;
 
@@ -414,11 +415,25 @@ struct Correspondence {
         for (size_t i = 0; i < old.edges.size(); ++i) {
             const auto& e = old.edges[i];
             if (edges[i] < 0 || changed.count(e.from) || changed.count(e.to)) stable[i] = false;
+            if (edges[i] >= 0 && !stable[i]) retainedRoadsStable = false;
         }
     }
 };
 
-void checkScope(const Sim& s, const Network& net) {
+// Query-only clients can own private routes without enabling any devices.
+// The same guarantees apply to their next search at the same simulated time.
+void checkRoutingScope(const Sim& s, const Correspondence& m) {
+    require(m.retainedRoadsStable, "routing requires unchanged surviving roads and junctions");
+    require(!s.rtTurnTT && !s.rtTurnCount && s.opt.weightsSeparateTurns == 0. && !s.opt.bikeSpeeds,
+            "turn or bicycle routing weights");
+    // SUMO's random multiplier uses the numeric edge index. Priority
+    // normalization uses the range of the whole network.
+    require(s.opt.weightsRandomFactor == 1. && s.opt.weightsPriorityFactor == 0.,
+            "randomized or priority-based routing weights");
+}
+
+void checkScope(const Sim& s, const Correspondence& m) {
+    const Network& net = m.net;
     require(s.persons.empty() && s.triggeredWaiting.empty(), "persons, containers or triggered departures");
     require(!s.railActive && s.railSignals.empty() && s.driveWays.empty(), "railway reservations");
     require(s.parkingAreas.empty(), "parking facilities");
@@ -426,8 +441,9 @@ void checkScope(const Sim& s, const Network& net) {
         require(s.veh.at(v).status == VehStatus::TELEPORTING && !s.veh[v].jumping,
                 "parking or jump in progress: ", s.veh[v].id);
     require(!s.edFile, "native edge interval measurements");
-    require(!s.rtActive && !s.rtAdapt && !s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty()
-            && s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "routing devices, weights, zones or signs");
+    require(!s.hasRerouters() && s.tazs.empty() && s.loadedWeights.empty() &&
+            s.preferenceLines.empty() && !s.sceneHasSpeedSigns, "rerouters, external weights, zones or signs");
+    if (s.rtActive || s.rtAdapt) checkRoutingScope(s, m);
     // Flow templates are expanded into pending vehicles at load (generateFlows)
     // and never read again; those vehicles are remapped like any other.
     for (auto graph : {&s.net, &net}) {
@@ -827,12 +843,24 @@ bool translatedLane(const Sim& live, const Correspondence& m, int old, int targe
 
 struct JourneyProjection {
     int departure = -1;
-    int firstBroken = -1;
+    std::optional<int> firstBroken;
     bool translated = false;
     bool rebuildTail = false;
     bool cannotBrake = false;
     std::exception_ptr error;
 };
+
+// A TraCI trip owns a mutable route slot. This alone installs a control
+// block, even if the client has never influenced speed or lane selection.
+bool privateRouteOnly(const VehicleControl& c) {
+    const VehicleControl defaults;
+    return c.privateRoute && !c.privateStopFields && c.privateType == defaults.privateType &&
+           c.parameters.empty() && c.color == defaults.color &&
+           c.speedMode == defaults.speedMode && c.laneMode == defaults.laneMode &&
+           c.speedBegin == defaults.speedBegin && c.speedEnd == defaults.speedEnd &&
+           c.speedFrom == defaults.speedFrom && c.speedTo == defaults.speedTo &&
+           c.laneEnd == defaults.laneEnd && c.targetLane == defaults.targetLane;
+}
 
 // Only the current slot of the isolated candidate is writable here.
 // Counters, lane queues and route repairs belong to the ordered pass.
@@ -845,12 +873,21 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
     const bool pending = x.status == VehStatus::PENDING;
     const bool transferring = x.status == VehStatus::TELEPORTING;
     const auto& extra = x.exr();
-    require(k.shadowLane < 0 && k.shadowFurther.empty() && !x.control() && !x.lc.isChangingLanes() && !x.departTriggered && !x.jumpPending &&
+    if (const auto* control = x.control()) {
+        require(privateRouteOnly(*control), "unsupported vehicle control ", x.id);
+        if (!live.rtActive && !live.rtAdapt) checkRoutingScope(live, m);
+    }
+    require(k.shadowLane < 0 && k.shadowFurther.empty() && !x.lc.isChangingLanes() && !x.departTriggered && !x.jumpPending &&
             extra.jumpEdge < 0 && extra.dwOldRoute.empty() && extra.fullRoute < 0 &&
-            extra.arrivalIdx < 0 && extra.replacedRoutes.empty(), "unsupported vehicle state ", x.id);
+            extra.arrivalIdx < 0 && (extra.replacedRoutes.empty() || m.retainedRoadsStable),
+            "unsupported vehicle state ", x.id);
     require(!(x.vclass & VC_RAIL_CLASSES) && s.actionStepLength(v) == DELTA_T, "rail or long action step ", x.id);
     if (x.extra.p) {
         for (int& via : x.ex().via) via = m.edge(via);
+        // Vehroute output can still name a previously driven alternative.
+        // Rebind every occurrence, leaving its position, time and reason intact.
+        for (auto& replaced : x.ex().replacedRoutes)
+            for (int& edge : replaced.edges) edge = m.edge(edge);
         for (auto& stop : x.ex().stopLog) {
             const int l = m.lane(stop.lane);
             require(l >= 0 && m.old.lanes[stop.lane].id == m.net.lanes[l].id,
@@ -1380,6 +1417,31 @@ void swapLaneSchedule(Sim& a, Sim& b) noexcept {
     swap(a.lcNbr, b.lcNbr);
 }
 
+// Stage edge-indexed state without calling initRouting (which assigns
+// devices, allocates route slots and resets clocks). The first adaptation
+// may still be pending. An empty table must stay lazy across publication.
+void preserveRoutingWeights(const Sim& live, Sim& s) {
+    require(live.routingTablesConsistent(), "inconsistent routing tables");
+    if (live.rtSpeed.empty()) return;
+    const size_t steps = size_t(std::max(0, live.rtSteps));
+    const size_t count = s.net.edges.size();
+    s.rtSpeed.reserve(count);
+    s.rtPast.reserve(count * steps);
+    for (size_t i = 0; i < count; ++i) {
+        const int prior = lookup(live.net.edgeIdx, s.net.edges[i].id);
+        if (prior < 0) {
+            // Detached new roads start empty, as in routingInitWeights.
+            const double speed = s.initialRoutingSpeed(int(i));
+            s.rtSpeed.push_back(speed);
+            s.rtPast.insert(s.rtPast.end(), steps, speed);
+        } else {
+            s.rtSpeed.push_back(live.rtSpeed[prior]);
+            const auto start = live.rtPast.begin() + prior * steps;
+            s.rtPast.insert(s.rtPast.end(), start, start + steps);
+        }
+    }
+}
+
 void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool preloaded) {
     const auto nl = s.net.lanes.size(), ne = s.net.edges.size();
     s.lanes.resize(nl);
@@ -1417,17 +1479,18 @@ void prepareRoadTables(const Sim& live, Sim& s, const Correspondence& m, bool pr
     else if (live.netUpdates && !live.netUpdates->originalPermissions.empty())
         s.refreshLaneChangeChecks(s.lcEdges);
     s.buildRoutingGraph();
+    preserveRoutingWeights(live, s);
 }
 
 void publishJourney(Prepared& plan, const Correspondence& m, int v, const JourneyProjection& projection) {
     auto& s = plan.next;
     auto& repairs = plan.repairs;
     finishProjection(plan, m, v, projection);
+    if (!projection.firstBroken) return;
     const auto& x = s.veh[v];
-    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) return;
     const auto removed = plan.removedAhead.find(v);
     const bool replacement = removed != plan.removedAhead.end();
-    auto result = repairRoute(s, v, projection.firstBroken, replacement);
+    auto result = repairRoute(s, v, *projection.firstBroken, replacement);
     if (replacement) {
         require(result != Repair::Waiting, "no detour around removed road for ", x.id);
         if (result == Repair::Valid) {
@@ -1464,6 +1527,11 @@ void publishJourney(Prepared& plan, const Correspondence& m, int v, const Journe
 
 void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, double limit, ThreadPool& workers) {
     auto& s = plan.next;
+    // A detached edit cannot break or repair a surviving journey. Do not
+    // route an endpoint pair before its insertion event or turn an existing
+    // permission restriction into an unscheduled detour. Keep retry times.
+    const bool checkRoutes = !m.retainedRoadsStable || !plan.removedAhead.empty();
+    if (!checkRoutes && live.netUpdates) plan.waiting = live.netUpdates->waiting;
     // Bound speculative work and storage on rejected graphs. Within each
     // batch workers only read route arrays. Repairs after the barrier append
     // new routes or replace one with a proven sole owner (remapRoutes).
@@ -1475,7 +1543,7 @@ void migrateJourneys(const Sim& live, Prepared& plan, const Correspondence& m, d
         try {
             remapVehicle(live, plan, m, v, limit, result);
             const auto status = s.veh[v].status;
-            if (status == VehStatus::RUNNING || status == VehStatus::PENDING)
+            if (checkRoutes && (status == VehStatus::RUNNING || status == VehStatus::PENDING))
                 result.firstBroken = firstBrokenTurn(s, v);
         } catch (const std::exception&) {
             // The first error in vehicle order determines the rejection
@@ -1649,7 +1717,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
         return;
     }
     require(!live.sublane, "continuous lane changes or sublanes");
-    checkScope(live, s.net);
+    checkScope(live, m);
     for (const auto& item : live.typeCalibration) {
         const auto found = s.net.edgeIdx.find(item.first);
         require(found != s.net.edgeIdx.end(), "missing type calibrator edge ", item.first);
@@ -1802,6 +1870,10 @@ void Prepared::commit(Sim& s, NetworkUpdates& state) noexcept {
         swap(s.rtPriorityRange, next.rtPriorityRange);
         swap(s.rtMinPriority, next.rtMinPriority);
         swap(s.rtHaveExtras, next.rtHaveExtras);
+        // The sample cursor and adaptation times remain live. Both event
+        // heaps refer to stable vehicle slots. Preserve their exact tie order.
+        swap(s.rtSpeed, next.rtSpeed);
+        swap(s.rtPast, next.rtPast);
         swap(state.waiting, waiting);
         swap(state.departureIDs, departureIDs);
     }

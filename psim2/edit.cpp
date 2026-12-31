@@ -248,8 +248,12 @@ void Sim::applyEdits() {
             }
         }
         refreshLaneChangeChecks(permissionEdges);
-        if (rtActive || hasRerouters()) {
+        if (hasRerouters() || (railActive && rtActive)) {
             buildRoutingGraph();
+        } else if (!rtPerm.empty()) {
+            // A client query can create the router without equipping
+            // any vehicles. Reopening an edge must update that view too.
+            for (int edge : permissionEdges) refreshRoutingPermissions(edge);
         }
     }
     ++net.version;

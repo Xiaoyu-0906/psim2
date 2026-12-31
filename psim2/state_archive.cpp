@@ -379,6 +379,10 @@ void validate(Sim& x, const Sim& s, Time time) {
     require(x.net.lanes.size() == x.lanes.size() && x.net.edges.size() == x.edgesRT.size()
             && x.net.tls.size() == x.tlsRT.size() && x.net.links.size() == x.approaching.size(),
             "inconsistent network tables");
+    require(x.routingTablesConsistent(), "inconsistent routing tables");
+    for (const auto* queue : {&x.preRerouteQueue, &x.rerouteQueue})
+        for (const auto& event : *queue)
+            require(size_t(event.second) < n, "invalid routing event vehicle");
     for (size_t i = 0; i < n; ++i) {
         const auto& v = x.veh[i];
         const auto& k = x.kin[i];

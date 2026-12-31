@@ -23,6 +23,13 @@ an empty deny-list opens the lane to all. An invalid class gives a TraCI
 error without applying a partial list. Existing vehicle routes still
 follow the simulation's normal permission and rerouting rules.
 
+For ordinary road traffic an access edit refreshes routing permissions on
+the affected edges and their predecessors. This also applies after a client
+has queried a route without installing a periodic rerouting device.
+Reopening a road makes it available to the next route search. To change
+an existing trip immediately, request `vehicle.rerouteTraveltime`. A
+versioned permission batch has [additional restrictions](#combined-lane-rules).
+
 A vehicle assigned a specific departure lane must be permitted on that
 lane when it tries to start. A closed lane gives a route-start error even
 if a different lane is open. With `--ignore-route-errors` the vehicle is
@@ -769,10 +776,51 @@ unsupported by the converter still block a structural update.
 The structural path rejects networks or live states that require unsupported
 migration, including persons, rail, parking, complex stops, active collision stops, triggered
 departures, explicit jumps, continuous lane changes, long action steps,
-active vehicle control, inactive actuated programs, routing devices,
+active vehicle control, inactive actuated programs, [unsupported routing
+configurations](#automatic-routing-and-disconnected-roads),
 unsupported stop templates, the native `edgedata.csv` reporter and traffic
 on bidirectional lanes. The checks are conservative and may reject an
 edit far from the affected feature.
+
+### Automatic routing and disconnected roads
+
+The complete-network API accepts a limited structural change during
+ordinary road routing. Add or remove a disconnected component while
+retaining the identities, geometry, attributes, lane order and junctions
+of all surviving roads. For example, a trip from `A` to `D` via `B` can
+keep running while a separate street `X` is introduced. Connecting `X`
+to the existing junction at `B` changes that junction and fails this check.
+Equivalent candidates and pure speed-limit updates retain their separate
+fast paths. All existing occupancy, stop, map and subscription checks apply.
+
+- File trips and the two-endpoint [TraCI demand case](TRACI.md#vehicle-control)
+  can have pending and active vehicles at publication. A private route
+  with otherwise default client control fields is supported. A forced
+  speed or lane request still blocks structural publication.
+- The candidate rebuilds the static router. It carries smoothed speeds
+  and the entire sample history by edge ID, including after renumbering.
+  New roads use the normal initial speed. Before the first observation
+  the table remains uninitialized. A full candidate still requires memory
+  for the new graph, the vehicles and any initialized speed history.
+- Route definitions, earlier alternatives in vehicle route output and
+  current choices retain their edge occurrences. The existing sample
+  cursor, device clocks, vehicle slots, event queues and retry deadlines
+  remain in effect. A detached publication never advances an insertion
+  search or triggers an unrelated detour.
+- Active routing still excludes changes to surviving roads, including a
+  removed turn, an extra lane or a split. The construction overlap option
+  leaves these routing restrictions in place. External weight tables,
+  routing preferences, zones, variable signs and rerouters also block
+  structural migration. With active routing or private client routes,
+  separate turn or bicycle weights, random cost multipliers and
+  priority-based weights are excluded. Even a single static query can use
+  the numeric edge index or the network-wide priority range to price a road.
+
+One reference difference affects mode 8. On a two-branch network with a
+permanent `lane.setAllowed` restriction, SUMO 1.28.0 kept the restricted
+branch in its plan and stopped at the entrance. psim2 used the open branch.
+Both respected the actual access restriction. Modes 0 and 1 used the open
+branch in both engines in that example.
 
 ## Keeping observations across a publication
 
@@ -850,9 +898,19 @@ Build both targets and run from the checkout with the pinned client installed.
 ```sh
 make -C psim2 -j4 all inprocess
 make -C psim2 check-network
+python3 tests/test_sumo_launcher.py Launcher.test_routing_initial_weights_without_a_weight_file -v
 python3 -m unittest discover -s tests -p 'test_net*.py' -v
 python3 -m unittest discover -s tests -p 'test_speed_state.py' -v
 python3 -m unittest discover -s tests -p 'test_preview_reuse.py' -v
 python3 -m unittest discover -s tests -p 'test_physical_summary.py' -v
 python3 -m unittest discover -s tests -p 'test_runtime_edits.py' -v
 ```
+
+For just the routing cases run `python3 tests/test_network_routing.py -v`.
+With SUMO 1.28.0 and `netgenerate` installed, the optional
+`python3 tests/routing_grid.py` runs 792 trips on a generated grid.
+It compares a one-thread control with four and six threads, each with
+12 disconnected road changes. It checks every vehicle frame and the
+departure and arrival sequences. The JSON includes the time spent in
+the preview and publication calls. Background preparation, simulation
+steps, frame transfer and rendering are outside that timing.

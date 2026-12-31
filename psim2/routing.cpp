@@ -27,6 +27,33 @@ constexpr double UNREACHED = std::numeric_limits<double>::max();
 // ---------------------------------------------------------------------------
 // network data
 // ---------------------------------------------------------------------------
+// Check sizes before a checkpoint is installed or a publication reads
+// a row by its old edge index. A client can have a graph but no samples.
+bool Sim::routingTablesConsistent() const noexcept {
+    const size_t edges = net.edges.size();
+    const size_t nodes = rtViaSucc.size();
+    const size_t history = size_t(std::max(0, rtSteps));
+    return ((!nodes && !rtActive && !rtAdapt) || nodes == edges + 2 * tazs.size()) &&
+           rtPerm.size() == nodes && rtPermOrig.size() == nodes && rtPenalty.size() == nodes &&
+           (rtSpeed.empty() || rtSpeed.size() == edges) && rtPast.size() == rtSpeed.size() * history &&
+           (history ? size_t(rtPastIdx) < history : rtPastIdx == 0) &&
+           rtBikeSpeed.size() == (opt.bikeSpeeds ? rtSpeed.size() : 0) &&
+           rtBikePast.size() == (opt.bikeSpeeds ? rtPast.size() : 0) &&
+           (loadedWeights.empty() || loadedWeights.size() == edges);
+}
+
+// Ordinary lane permission edits change neither successors nor weights.
+// Keep the mode-8 mask separate even when both masks happen to agree.
+void Sim::refreshRoutingPermissions(int e) noexcept {
+    SVCPermissions allowed = 0, original = 0;
+    for (int lane : net.edges[e].lanes) {
+        allowed |= net.lanes[lane].permissions;
+        original |= net.lanes[lane].origPermissions;
+    }
+    rtPerm[e] = allowed;
+    rtPermOrig[e] = original;
+}
+
 // MSEdge::closeBuilding (successors with the via edge of the first link to them), myCombinedPermissions,
 // MSEdge::recalcCache (myTimePenalty: minor links and turnarounds without traffic light)
 void Sim::buildRoutingGraph() {
@@ -90,14 +117,9 @@ void Sim::buildRoutingGraph() {
     rtPerm.assign(nNodes, VC_ALL);
     rtPermOrig.assign(nNodes, VC_ALL);
     for (int e = 0; e < nE; ++e) {
-        rtPerm[e] = 0;
-        rtPermOrig[e] = 0;
-    }
-    for (int e = 0; e < nE; ++e) {
         const Edge& ed = net.edges[e];
+        refreshRoutingPermissions(e);
         for (int lane : ed.lanes) {
-            rtPerm[e] |= net.lanes[lane].permissions;
-            rtPermOrig[e] |= net.lanes[lane].origPermissions;
             for (int l : net.lanes[lane].links) {
                 const Link& k = net.links[l];
                 const int to = net.lanes[k.lane].edge;
@@ -252,6 +274,16 @@ double Sim::edgeMeanSpeed(int e) const {
     return v / n;
 }
 
+// The first observation of an edge, both at startup and on publication.
+double Sim::initialRoutingSpeed(int e) const {
+    if (!opt.initWithLoadedWeights) return edgeMeanSpeed(e);
+    // MSNet::getTravelTime(edge, nullptr, now): the loaded weight,
+    // otherwise the empty travel time, including any turn penalty.
+    const double length = net.edges[e].length;
+    double tt;
+    return length / (loadedTravelTime(e, STEPS2TIME(now), tt) ? tt : length / net.edgeSpeedLimit(e) + rtPenalty[e]);
+}
+
 // MSRoutingEngine::_initEdgeWeights (first use)
 void Sim::routingInitWeights() {
     if (!rtSpeed.empty()) {
@@ -262,14 +294,7 @@ void Sim::routingInitWeights() {
     rtSteps = opt.adaptWeight == 0 ? opt.adaptSteps : 0;
     rtPast.assign(rtSteps > 0 ? (size_t)nE * rtSteps : 0, 0);
     for (int e = 0; e < nE; ++e) {
-        double tt;
-        if (opt.initWithLoadedWeights) {
-            // MSNet::getTravelTime(edge, nullptr, now): the loaded weight, otherwise the empty travel time
-            rtSpeed[e] = net.edges[e].length / (loadedTravelTime(e, STEPS2TIME(now), tt) ? tt
-                                                : net.edges[e].length / net.edgeSpeedLimit(e) + rtPenalty[e]);
-        } else {
-            rtSpeed[e] = edgeMeanSpeed(e);
-        }
+        rtSpeed[e] = initialRoutingSpeed(e);
         for (int i = 0; i < rtSteps; ++i) {
             rtPast[(size_t)e * rtSteps + i] = rtSpeed[e];
         }
@@ -408,6 +433,9 @@ double Sim::routingEffort(int e, int v, const RouteWS& ws, double t) const {
 }
 
 bool Sim::loadedTravelTime(int e, double t, double& value) const {
+    // The first WEIGHT record creates the table. Requesting initial
+    // loaded weights is legal even when there are no such records.
+    if (loadedWeights.empty()) return false;
     for (auto it = loadedWeights[e].rbegin(); it != loadedWeights[e].rend(); ++it) {
         if (it->begin <= t && t < it->end) {
             value = it->value;

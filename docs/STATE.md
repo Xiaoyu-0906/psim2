@@ -50,6 +50,13 @@ requires the same candidate inputs and converter. Explicit lane maps and
 in-process source files must remain available. The older experimental network prototype used a different
 layout under the number 3. Its network images cannot be loaded here.
 
+After a [disconnected road change](NET_UPDATES.md#automatic-routing-and-disconnected-roads),
+the existing checkpoint fields preserve the current router, edge speed
+history, adaptation cursor, pending departures and periodic route events.
+Restore checks table sizes, the history cursor and routing event vehicle
+indices before installing the decoded simulation. The checkpoint format
+number is unchanged by this feature.
+
 The engine selects an extended record for [additional controller state](ROAD_CONTROL.md)
 or pending permissions in the road update plan. Each extended record carries
 its own network-history flag.

@@ -1828,6 +1828,8 @@ public:
     std::vector<int> rtDue;
     void initRouting();
     void buildRoutingGraph();
+    void refreshRoutingPermissions(int edge) noexcept;
+    bool routingTablesConsistent() const noexcept;
     void pushPreReroute(int v, Time t);
     // the route driveways are built and matched along (MSDriveWay: the vehicle's whole route)
     const std::vector<int>& dwRoute(int v) const {
@@ -1835,6 +1837,7 @@ public:
         return routes[fr >= 0 ? fr : veh[v].route];
     }
     double edgeMeanSpeed(int e) const;
+    double initialRoutingSpeed(int e) const;
     void routingInitWeights();
     void adaptEdgeWeights();
     // t: the time the edge is entered (default: the query time; loaded weights depend on it)

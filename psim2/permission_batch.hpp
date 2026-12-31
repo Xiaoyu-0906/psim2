@@ -45,6 +45,11 @@ struct PermissionBatch {
         history.originalPermissions.merge(originals);
         if (!lanes.empty()) {
             exchange(s);
+            // A prior static route query can leave these masks populated.
+            // Only publish them after the receipt succeeds, never on preview.
+            if (!s.rtPerm.empty()) {
+                for (const auto& row : edges) s.refreshRoutingPermissions(row.edge);
+            }
             // Pending insertions can have lane choices from a failed attempt.
             for (int v : s.pending) s.veh[v].bestLanes.clear();
         }

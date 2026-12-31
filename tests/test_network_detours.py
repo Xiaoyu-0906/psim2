@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from test_measurements import LAUNCHER, ROOT, SUMO
+from test_net_updates import add_side_road
 
 
 @unittest.skipUnless(SUMO, "requires netconvert")
@@ -246,6 +247,18 @@ class Detours(unittest.TestCase):
             self.assertTrue(any(r["id"] == v and r["lane"] == "middle_0" and float(r["speed"]) == 0 for r in fcd))
         after = self.simulate(plan, True, 4, "--load-state", "cut.xml.gz")
         self.assertEqual(after, (events[-1:], [r for r in fcd if float(r["time"]) >= 15], trips))
+
+        # An unrelated publication between retries must keep the hold
+        # for both the stopped car and the future departure. Losing it
+        # would allow a teleport or an early insertion on the broken path.
+        extra = add_side_road((self.d / "closed.net.xml").read_text())
+        (self.d / "extra.xml").write_text(extra)
+        self.command(sys.executable, ROOT / "tools/psim2net.py", "extra.xml", "extra.network")
+        staged = "0.2 0 publish closed.network\n0.6 1 publish extra.network\n30 2 publish open.network\n"
+        changes, frames, finished = self.simulate(staged, True, 6)
+        self.assertEqual([e["status"] for e in changes], ["published"] * 3, changes)
+        self.assertEqual(changes[1]["demandMigration"]["vehicles"], [])
+        self.assertEqual((frames, finished), (fcd, trips))
 
 
 if __name__ == "__main__":
