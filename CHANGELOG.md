@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Repair a severed walking leg from a surviving sidewalk. Hold an active or upcoming walk until a later road or permission edit restores a route. Protect occupied crossings and preserve the boarding destination. Native payload 17 adds a sparse list of waiting stages, directions and missing terminal road names. Other live saves still use payload 16.
+- Rebind intact pedestrian access lanes at roadside stops, including a passenger already transferring between the footway and platform. Preserve mandatory stops and reject moving their entrances.
+- Use an optional reverse index for live permission edits. `--psim2.access-check verify` compares the affected slots, route sharing and deferrals with an exhaustive scan. `getRoadWorkState(includeAccess=True)` reports the last check separately from checkpoint state.
+- Share a shortest-path tree among eligible trips with the same start and cost profile. Preserve individual endpoint corrections, ordered stops and random costs. Bound and cancel pending city queries independently from dispatch.
+- Retain eligible live traffic in place for equivalent publications and simple static speed changes. Keep physical receipts, revision checks and the first activation of live road work.
+- Keep passenger and pedestrian interactions ordered while allowing independent vehicle ranges to run on workers.
+
 ## 0.2-experimental
 
 The [city interface](docs/CITY_TRAFFIC.md) and [live road policy](docs/NET_UPDATES.md#live-road-work) are opt-in.

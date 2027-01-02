@@ -777,6 +777,93 @@ priority weights, rail and parking. The engine may return a rejection to
 protect these dependencies. A regular traffic jam can still trigger the
 configured SUMO timeout.
 
+### Checking live permissions
+
+The first live publication establishes the policy even on identical XML.
+Subsequent equivalent graphs and certain static speed-only replacements
+can retain the arrays in place. The owner still compares the candidate,
+checks active lanes, records widths and following gaps, and advances the
+revision. Outstanding holds, transfers, overrides, passengers, changed
+policies and speed changes with active routing weights take the complete
+migration path. Use the sparse limit API for frequent small speed changes.
+
+Permanent lane permissions are installed at the owner boundary. The
+next step checks routes against the final masks from that batch. The
+launcher and native engine accept `--psim2.access-check MODE`.
+
+| Mode | Work |
+|---|---|
+| `auto` | Default. For at least 256 vehicle slots, build an edge-to-route-to-vehicle index on the first wakeup. |
+| `full` | Inspect all slots and recount ownership. Use for baseline timings. |
+| `indexed` | Also use the index for small fleets. |
+| `verify` | Compute both results before applying repairs. Fail on any difference in slot order, private-copy decisions, restricted vehicles or deferred junction movements. |
+
+The first index build and a check after a rewind, a structural swap or a
+change in the number of named routes inspect all slots. Later checks
+include changed paths, new actors, vehicles that have to leave a junction
+and **all** pending holds. A new bypass may be absent from every old route.
+Repeated edge occurrences have separate reverse entries. The owner applies
+repairs in vehicle slot order after workers finish. When more than half
+the slots need inspection the scan becomes exhaustive. The default and
+indexed modes fall back to a full scan beyond 2,097,152 edges, routes or
+vehicle slots, or 8,388,608 indexed route occurrences. Verification reports
+this limit instead of silently skipping the comparison.
+
+`getRoadWorkState(includeAccess=True)["lastAccess"]` is null before a
+check and after a full graph swap or restore. It reports `timeMs`, `slots`,
+`inspected`, `repairs`, `deferred`, `indexed` and `verified`. A repair is an
+attempt and may result in a hold. `inspected` counts the primary scan and
+excludes the second pass in verification mode. Both counters and the
+index are discarded on load. No phase depends on their previous values.
+
+### Walking during an edit
+
+For `live=True`, a vehicle turn ban can leave a pedestrian crossing
+intact. Bind its actual approach, via and outgoing lanes and preserve
+the occupied geometry, walking-area path and priority registration.
+An unchanged internal ID alone cannot authorize moving a person. On an
+ordinary sidewalk the router checks the directed remainder of the walk.
+It retains a usable itinerary even if another path has become shorter.
+It can replace a damaged suffix without dropping the original destination,
+an intact platform or the preceding part of the walk.
+
+If no legal connection remains, `waiting-path` keeps the walk stationary
+on its surviving sidewalk. Its route ends at the hold and `destination`
+still names the intended endpoint. The next applicable topology or
+footway access change retries the walk. No per-tick search or automatic
+arrival occurs. A later pedestrian leg can be held before it starts.
+An initial submission without a path still returns `no-walking-route`.
+When full publication performs foot searches, `demandMigration.walks`
+reports counts of `searches`, `detours`, `waiting` and `resumed` legs. At
+16 or more affected legs, weakly disconnected endpoint pairs can skip
+Dijkstra (`separated`). The test uses the router's own arcs. A positive
+connectivity test never substitutes for checking directed reachability.
+Identical endpoint roads, offsets and walking speeds may share a search (`shared`).
+Workers read the staged network. The owner installs legs in person and
+stage order after the batch has joined. A removed final road with no
+mandatory stop needs no search until it returns.
+The frame keeps its name in `finalDestination`, with `reason` set to
+`missing-destination` during that leg. A restored name must refer to the
+same directed endpoints. A reused numerical slot never resumes a walk. Lane
+permission transactions can also update the walking graph immediately.
+Inspect `getMobilityFrame` after an edit for the current person states.
+
+An occupied crossing cannot be erased or moved. Changes to occupied
+walking-area geometry, a missing origin, mandatory stop or traversed road, a global
+change of walking model during a walk, and repairs of timed or
+non-interacting walks can still reject the transaction. Keep the old
+network in use on rejection. The [checkpoint guide](STATE.md) describes
+payload 17. [The mixed closure example](../examples/walk_closure.py)
+follows a passenger through the wait, walk, ride and arrival.
+
+For a roadside stop with explicit pedestrian access, live publication
+also maps each access lane and its transfer geometry. The station and
+access points must remain on their original, geometrically equivalent
+lanes. Moving a platform or closing its declared pedestrian entrance
+is rejected. A separate restriction farther along the walking itinerary
+can still trigger a detour or wait. The [platform regression](../tests/test_platform_access.py)
+compares replanning during access, waiting and riding with a fixed graph.
+
 ## Scope of ordinary publication
 
 A full candidate always passes through the network converter or the native

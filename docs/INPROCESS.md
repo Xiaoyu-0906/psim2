@@ -98,8 +98,12 @@ on fixed track. See [CITY_TRAFFIC](CITY_TRAFFIC.md) and the
   entries. Context is on by default. Routes and infrastructure are off
   by default. The two namespaces may both contain slot zero. Explicit
   selections can include pending or finished actors.
-- `getRoadWorkState(includeRoads=False)` reports the current holds,
-  cumulative work-site reentries and optional stable road keys.
+- `getRoadWorkState(includeRoads=False, includeAccess=False)` reports vehicle
+  holds, cumulative work-site reentries and optional stable road keys.
+  `includeAccess=True` adds [scan counters](NET_UPDATES.md#checking-live-permissions).
+  The original C function still takes a boolean. The new
+  `psim2_road_work_state_ex` accepts flags 1 for keys and 2 for counters.
+  Read pedestrian holds in the person activity rows.
 - `getTransferEvents()` reads recent events, including transfers completed
   within one step. Continue with `after=prior["latest"], epoch=prior["epoch"]`.
   A positive `missed` means earlier events rolled out of the 4096-entry
@@ -125,6 +129,50 @@ a zero-initialized record, set ID, type, kind and endpoints, set
 `depart_ms`, `origin_pos` and `destination_pos` to `-1` and provide
 positive `dwell_ms` for a scheduled service. Times are milliseconds,
 distance is in metres and speed is in metres per second.
+
+## City query queue
+
+`CityTraffic` has separate queues for dispatch and route queries. The
+constructor's `capacity` bounds each queue independently. Queries stay on
+the owner thread. A call to `flush_routes` runs at most one synchronous
+native batch. The engine can parallelize independent searches within it.
+The budget bounds the number of admitted requests and requested legs.
+Search duration still depends on the size and connectivity of the graph.
+
+```python
+# host is a CityTraffic instance. The two entrances have already been set.
+job = dict(id="commute", type="car", fromAccess="home.drive", toAccess="work.drive")
+first = host.queue_routes([job])
+second = host.queue_routes([dict(job, type="freight")], replace=True)
+assert not host.cancel_route("commute", first["commute"])
+reply = host.flush_routes(limit=64, leg_budget=128)
+if host.routes_current(reply):
+    for row in reply["rows"]:
+        if row["ticket"] == second[row["id"]] and row["status"] == "routed":
+            print(row["edges"], row["costSeconds"])
+```
+
+Queue admission validates the entire batch, snapshots the records and
+leaves entrance aliases unresolved. Replacing a pending ID preserves its
+place and issues a fresh ticket. Cancellation affects only a matching
+pending ticket. Register aliases through `entrance` and `remove_entrance`.
+The queue uses the bindings and graph at flush time. `routes_current`
+checks the original host's time, epoch, revision and entrance generation.
+Recreate the host queue on load. Discard unused results when any of those
+values change. An empty or blocked flush still returns a stamped receipt.
+
+Keep queue and entrance changes on the engine owner's thread. Tickets
+and `accessRevision` are process-local identifiers. Compare them for
+equality only, including when two hosts observe the same engine clock.
+
+`limit` is between 1 and 4096. A drive reserves one leg, a stop list of
+length N reserves N + 1. A service stays together and keeps its FIFO
+position. If the next request exceeds the remaining budget, `nextLegs`
+gives its full requirement. `reservedLegs` includes subsequently rejected
+requests. `queries` counts accepted distinct cost queries, `legs` counts
+requested legs actually evaluated after duplicate removal, and `sharedLegs`
+counts additional simple legs answered by a common search tree. A query
+does not dispatch an actor or reserve a boarding slot.
 
 ## Reading a vehicle frame
 

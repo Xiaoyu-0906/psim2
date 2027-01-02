@@ -118,6 +118,10 @@ def owner(test):
                          "departPos": i / 10} for i in range(1200)]
                 wave = city.routes(many)
                 check.assertEqual(wave["queries"], 1200)
+                check.assertEqual(wave["sharedLegs"], 1199)
+                check.assertTrue(city.routes_current(wave))
+                for i in (0, 1, 527, 1199):
+                    check.assertEqual(wave["rows"][i], city.routes([many[i]])["rows"][0])
                 check.assertEqual([r["id"] for r in wave["rows"]], [r["id"] for r in many])
                 check.assertTrue(all(r["edges"] == rows[0]["edges"] for r in wave["rows"]))
                 check.assertEqual(capture(), old)
@@ -129,6 +133,7 @@ def owner(test):
                 check.assertEqual(reply["status"], "published")
                 check.assertEqual(reply["laneIDs"]["approach"], {"exit": "approach_0", "inside": "approach_1"})
                 check.assertNotEqual(reply["laneIDs"], plan.lane_ids())
+                check.assertFalse(city.routes_current(wave))
                 with check.assertRaises(FatalTraCIError):
                     api.planRoutes(many, expectedRevision=wave["revision"])
                 detour = city.routes([task])["rows"][0]
@@ -137,6 +142,78 @@ def owner(test):
                 check.assertEqual(city.flush()[0]["slot"], 0)
                 api.simulationStep()
                 check.assertEqual(capture()["vehicles"][0]["route"], detour["edges"])
+            elif test == "query-limits":
+                city.entrance("home", "approach", 10).entrance("work", "exit", 160)
+                task = {"id": "q", "type": "car", "fromAccess": "home", "toAccess": "work"}
+                service = {"id": "bus", "kind": "bus", "type": "shuttle", "stops": ["residential", "factory"]}
+                before = capture()
+                city.enqueue([task])
+                tokens = city.queue_routes([task, service, dict(task, id="a"), dict(task, id="b")])
+                service["stops"].clear()
+                with check.assertRaises(ValueError):
+                    city.queue_routes([dict(task, id="c"), task])
+                with check.assertRaises(ValueError):
+                    city.queue_routes([dict(task, id="c"), dict(task, id="broken", departPos=True)])
+                with check.assertRaises(OverflowError):
+                    city.queue_routes([dict(task, id=str(i)) for i in range(9)])
+                latest = city.queue_routes([dict(task, id="a", fromAccess="work")], replace=True)
+                check.assertFalse(city.cancel_route("a", tokens["a"]))
+                check.assertTrue(city.cancel_route("b", tokens["b"]))
+                check.assertFalse(city.cancel_route("b", tokens["b"]))
+                with check.assertRaises(ValueError):
+                    city.flush_routes(leg_budget=True)
+                first = city.flush_routes(limit=2, leg_budget=3)
+                check.assertEqual((first["pending"], first["reservedLegs"], first["nextLegs"]), (2, 1, 3))
+                check.assertTrue(city.routes_current(first))
+                check.assertEqual(first["rows"][0]["ticket"], tokens["q"])
+                check.assertEqual(first["rows"][0]["edges"], ["approach", "main", "exit"])
+                # Two host queues may share an engine clock. An earlier
+                # adapter must not cancel or validate the other's work.
+                with CityTraffic(api) as other_city:
+                    other_city.entrance("home", "approach", 10).entrance("work", "exit", 160)
+                    other_city.queue_routes([task])
+                    check.assertFalse(other_city.cancel_route("q", tokens["q"]))
+                    check.assertFalse(other_city.routes_current(first))
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(1) as renderer:
+                    with check.assertRaisesRegex(RuntimeError, "owner thread"):
+                        renderer.submit(city.entrance, "work", "exit", 50).result(timeout=5)
+                check.assertTrue(city.routes_current(first))
+                blocked = city.flush_routes(leg_budget=2)
+                check.assertEqual((blocked["rows"], blocked["nextLegs"], blocked["legs"]), ([], 3, 0))
+                city.entrance("work", "exit", 50)
+                check.assertFalse(city.routes_current(first))
+                bus = city.flush_routes(limit=1, leg_budget=3)
+                check.assertEqual((bus["rows"][0]["id"], bus["rows"][0]["status"], bus["pending"]),
+                                  ("bus", "routed", 1))
+                check.assertEqual(bus["legs"], 3)
+                city.entrance("work", "exit", 50)
+                check.assertTrue(city.routes_current(bus))
+                other = city.flush_routes()
+                check.assertEqual((other["rows"][0]["ticket"], other["rows"][0]["edges"]),
+                                  (latest["a"], ["exit"]))
+                check.assertEqual((other["pending"], other["nextLegs"]), (0, 0))
+                check.assertEqual(capture(), before)
+                check.assertEqual(len(city.pending), 1)
+                city.queue_routes([task, dict(task, id="unknown", toAccess="absent")])
+                plan.remove_road("main")
+                city.prepare(plan)
+                check.assertEqual(city.publish(block=True)["status"], "published")
+                check.assertFalse(city.routes_current(other))
+                after = city.flush_routes()
+                check.assertEqual(after["rows"][0]["edges"], ["approach", "bypass", "exit"])
+                check.assertEqual(after["rows"][1]["reason"], "unknown-entrance")
+                check.assertEqual(after["queries"], 1)
+                check.assertTrue(city.routes_current(after))
+                check.assertEqual(api.simulation.getMinExpectedNumber(), 0)
+                check.assertEqual(city.flush()[0]["status"], "accepted")
+                api.simulationStep()
+                check.assertFalse(city.routes_current(after))
+                sim.saveState("query.xml")
+                city.queue_routes([task])
+                sim.loadState("query.xml")
+                with check.assertRaises(RuntimeError):
+                    city.flush_routes()
             elif test == "queue":
                 city.entrance("factory", "exit", 150)
                 city.enqueue([{"id": "bad", "type": "car", "fromAccess": "old", "toAccess": "factory"},
@@ -346,7 +423,8 @@ def owner(test):
 class City(unittest.TestCase):
     def test_activity_and_commands(self):
         path = os.pathsep.join(str(ROOT / name) for name in ("experimental/inprocess", "examples"))
-        for kind in ("batch", "queue", "mixed", "service", "service-cut", "service-occupied", "routes", "door"):
+        for kind in ("batch", "queue", "query-limits", "mixed", "service", "service-cut", "service-occupied",
+                     "routes", "door"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
                 env = dict(os.environ, LIBSUMO_AS_TRACI="quiet", PYTHONPATH=path, PSIM2_CACHE_DIR=str(Path(folder)/"cache"))
                 run = subprocess.run([sys.executable, str(Path(__file__).resolve()), "owner", kind],

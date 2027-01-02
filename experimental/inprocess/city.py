@@ -3,8 +3,9 @@
 RoadPlan is independent of the running engine. Only the owning thread
 uses CityTraffic to apply finished candidates or to admit queued trips.
 """
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count, islice
 import copy
 import math
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from threading import current_thread
 import xml.etree.ElementTree as ET
 
 
@@ -405,12 +407,21 @@ class RoadPlan:
 class CityTraffic:
     """Owner-thread queue for a running session. Host owns buildings and trip generation."""
 
+    # A second adapter in this process may reuse the same public IDs,
+    # even at the identical engine tick. Retire old tickets and bindings.
+    _tickets = count(1)
+    _bindings = count(1)
+
     def __init__(self, api, *, capacity=65536):
         if type(capacity) is not int or capacity < 1:
             raise ValueError("invalid capacity")
         self.api = api
         self.capacity = capacity
         self.access = {}
+        self._owner = current_thread()
+        self._access_revision = next(self._bindings)
+        self._queries = OrderedDict()  # constant-time cancellation and access to the first pending query
+        self._closed = False
         self.pending = deque()
         self.queued_ids = set()
         self.epoch = api.getMobilityClock().epoch
@@ -424,23 +435,43 @@ class CityTraffic:
         self.close()
 
     def close(self):
+        if self._closed:
+            return
+        self._check_owner()
         self.discard()
+        self._queries.clear()
+        self._closed = True
         self.worker.shutdown(wait=True, cancel_futures=True)
 
+    def _check_owner(self):
+        if current_thread() is not self._owner:
+            raise RuntimeError("city traffic changes require the owner thread")
+        if self._closed:
+            raise RuntimeError("city traffic session closed")
+
     def _current(self):
-        if self.api.getMobilityClock().epoch != self.epoch:
+        self._check_owner()
+        clock = self.api.getMobilityClock()
+        if clock.epoch != self.epoch:
             raise RuntimeError("session changed, restore the host queue for this checkpoint")
+        return clock
 
     def entrance(self, name, edge, position=None):
+        self._check_owner()
         if position is not None:
             _number(position)
             if position < 0:
                 raise ValueError("invalid entrance position")
-        self.access[_id(name)] = (_id(edge), position)
+        entry = (_id(edge), position)
+        if self.access.get(_id(name)) != entry:
+            self.access[name] = entry
+            self._access_revision = next(self._bindings)
         return self
 
     def remove_entrance(self, name):
+        self._check_owner()
         del self.access[name]
+        self._access_revision = next(self._bindings)
 
     def enqueue(self, rows):
         """Keep building references until admission, so a queued trip can follow a moved entrance."""
@@ -454,6 +485,7 @@ class CityTraffic:
         self.queued_ids.update(ids)
 
     def cancel_pending(self, name):
+        self._current()
         if name not in self.queued_ids:
             return False
         self.pending = deque(r for r in self.pending if r["id"] != name)
@@ -504,7 +536,102 @@ class CityTraffic:
             if not isinstance(row, dict):
                 raise ValueError("expected a route record")
             _id(row.get("id"))
-        return self._resolved(rows, len(rows), self.api.planRoutes)
+        result = self._resolved(rows, len(rows), self.api.planRoutes)
+        result["accessRevision"] = self._access_revision
+        return result
+
+    def routes_current(self, receipt):
+        """Check a result against the current tick, graph, session and entrance bindings."""
+        if self._closed or not isinstance(receipt, dict):
+            return False
+        now = self.api.getMobilityClock()
+        return (now.epoch == self.epoch and receipt.get("accessRevision") == self._access_revision and
+                all(receipt.get(k) == value for k, value in now._asdict().items()))
+
+    @staticmethod
+    def _route_request(row):
+        # Reject malformed host records before admitting any part of a
+        # batch. Semantic errors such as an unknown road are per-row replies.
+        fields = {"id", "kind", "type", "from", "to", "fromAccess", "toAccess", "departPos", "arrivalPos", "stops"}
+        if not isinstance(row, dict) or set(row) - fields or row.get("kind", "drive") not in ("drive", "bus"):
+            raise ValueError("expected a road or bus query")
+        _id(row.get("id"))
+        for name in ("from", "to", "fromAccess", "toAccess", "type"):
+            if name in row:
+                _id(row[name])
+        for name in ("departPos", "arrivalPos"):
+            if name in row:
+                _number(row[name])
+        stops = row.get("stops", ())
+        if not isinstance(stops, (list, tuple)) or len(stops) > 256:
+            raise ValueError("expected up to 256 stops")
+        for stop in stops:
+            _id(stop)
+        return copy.deepcopy(row), len(stops) + 1
+
+    def queue_routes(self, rows, *, replace=False):
+        """Add a batch atomically. Replacing a pending ID preserves its FIFO position."""
+        self._current()
+        if type(replace) is not bool or not isinstance(rows, (tuple, list)) or not rows:
+            raise ValueError("expected a nonempty route batch and a boolean replace flag")
+        if len(rows) > self.capacity:
+            raise OverflowError("route queue is full")
+        prepared = {}
+        for row in rows:
+            item = self._route_request(row)
+            name = row["id"]
+            if name in prepared or (name in self._queries and not replace):
+                raise ValueError("duplicate queued route ID")
+            prepared[name] = item
+        if len(self._queries) + sum(name not in self._queries for name in prepared) > self.capacity:
+            raise OverflowError("route queue is full")
+        tickets = {}
+        for name, (row, legs) in prepared.items():
+            tickets[name] = next(self._tickets)
+            self._queries[name] = (tickets[name], row, legs)
+        return tickets
+
+    def cancel_route(self, name, ticket):
+        """A late cancellation cannot erase a newer request with the same ID."""
+        self._current()
+        if type(ticket) is not int or ticket < 1:
+            raise ValueError("expected a positive integer route ticket")
+        item = self._queries.get(_id(name))
+        if item is None or item[0] != ticket:
+            return False
+        del self._queries[name]
+        return True
+
+    def flush_routes(self, limit=128, *, leg_budget=1024):
+        """Run at most one native batch. Each stop adds one leg to the work budget.
+
+        Neither a receipt nor a partial result is retained by the engine.
+        A bus that cannot fit stays first. nextLegs tells the host what it needs.
+        """
+        self._current()
+        if type(limit) is not int or not 1 <= limit <= 4096 or type(leg_budget) is not int or leg_budget < 1:
+            raise ValueError("invalid route limit or leg budget")
+        selected = []
+        used = 0
+        for ticket, row, legs in islice(self._queries.values(), limit):
+            if used + legs > leg_budget:
+                break
+            selected.append((ticket, row))
+            used += legs
+        requests = [row for _, row in selected]
+        result = self._resolved(requests, len(requests), self.api.planRoutes)
+        # All requests remain pending on a failed call or a malformed receipt.
+        for (ticket, row), reply in zip(selected, result["rows"], strict=True):
+            if reply["id"] != row["id"]:
+                raise RuntimeError("route result order changed")
+            reply["ticket"] = ticket
+        for row in requests:
+            del self._queries[row["id"]]
+        for name in ("queries", "legs", "sharedLegs"):
+            result.setdefault(name, 0)
+        result.update(accessRevision=self._access_revision, reservedLegs=used, pending=len(self._queries),
+                      nextLegs=next(iter(self._queries.values()))[2] if self._queries else 0)
+        return result
 
     def flush(self, limit=128):
         """Admit at most limit tasks. Never replay the accepted part of a batch."""
@@ -526,6 +653,7 @@ class CityTraffic:
         self.proposal = (self.api.getNetworkRevision(), roam, self.worker.submit(draft.compile), None, draft.lane_ids())
 
     def discard(self):
+        self._check_owner()
         if self.proposal is not None:
             self.proposal[2].cancel()
             self.proposal = None

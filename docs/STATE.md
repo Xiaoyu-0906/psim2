@@ -75,9 +75,17 @@ its own network-history flag.
 | 14 | Fixed-endpoint road curves and their original points, or pending reshapes |
 | 15 | Grouped lane-change schedule, followed by the compatible payload revision and its state |
 | 16 | Active or scheduled live road work, stable routing keys, dormant templates, waits, reconnection times, interrupted itineraries, relocation counts, prior signal definitions and lane random streams |
+| 17 | Payload 16 plus held pedestrian stages, directions and any retired final walking destination ID. Only used when an active or future walk is disconnected. |
 
-The grouped wrapper can carry payload 16. A reader that predates this
-feature cannot resume a live road-work checkpoint. The ordinary formats
+The grouped wrapper can carry payload 16 or 17. v0.2 only understands
+the former. A held leg keeps a connected prefix and a separate destination.
+The native decoder checks ownership, direction, pose and stage before
+installing the candidate. The public SUMO transportable writer rejects a
+held walk. Save the native state without `--save-state.transportables`.
+The route incidence index and performance counters are derived data. If an
+access check was due when saving, the first check after restore is exhaustive.
+
+A reader predating live road work cannot resume such a checkpoint. The ordinary formats
 remain available without this policy. Restore rebinds the walking router
 and its scratch storage to the decoded network. Use the native checkpoint
 for interrupted trips. A plain SUMO snapshot cannot express the work-site

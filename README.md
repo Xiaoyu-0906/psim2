@@ -10,6 +10,8 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 
 **v0.2-experimental** adds live road replacement, batched routing and a host interface for city traffic. A host supplies directed streets, lane connections, signals, entrances and trips. psim2 returns routes, movement and activity. The city model and renderer stay in the host application.
 
+**Development since v0.2** adds [cancellable route queries](docs/INPROCESS.md#city-query-queue), shared searches from a common origin and [local permission checks](docs/NET_UPDATES.md#checking-live-permissions). A walker can wait on an intact sidewalk when a route is cut, then continue on a legal route when connectivity returns. Rebuild the in-process library together with the Python adapter.
+
 **中文入口**　[城建接入](docs/CITY_TRAFFIC.md) · [道路、车道、信号与人车字段](docs/CITY_OPERATIONS.md) · [SUMO 统计对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)。施工建议先用 `live=True`。车辆可以短暂离网，在有合法空间后重新出现。没有路时保留任务，接通后重算。这个策略不启用允许重叠的施工选项。
 
 | Goal | Start here |
@@ -18,6 +20,7 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 | Run a `.sumocfg` and write SUMO XML | [SUMO launcher](#run-a-sumo-configuration) |
 | Control traffic and read vehicle state | [TraCI client](#control-the-simulation-from-python) or [in-process adapter](docs/INPROCESS.md) |
 | Cut a bridge under a moving vehicle and recover without overlap exceptions | [Host event stream](examples/occupied_bridge.py) |
+| Close a road and two pedestrian paths during a bus commute | [Walk, wait, board and resume](examples/walk_closure.py) |
 | Compare strict validation with explicit overlap permission and undo | [Construction policy example](examples/live_construction.py) |
 | Submit journeys from a city simulation and observe people and vehicles | [City integration guide (中文)](docs/CITY_TRAFFIC.md) and [runnable example](examples/live_city.py) |
 | Map editor actions, signals, transit, lamps and transfer events to traffic data | [City operations and limits (中文)](docs/CITY_OPERATIONS.md) |
@@ -112,6 +115,7 @@ The [city example](examples/live_city.py) accepts vehicle trips, freight, a walk
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_city.py
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_rail.py
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/occupied_bridge.py
+LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/walk_closure.py
 ```
 
 **Keeping the session responsive.** [`precompileNetwork(..., native=True)`](docs/NET_UPDATES.md#preparing-xml-while-the-simulation-runs) prepares a detached road graph while the original episode advances. The owner still validates live traffic at publication. A full-network switch can pause the simulation. Read-only [view queries](docs/INPROCESS.md#reading-the-live-map) can share a preview. Use `discardNetworkPreparation()` to cancel an unused draft.
@@ -212,7 +216,9 @@ still execute serially. For native scenes, omit the `psim2.` prefix.
 The ordered worker mode splits the active-lane list into independent
 movement ranges. It executes a possible withdrawal of a junction request
 or a read of a live foe's motion at its position in the original sweep.
-Ordinary routing devices can use those ranges. Trains, pedestrians,
+Ordinary routing devices can use those ranges. In a mixed scene, passenger
+operations and crossing conflicts keep their order. Vehicles on ordinary
+lanes can read the completed pedestrian step in parallel. Trains,
 inline rerouters, separate turn weights, parking, continuous lane changes
 and disconnection-specific timeouts retain serial movement. Other phases
 can still use the pool. Large batches of requests can use workers even
@@ -308,7 +314,7 @@ Historical results for [Bologna, RESCO and individual trajectories](docs/COMPARI
 ### Limits
 
 - **Signals and devices.** E2 and E3 output reports, multi-lane detection areas, flow and speed calibrators, WAUT Stretch and adaptive WAUT targets, vaporizers, taxi dispatch and NEMA signals are unsupported.
-- **Routing and movement.** Limits include A* and CH routing, parking maneuvers, random stop durations, overtaking in the opposing lane, road lanes shared by both directions and rerouting pedestrians.
+- **Routing and movement.** Limits include A* and CH routing, parking maneuvers, random stop durations, overtaking in the opposing lane, road lanes shared by both directions and general pedestrian rerouter devices. [Live walk repair](docs/NET_UPDATES.md#walking-during-an-edit) requires a surviving sidewalk and preserves an absent final road by ID.
 - **Runtime.** The engine is headless and microscopic. It does not provide a GUI, mesoscopic simulation, emissions or noise reports, arbitrary topology changes, multiple TraCI clients or context subscriptions.
 
 The launcher reports unsupported options, devices and additional-file elements. It warns and continues for networks with opposite-direction overtaking, lanes shared between directions and rerouters that would redirect pedestrians. Review these warnings before using results.
@@ -354,11 +360,21 @@ On Linux x86-64, the grouped schedule matched all 275,765 vehicle states over 2,
 
 Run `python tools/randomdiff.py --count 200 --out work/random` for routed grids. For repeated stochastic trials, follow [statcheck](tools/statcheck/README.md) and inspect its intervals and inconclusive measures.
 
+For the city adapter, run these after the in-process build. Use new output names on each run. The first benchmark needs `netgenerate`. Each compares a single build across worker counts and reports wall and CPU time separately.
+
+```sh
+python3 -m unittest discover -s tests -v -k test_walk_edits -k test_live_access -k test_route_tree -k test_city_traffic -k test_ordered_workers
+python3 tools/city_route_bench.py --out work/queries.json --threads 1 6
+python3 tools/live_access_bench.py --out work/access.json --threads 1 6
+python3 tools/live_access_bench.py --out work/full.json --threads 1 6 --check full
+```
+
 ## Versions and checkpoints
 
 | Version | Source and migration |
 |---|---|
-| `v0.2-experimental` | Live road work, parallel route batches and the optional city adapter. See the [changelog](CHANGELOG.md) and [checkpoint guide](docs/STATE.md). |
+| Development | Cancellable queries, local live permission checks and pedestrian detours. Payload 17 is used only for disconnected walking legs. |
+| [v0.2-experimental](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.2-experimental) | Live road work, parallel route batches and the optional city adapter. See the [changelog](CHANGELOG.md) and [checkpoint guide](docs/STATE.md). |
 | [Snapshot immediately before v0.2](https://github.com/Xiaoyu-0906/psim2/tree/snapshot-before-v0.2) | The previous main branch at `fc0c57e`, including the updates following the first release. |
 | [v0.1-experimental](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.1-experimental) | The original experimental release. |
 
@@ -366,8 +382,8 @@ Use a separate checkout and output directory when comparing versions.
 To keep the current checkout untouched, run `git fetch --tags origin` and
 `git worktree add --detach ../psim2-before-v0.2 snapshot-before-v0.2`.
 Retain the original input files with older saves. Live construction uses
-checkpoint payload 16, which earlier binaries cannot read. Preserve the
-host's entrance mappings and any unsent requests alongside the engine save.
+payload 16 or 17. v0.2 can read 16. Keep copies before migrating, and save
+the host's entrance mappings and unsent requests alongside the engine save.
 
 ## Repository layout
 
@@ -379,6 +395,7 @@ examples/grid3x3/         Preconverted native scene that runs without SUMO
 examples/signal/          Small SUMO network with a traffic light, used in the examples above
 examples/live_construction.py  Live overlap, undo and checkpoint recovery in one episode
 examples/live_city.py      Road planning, live demand, pedestrian and bus activity
+examples/walk_closure.py   Walk to a bus after a simultaneous road and sidewalk closure
 examples/live_rail.py      Fixed-track service and passenger admission
 experimental/inprocess/   In-process Python adapter
 docs/                     Options, outputs, measurements, TraCI, pedestrians and lane changes

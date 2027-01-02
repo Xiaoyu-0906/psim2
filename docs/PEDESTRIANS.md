@@ -48,6 +48,16 @@ the completed pedestrian step. Use `--psim2.sumo-order` for serial comparison.
 
 ## Outputs and limits
 
+With the opt-in [live policy](NET_UPDATES.md#walking-during-an-edit), a
+broken pedestrian itinerary can detour from a surviving sidewalk, wait
+for a new path or resume a previously disconnected leg. The city frame
+reports `waiting-path` separately from waiting at a transit stop. The
+native checkpoint stores the held stage and its orientation. Keep the
+same person ID when drawing the different stages of a commute.
+For an unfinished held walk, the public route XML describes only the
+connected prefix up to the current position. Read `finalDestination`
+from the activity frame or restore the native checkpoint for the original goal.
+
 * SUMO mode supports person records in trip and route XML, person positions
   in FCD, and `--person-summary-output`. See [output details](SUMO_OUTPUTS.md)
   for triggered passengers, unfinished stages and simultaneous departures.

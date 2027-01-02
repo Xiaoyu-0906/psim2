@@ -33,6 +33,8 @@
 make -C psim2 -j3 all inprocess
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_city.py
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_rail.py
+LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/walk_closure.py
+python3 -m unittest discover -s tests -v -k test_live_access -k test_route_tree -k test_walk_edits
 python3 tests/test_city_traffic.py -v
 python3 tests/test_city_context.py -v
 python3 tests/test_city_reference.py -v
@@ -92,6 +94,42 @@ with CityTraffic(api) as city:
 
 也可以直接调用 `api.submitTrips(rows, expectedRevision=revision)`。每次调用最多 65,536 行，字段结构错误会在 Python 侧拦下整批。已过期的路网版本不会写入需求。引擎按提交顺序返回 `accepted` 或 `rejected`，例如 `unknown-road`、`duplicate-id`、`unknown-stop`、`no-walking-route`。已受理表示任务已登记，实际出发仍取决于发车时刻、连通性和车道容量。车辆与人员的任务 ID 在该次运行内保持唯一，重复请求不会重复发车。
 
+## 把查路分到多帧
+
+市民从同一个车站、住宅出口或工厂出发时，很多目的地共享前几段路。引擎可让起点、车型、速度参数和权重一致的普通车共用一棵最短路树。每条请求单独计算起终点的部分里程。相同端点的重复请求先去重。回执中的 `queries` 是去重后的有效查询数，`legs` 是实际处理的行程段数，`sharedLegs` 是其中借用同起点搜索结果的额外行程段数。需要折返、依次停靠或按司机随机赋权时保留独立求解。结果只在同一次调用内共享。
+
+车和人的派发队列与查路队列各自受 `capacity` 限制。下例使用已登记入口的 `CityTraffic` 实例。保留每个待处理请求的票号，取消时核对票号，避免一个旧操作误删同名的新任务。
+
+```python
+city.entrance("homes", "approach", 10).entrance("jobs", "exit", 160)
+q = dict(id="trip.1", type="car", fromAccess="homes", toAccess="jobs")
+old = city.queue_routes([q])
+current = city.queue_routes([dict(q, type="freight")], replace=True)
+assert not city.cancel_route("trip.1", old["trip.1"])
+batch = city.flush_routes(limit=64, leg_budget=128)
+if city.routes_current(batch):
+    for row in batch["rows"]:
+        if row["ticket"] == current[row["id"]] and row["status"] == "routed":
+            print(row["edges"], row["costSeconds"])
+```
+
+每帧可调用一次 `flush_routes`，最多取 4096 行。普通起终点预留一段，包含 N 个站点的公交请求预留 N + 1 段。队首班次超出剩余预算时留到下一次，`nextLegs` 告知至少需要多少段。`pending` 是剩余行数，`reservedLegs` 包含已取出但最终被拒绝的请求。预算约束每批工作量，单次本地调用仍可能超过画面帧时限。
+
+入口在取出时解析，保证排队中的请求跟随建筑入口移动。由仿真所属线程用 `entrance` 和 `remove_entrance` 更新入口。使用结果前在原宿主实例调用 `routes_current`，核对仿真时刻、路网版本、会话代次和入口变更序号。同一进程中不同宿主的票号和入口序号相互独立，只用来比较是否一致。读档后重建宿主、入口和未发送队列。查路本身不会创建车辆或占座。
+
+## 同一次施工里的车和人
+
+[混合例子](../examples/walk_closure.py)让一辆通勤车绕行、一名乘客等待步道重开。车辆路线通常在下个步边界更新，步行路径在权限事务提交时生效。应读取同一时刻的完整快照。
+
+| 观察 | 宿主可以怎样处理 |
+|---|---|
+| `waiting-path` | 行人在原有步道上等候。`route` 到当前落脚点为止，`destination` 仍是本段目标，`finalDestination` 仍是整个出行目标。`reason` 为 `disconnected` 表示断路，`missing-destination` 表示末段目标路暂时消失。不要按路线数组末项把任务完成。 |
+| `walking` | 前方有替代通路或已重连，继续使用原人员槽位。改变方向时以新姿态为准。 |
+| `waiting-transit` 和 `riding` | 到站后才候车。乘车后从 `vehicle` 读取真实班次，根据实际下车事件恢复步行。 |
+| `demandMigration.walks` | 整图发布需要处理步行改道或等待时返回。记录搜索、绕行、等待和恢复的步行段数。目标道路缺失时跳过搜索。 |
+
+`api.getRoadWorkState(includeAccess=True)["lastAccess"]` 返回最近一次机动车限行检查。首次建索引或读档后需要扫描全部槽位。局部改动检查受影响的路线、新增或变更的车辆、被迫暂缓的路口动作和所有断路等待者。即使新路从未出现在原路线里，等待者也有机会恢复。以 `--psim2.access-check verify` 启动，可对照全量扫描核对受影响车辆和共享路线所有权。详见[模式和限制](NET_UPDATES.md#checking-live-permissions)。
+
 ## 如何驱动画面
 
 - `getMobilityClock()` 快速读取 `timeMs`、`revision`、`epoch`。换图按版本丢弃旧几何，读档或重启按代次丢弃旧消息。
@@ -103,6 +141,8 @@ with CityTraffic(api) as city:
 
 ## 分期边界
 
-这一版接普通道路、行人、指定公交与列车班次和乘客。车辆 OD 能处理动态删路。正在使用的人行路线和公交站需要保持几何和连接兼容。固定轨道派车和动态道路使用独立示例。带铁路进路的混合图暂不能按城建策略整图重建。复杂过街改造、在用站台搬迁、客货联运、自动选择公交换乘、自动分配停车位和轨道改建仍需分别验证。已有 SUMO 文件模式继续使用原有支持范围。
+行人可以从保留的步道重新寻路或等待。末段步行的目的路暂时被拆时，保留它的公开名称。重建后还要核对原来的有向端点和到达里程。拆动脚下的斑马线、改变过街优先权、移走经过的路段或改变整个步行模型等操作仍可能被拒绝。全新步行请求在无路时仍返回 `no-walking-route`。带等待步行段的原生存档采用格式 17，参见[存档说明](STATE.md)。
+
+有独立步行出入口的公交站允许不改变站台、入口和接入几何的道路更新，重新绑定内部车道编号。移走在用站台、关闭它的接入通道或改变必经站点时保留旧图并拒绝。自动选择公交换乘、带铁路进路的混合图重建和轨道改建仍需分别验证。固定轨道派车和动态道路使用独立示例。
 
 后续优先补齐人行路径被切断后的等待与绕行、站台和线路的版本更新、跨模式换乘状态、按区域订阅人员帧以及跨步寻路预算。整体路网编译、提交和高峰期突然涌入的出行需求需要分别测延迟。

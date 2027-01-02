@@ -110,6 +110,7 @@ jobs:
           cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_runtime_edits.py -v
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_live_batches.py -v
+          PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_ordered_workers.py -v OrderedWorkers.test_walkers_do_not_serialize_distant_lanes
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=thread tests/fcd_queue.cpp -o "$RUNNER_TEMP/fcd_queue-tsan"
           "$RUNNER_TEMP/fcd_queue-tsan"
 
@@ -141,6 +142,7 @@ jobs:
           LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_city.py > "$RUNNER_TEMP/live-city.jsonl"
           LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/live_rail.py > "$RUNNER_TEMP/live-rail.jsonl"
           LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/occupied_bridge.py > "$RUNNER_TEMP/occupied-bridge.jsonl"
+          LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python3 examples/walk_closure.py > "$RUNNER_TEMP/walk-closure.jsonl"
           python3 tools/gen_traci_constants.py --check
           python3 tools/gen_sumo_options.py --sumo "$SUMO_HOME/bin/sumo" --check
           python3 tools/gen_support.py --check
