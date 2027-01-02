@@ -98,7 +98,14 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
             nTeleported++;
             x.nTeleports++;
         }
-        if (routeEdge(v, 1) < 0) {
+        const int next = routeEdge(v, 1);
+        // A collision can also start a transfer while a live journey
+        // is held. Never jump a missing connection or a mandatory stop.
+        const bool liveRoad = netUpdates && netUpdates->live.enabled && !x.jumping && !isRailway(x.vclass);
+        const bool stay = liveRoad && (netUpdates->waiting.count(v) ||
+            (!x.stops.empty() && x.stops.front().routeIdx <= x.routeIdx) ||
+            (next >= 0 && !net.allowedLanes(curEdge(v), next, x.vclass)));
+        if (next < 0 && !stay) {
             writeTransferEvent(v, "arrived");
             // teleports beyond the arrival edge (MSDevice_Tripinfo::notifyLeave, NOTIFICATION_TELEPORT_ARRIVED)
             x.routeLength += x.arrivalPos;
@@ -112,10 +119,15 @@ void Sim::transferAdd(int v, bool parking, const char* reason) {
         }
         x.status = VehStatus::TELEPORTING;
         // The preceding edge has already been recorded on entering an internal lane.
-        if (opt.routeExits && xmlRoutes.file && !isInternal(oldLane)) x.ex().exitTimes.push_back(now);
-        x.routeLength += net.lanes[oldLane].length;  // MSDevice_Tripinfo::notifyLeave (NOTIFICATION_TELEPORT)
-        // enterLaneAtMove(succEdge(1)->getLanes()[0], true)
-        x.routeIdx++;
+        if (!stay) {
+            if (opt.routeExits && xmlRoutes.file && !isInternal(oldLane)) x.ex().exitTimes.push_back(now);
+            x.routeLength += net.lanes[oldLane].length;  // MSDevice_Tripinfo::notifyLeave (NOTIFICATION_TELEPORT)
+            ++x.routeIdx;
+        }
+        if (liveRoad && (stay || !net.lanes[oldLane].allows(x.vclass))) {
+            updates::noteRoute(*this, v);
+            netUpdates->live.accessChanged = true;
+        }
         k.lane = net.edges[curEdge(v)].lanes[0];
         k.pos = 0;
         k.further.clear();
@@ -534,10 +546,18 @@ void Sim::checkTransfers() {
     std::vector<int> keep;
     std::vector<int> reentry;
     std::vector<StopEvent> stopEv;
+    std::vector<Alighting> alight;
     for (int v : transfer) {
         Veh& x = veh[v];
         if (netUpdates && netUpdates->live.enabled && x.status == VehStatus::TELEPORTING && kin[v].lane < 0) {
             reentry.push_back(v);
+            continue;
+        }
+        // A disconnected virtual road is not a shortcut through the
+        // closure. Keep the original start event, rider and lane reminder.
+        if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(v) &&
+                updates::isRoadTransfer(*this, v)) {
+            keep.push_back(v);
             continue;
         }
         if (x.status == VehStatus::PARKING) {
@@ -548,6 +568,15 @@ void Sim::checkTransfers() {
                 k.accel = SPEED2ACCEL(0 - k.speed);
                 x.prevSpeed = k.speed;
                 k.speed = 0;
+                // The lane sweep only handles the step of arrival. A
+                // parked service must keep unloading on subsequent steps
+                // at the same rate as an on-road stop. The owner visits
+                // parked vehicles in slot order, after all movers joined.
+                if (x.extra.p && (!x.exr().riders.empty() || !x.exr().cargo.empty())) {
+                    ridersNotifyMove(v, laneVehicleNumberWithPartials(k.lane), alight);
+                    applyAlightings(alight);
+                    alight.clear();
+                }
             }
             if (keepStopping(v, true)) {
                 keep.push_back(v);
@@ -602,11 +631,25 @@ void Sim::checkTransfers() {
         }
         const int e = curEdge(v);
         const int nextEdge = routeEdge(v, 1);
+        const bool liveRoad = netUpdates && netUpdates->live.enabled && updates::isRoadTransfer(*this, v);
+        const auto* allowedTurn = nextEdge >= 0 ? net.allowedLanes(e, nextEdge, x.vclass) : nullptr;
+        if (liveRoad && (!net.edgeAllows(e, x.vclass) || (nextEdge >= 0 && !allowedTurn))) {
+            // A null turn must not be passed as "any lane" to freeLane.
+            // A later permission change can wake protected itineraries.
+            if (x.exr().via.empty() && x.exr().fullRoute < 0) {
+                updates::noteRoute(*this, v);
+                netUpdates->live.accessChanged = true;
+            }
+            keep.push_back(v);
+            continue;
+        }
+        const bool atStop = liveRoad && !x.stops.empty() && x.stops.front().routeIdx == x.routeIdx;
         int l;
-        if (nextEdge >= 0) {
-            l = freeLane(e, net.allowedLanes(e, nextEdge, x.vclass), x.vclass, 0);
+        if (atStop) {
+            const int lane = x.stops.front().lane;
+            l = lane >= 0 && net.lanes[lane].edge == e && net.lanes[lane].allows(x.vclass) ? lane : -1;
         } else {
-            l = freeLane(e, nullptr, x.vclass, 0);
+            l = freeLane(e, allowedTurn, x.vclass, 0);
         }
         // (no attempt while the bidirectional lane is occupied)
         const bool busyBidi = l >= 0 && net.lanes[l].bidi >= 0 && laneVehicleNumberWithPartials(net.lanes[l].bidi) > 0;
@@ -626,7 +669,7 @@ void Sim::checkTransfers() {
             x.teleportLoopLane = -1;
             continue;
         }
-        if (x.jumping) {
+        if (x.jumping || atStop) {
             keep.push_back(v);  // try again later
             continue;
         }

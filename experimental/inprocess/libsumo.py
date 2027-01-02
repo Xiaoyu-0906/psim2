@@ -4,6 +4,7 @@ Connection setup adapted from Eclipse SUMO tools/traci/connection.py
 Copyright (C) 2008-2026 DLR and others. SPDX-License-Identifier: EPL-2.0
 """
 import atexit
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import ctypes as ct
@@ -713,7 +714,11 @@ def getMobilityFrame(*, includeRoutes=False, includePending=False, includeFinish
 
 def getMobilityDetails(snapshot, *, vehicleSlots=(), personSlots=(), includeRoutes=False,
                        includeContext=True, includeInfrastructure=False):
-    """Read the requested slots at exactly this VehicleFrame or MobilityClock."""
+    """Read current details at the given time, road revision and session epoch.
+
+    VehicleFrame also checks selected visible vehicles for movement breaks.
+    Read before issuing commands. A clock alone cannot detect same-step writes.
+    """
     if not isLoaded():
         raise FatalTraCIError("No active psim2 session")
     _client._socket.check_owner()
@@ -738,7 +743,23 @@ def getMobilityDetails(snapshot, *, vehicleSlots=(), personSlots=(), includeRout
     _check(_lib.psim2_mobility_details(snapshot.timeMs, snapshot.revision, snapshot.epoch, flags,
                                        len(vehicleSlots), slots(vehicleSlots), len(personSlots), slots(personSlots),
                                        ct.byref(result)))
-    return json.loads(result.value)
+    current = json.loads(result.value)
+    if isinstance(snapshot, VehicleFrame) and vehicleSlots:
+        # The native frame is sorted by ID, even for a clipped view.
+        # A same-step removal or moveTo need not change any clock field.
+        # Avoid re-reading the city or building an index for a few picks.
+        samples = snapshot.vehicles
+        for car in current["vehicles"]:
+            at = bisect_left(samples, (car["id"],))
+            if at == len(samples) or samples[at].id != car["id"]:
+                continue  # a request may explicitly include off-camera or pending actors
+            old = samples[at]
+            pose = car["pose"]
+            if (pose is None or old.slot != car["slot"] or old.segment != car["segment"] or
+                    old.typeID != car["type"] or old.lanePosition != pose["position"] or
+                    old.x != pose["x"] or old.y != pose["y"] or old.speed != pose["speed"]):
+                raise FatalTraCIError("stale vehicle sample in activity selection")
+    return current
 
 
 def getRoadWorkState(*, includeRoads=False, includeAccess=False):

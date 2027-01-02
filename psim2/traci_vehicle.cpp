@@ -745,6 +745,7 @@ void TraciSession::setVehicle(int v, int var, Reader& in) {
                 (it != list.begin() && s.kin[*(it - 1)].pos + s.vt(*(it - 1)).minGap > pos - s.vt(v).length) ||
                 (it + 1 != list.end() && pos + s.vt(v).minGap > s.backPositionOnLane(*(it + 1), k.lane)))
                 throw Error("moveTo would change vehicle order or violate clearance");
+            if (k.pos != pos) s.breakVehicleFrame(v);
             s.kin[v].pos = pos;
             s.kin[v].backPos = pos - s.vt(v).length;
             break;

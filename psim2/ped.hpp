@@ -12,6 +12,15 @@
 
 namespace ps {
 
+// A session can start between multiples of DELTA_T. Schedule on that
+// session's clock, including a zero-duration wait at a transit stop.
+inline Time personDeadline(Time now, Time at) {
+    if (at <= now) return now;
+    const Time remainder = (at - now) % DELTA_T;
+    const Time extra = remainder ? DELTA_T - remainder : 0;
+    return extra > TIME_MAX - at ? TIME_MAX : at + extra;
+}
+
 // MSPModel
 constexpr int PED_FORWARD = 1;
 constexpr int PED_BACKWARD = -1;

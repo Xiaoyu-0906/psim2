@@ -122,7 +122,9 @@ class LiveReference(unittest.TestCase):
                         for x, y in zip(a[3:], b[3:], strict=True):
                             self.assertAlmostEqual(x, y, delta=1e-6, msg=(seed, a, b))
                     total += len(before["samples"])
-            self.assertGreater(total, 0)
+            # Pinned SUMO 1.28 fixture and seeds. Identical but incomplete
+            # traces on both sides must not satisfy the comparison.
+            self.assertEqual(total, 14261)
 
 
 if __name__ == "__main__":

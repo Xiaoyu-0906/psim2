@@ -111,12 +111,15 @@ inline int vehicle(Sim& s, const psim2_trip& r, int type, Time depart) {
             const auto& b = s.busStops.at(i);
             const auto& lane = s.net.lanes.at(b.lane);
             demand(lane.allows(x.vclass), "service-cannot-use-stop");
+            // The first visit may already be past the platform. Match
+            // a later visit on a real loop, just as the route query did.
+            const bool passed = index == 0 && path.front() == lane.edge &&
+                b.endPos <= (r.origin_pos < 0 ? basePosition(s, path.front(), t) : r.origin_pos);
+            if (passed) ++index;
             while (index < path.size() && (path[index] != lane.edge ||
                     (!x.stops.empty() && int(index) == x.stops.back().routeIdx &&
                      b.endPos <= x.stops.back().endPos))) ++index;
-            demand(index < path.size(), "stop-outside-service");
-            demand(index != 0 || b.endPos > (r.origin_pos < 0 ? basePosition(s, path.front(), t) : r.origin_pos),
-                   "stop-before-departure");
+            demand(index < path.size(), passed ? "stop-before-departure" : "stop-outside-service");
             demand(index + 1 != path.size() || r.destination_pos < 0 || b.endPos <= r.destination_pos,
                    "stop-after-arrival");
             auto& stop = x.stops.emplace_back();
@@ -137,6 +140,9 @@ inline int vehicle(Sim& s, const psim2_trip& r, int type, Time depart) {
     position(s, path.front(), r.origin_pos);
     position(s, path.back(), r.destination_pos);
     demand(x.departLane < int(s.net.edges.at(path.front()).lanes.size()), "invalid-departure-lane");
+    // A fixed itinerary cannot wait for a departure repair like an OD.
+    // Reject only this row, before reserving a route or a vehicle slot.
+    if (bus || train) demand(mayDepartFrom(s.net, x, path.front()), "invalid-departure-lane");
     if (x.departSpeedMode == DS_GIVEN && x.departSpeed > 0) {
         double maximum = 0;
         const double top = std::min(t.maxSpeed, t.desiredMaxSpeed * x.speedFactor);
@@ -283,8 +289,7 @@ inline int person(Sim& s, const psim2_trip& r, int type, Time depart) {
     s.persons.push_back(std::move(p));
     s.personDepartPos.emplace_back("-");
     s.pedChanged.push_back(0);
-    const auto when = depart % DELTA_T ? depart + DELTA_T - depart % DELTA_T : depart;
-    s.waiting4Departure[when].push_back(pi);
+    s.waiting4Departure[personDeadline(s.now, depart)].push_back(pi);
     if (s.xmlPersonSummary.file || s.xmlStatistics.file) ++s.personsLoaded;
     return pi;
 }

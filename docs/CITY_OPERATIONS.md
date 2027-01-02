@@ -227,7 +227,7 @@ lights = api.getMobilityDetails(window, includeInfrastructure=True)
 
 ### 每个人能回答的问题
 
-步行者在 `walking` 时返回当前姿态、当前步行阶段和可用路径。人行道、步行区和斑马线可以有独立的内部边名。乘客在 `waiting-transit` 时可以读取 `fromStop`、`toStop` 和 `lines`。`riding` 时读取承运车及其实际位置，可隐藏独立人模以免把人画在车顶。换乘接入为 `transferring`，一般停留为 `waiting`，正在生成复合行程时可见 `routing`。到达和终止后没有可见位置。
+步行者在 `walking` 时返回当前姿态、当前步行阶段和可用路径。人行道、步行区和斑马线可以有独立的内部边名。显式 XML 路径可省略路口内部边，实际经过的位置仍来自所在车道。车道缩短后，未出发的起点或后续目的位置落在有效范围外时，整次改图会被拒绝。乘客在 `waiting-transit` 时可以读取 `fromStop`、`toStop` 和 `lines`。`riding` 时读取承运车及其实际位置，可隐藏独立人模以免把人画在车顶。换乘接入为 `transferring`，一般停留为 `waiting`，正在生成复合行程时可见 `routing`。到达和终止后没有可见位置。
 
 建筑内人物工作、购物、吃饭等并非路网中的运动。游戏按任务 ID 关联这些活动。公交发车晚点时，乘客要继续等到真实上车。列车或公交暂时不可见时，车内乘客也不得独立沿直线穿越断点。
 

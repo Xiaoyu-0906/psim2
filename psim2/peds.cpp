@@ -608,9 +608,7 @@ void Sim::initPersons() {
             continue;
         }
         // MSTransportableControl::add: departures at the next step boundary
-        const Time d = persons[p].depart;
-        const Time step = d % DELTA_T == 0 ? d : (d / DELTA_T + 1) * DELTA_T;
-        waiting4Departure[step].push_back(p);
+        waiting4Departure[personDeadline(now, persons[p].depart)].push_back(p);
     }
     edgePersons.assign(net.edges.size(), 0);
     if (!persons.empty()) preparePersonStorage();
@@ -636,8 +634,9 @@ void Sim::preparePersonStorage() {
 // MSTransportableControl::checkWaiting: departures, then the ends of waiting stages
 void Sim::personCheckWaiting() {
     haveNewWaiting = false;
-    auto it = waiting4Departure.find(now);
-    if (it != waiting4Departure.end()) {
+    // Also service overdue buckets restored from older, zero-based clocks.
+    while (!waiting4Departure.empty() && waiting4Departure.begin()->first <= now) {
+        auto it = waiting4Departure.begin();
         std::vector<int> ps = std::move(it->second);
         waiting4Departure.erase(it);
         for (int p : ps) {
@@ -653,8 +652,8 @@ void Sim::personCheckWaiting() {
             }
         }
     }
-    auto w = waitingUntil.find(now);
-    while (w != waitingUntil.end()) {
+    while (!waitingUntil.empty() && waitingUntil.begin()->first <= now) {
+        auto w = waitingUntil.begin();
         std::vector<int> ps = std::move(w->second);
         waitingUntil.erase(w);
         for (int p : ps) {
@@ -662,7 +661,6 @@ void Sim::personCheckWaiting() {
                 personErase(p);
             }
         }
-        w = waitingUntil.find(now);
     }
 }
 
@@ -844,9 +842,7 @@ void Sim::stageProceed(int pi, int priorIdx) {
         }
         edgeAddPerson(s.destination, pi);
         // MSTransportableControl::setWaitEnd
-        const Time t = s.stopEndTime;
-        const Time step = t % DELTA_T == 0 ? t : (t / DELTA_T + 1) * DELTA_T;
-        waitingUntil[step].push_back(pi);
+        waitingUntil[personDeadline(now, s.stopEndTime)].push_back(pi);
     }
 }
 
@@ -1304,7 +1300,7 @@ Pos Sim::pedPosition(const PState& p) const {
     const Lane& L = net.lanes[p.lane];
     const double lateralOffset = -(.5 * (L.width - striping.stripeWidth) - p.posLat);
     if (p.wap < 0) {
-        return geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(p.edgePos), lateralOffset);
+        return L.position(p.edgePos, lateralOffset);
     }
     const WalkingAreaPath& w = waPaths[p.wap];
     if (w.angleOverride == INVALID_DOUBLE) {
@@ -1323,7 +1319,7 @@ double Sim::pedAngle(const PState& p) const {
         return waPaths[p.wap].angleOverride;
     }
     const Shape& shp = p.wap < 0 ? net.lanes[p.lane].shape : waPaths[p.wap].shape;
-    const double geomX = p.wap < 0 ? net.lanes[p.lane].interpolateLanePosToGeometryPos(p.edgePos) : p.edgePos;
+    const double geomX = p.wap < 0 ? net.lanes[p.lane].horizontalOffset(p.edgePos) : p.edgePos;
     double angle = geom::rotationAtOffset(shp, geomX) + (p.dir == PED_BACKWARD ? M_PI : 0);
     if (p.dir == PED_BACKWARD) {
         angle += std::atan2(p.speedLat, std::max(p.speed, NUMERICAL_EPS));
@@ -2802,8 +2798,8 @@ Sim::PersonPoint Sim::personPoint(int pi) const {
         }
         const Lane& L = net.lanes[lane];
         const double lateralOffset = L.allows(VC_PEDESTRIAN) ? 0 : 3.;  // MSPModel::SIDEWALK_OFFSET
-        xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), lateralOffset);
-        angle = geom::rotationAtOffset(net.lanes[net.edges[edge].lanes[0]].shape, pos) + (s.niEndPos < s.niBeginPos ? M_PI : 0);
+        xy = L.position(pos, lateralOffset);
+        angle = geom::rotationAtOffset(L.shape, L.horizontalOffset(pos)) + (s.niEndPos < s.niBeginPos ? M_PI : 0);
         if (angle > M_PI) {
             angle -= 2 * M_PI;
         }
@@ -2830,8 +2826,8 @@ Sim::PersonPoint Sim::personPoint(int pi) const {
                 xy = stopWaitPosition(s.originStop, pi);
                 angle = geom::rotationAtOffset(L.shape, s.waitingPos) + busStops[s.originStop].angle;
             } else {
-                xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(s.waitingPos), 3.);
-                angle = geom::rotationAtOffset(L.shape, s.waitingPos) + M_PI / 2;
+                xy = L.position(s.waitingPos, 3.);
+                angle = geom::rotationAtOffset(L.shape, L.horizontalOffset(s.waitingPos)) + M_PI / 2;
             }
         }
     } else if (s.kind == PStage::ACCESS) {
@@ -2853,8 +2849,8 @@ Sim::PersonPoint Sim::personPoint(int pi) const {
             xy = stopWaitPosition(s.destinationStop, pi);
             angle = geom::rotationAtOffset(L.shape, pos) + busStops[s.destinationStop].angle;
         } else {
-            xy = geom::positionAtOffset(L.shape, L.interpolateLanePosToGeometryPos(pos), 3.);
-            angle = geom::rotationAtOffset(L.shape, pos) + (s.destinationStop >= 0 ? busStops[s.destinationStop].angle : M_PI / 2);
+            xy = L.position(pos, 3.);
+            angle = geom::rotationAtOffset(L.shape, L.horizontalOffset(pos)) + (s.destinationStop >= 0 ? busStops[s.destinationStop].angle : M_PI / 2);
         }
     }
     return PersonPoint{edge, pos, speed, angle, xy};
@@ -2862,9 +2858,17 @@ Sim::PersonPoint Sim::personPoint(int pi) const {
 
 void Sim::writePersonXml(int pi, const PersonPoint& p) {
     const Person& q = persons[pi];
-    const Lane& first = net.lanes[net.edges[p.edge].lanes.front()];
+    const auto& stage = q.plan[q.step];
+    int lane = net.edges[p.edge].lanes.front();
+    if (stage.pstate >= 0 && pstates[stage.pstate].lane >= 0) lane = pstates[stage.pstate].lane;
+    else if (stage.kind == PStage::WALKING && pedNonInteracting) {
+        const int path = getSidewalk(net, p.edge, types[q.type].vclass);
+        if (path >= 0) lane = path;
+    } else if (stage.kind == PStage::DRIVING && stage.originStop >= 0 &&
+               net.lanes[busStops[stage.originStop].lane].edge == p.edge) lane = busStops[stage.originStop].lane;
+    const Lane& actual = net.lanes[lane];
     double elevation = 0, offset = 0, slope = 0;
-    first.elevationAtOffset(p.pos, elevation, offset, &slope);
+    actual.elevationAtOffset(actual.interpolateLanePosToGeometryPos(p.pos), elevation, offset, &slope);
     const int digits = sumoPrecision();
     std::fprintf(xmlFcd.file, "        <%s id=\"%s\" x=\"%.*f\" y=\"%.*f\"", q.container ? "container" : "person",
                  xmlEscape(q.id).c_str(), digits, p.xy.x, digits, p.xy.y);

@@ -134,6 +134,24 @@ def owner():
         sim.close()
 
 
+    start(road(), car("manual", "a b", 10))
+    try:
+        sim.simulationStep()
+        old = current()
+        sim.vehicle.moveTo("manual", "a_0", 35)
+        moved = current()
+        case.assertEqual((old.timeMs, old.revision), (moved.timeMs, moved.revision))
+        case.assertEqual(moved.vehicles[0].lanePosition, 35)
+        case.assertEqual(moved.vehicles[0].segment, old.vehicles[0].segment + 1)
+        with case.assertRaisesRegex(FatalTraCIError, "stale"):
+            sim.getMobilityDetails(old, vehicleSlots=[old.vehicles[0].slot])
+        details = sim.getMobilityDetails(moved, vehicleSlots=[moved.vehicles[0].slot])
+        case.assertEqual(details["vehicles"][0]["pose"]["position"], 35)
+        sim.vehicle.moveTo("manual", "a_0", 35)
+        case.assertEqual(current(), moved)
+    finally:
+        sim.close()
+
     # Exercise multiple encoding blocks and repeated window queries. A
     # same-step deletion changes neither the time nor graph revision.
     n = 1152
@@ -156,6 +174,8 @@ def owner():
             sim.getVehicleFrameBytes(bounds=(0, 1, 2, 0))
         case.assertEqual(sim.getVehicleFrameBytes(), first)
         sim.vehicle.remove("car20")
+        with case.assertRaisesRegex(FatalTraCIError, "stale"):
+            sim.getMobilityDetails(frame, vehicleSlots=[next(v.slot for v in frame.vehicles if v.id == "car20")])
         removed = sim.getVehicleFrame()
         case.assertEqual((removed.timeMs, removed.revision), (frame.timeMs, frame.revision))
         case.assertEqual(removed.vehicles, tuple(v for v in frame.vehicles if v.id != "car20"))

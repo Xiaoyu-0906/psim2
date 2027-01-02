@@ -39,6 +39,32 @@ class TestEvents(unittest.TestCase):
         self.check(demand, [*TRIPS, "--device.rerouting.mode", "8", "--ignore-route-errors"], extra)
         self.assertEqual(rows(self.out / "trips.xml")[0][1]["depart"], "20.00")
 
+    def test_all_riders_leave_at_the_parked_stop(self):
+        # The service continues past the passengers' destination. A
+        # one-step unload leaves people aboard until the wrong station.
+        demand = ('<vType id="bus" vClass="bus" personCapacity="40" speedDev="0" sigma="0" boardingDuration=".5"/>'
+                  '<vType id="p" vClass="pedestrian" speedDev="0"/>'
+                  '<vehicle id="bus" type="bus" line="L" depart="0" departLane="0">'
+                  '<route edges="A1B1 B1C1 C1C2"/><stop busStop="on" duration="12"/>'
+                  '<stop busStop="off" duration="20" parking="true"/></vehicle>'
+                  + ''.join(f'<person id="p{i}" type="p" depart="0" departPos="25">'
+                            '<ride from="A1B1" busStop="off" lines="L"/></person>' for i in range(8)))
+        stops = ('<busStop id="on" lane="A1B1_0" startPos="18" endPos="43"/>'
+                 '<busStop id="off" lane="B1C1_0" startPos="28" endPos="55"/>')
+        for step in ("1", "0.5", "0.2"):
+            with self.subTest(step=step):
+                folder = self.d / step
+                folder.mkdir()
+                source = folder / "routes.xml"
+                source.write_text("<routes>" + demand + "</routes>")
+                compare(folder, ["-n", NET, "-r", source, "-e", "200", "--step-length", step],
+                        "<additional>" + stops + "</additional>", [*TRIPS, "--stop-output", "stops.xml"])
+                a, b = ET.parse(folder / "four/stops.xml").iter("stopinfo")
+                self.assertEqual((a.get("loadedPersons"), b.get("unloadedPersons")), ("8", "8"))
+                passengers = list(ET.parse(folder / "four/trips.xml").iter("personinfo"))
+                self.assertEqual({p.get("id") for p in passengers}, {f"p{i}" for i in range(8)})
+                self.assertTrue(all(float(p.find("ride").get("arrival")) <= float(b.get("ended")) for p in passengers))
+
     def test_collision_removes_detector_occupant(self):
         vehicles = "".join(f'<vehicle id="{i}" depart="{t}" type="c">{AB}</vehicle>' for i, t in (("x", 0), ("y", 3)))
         extra = """<edgeData id="e" file="e.xml" period="10" excludeEmpty="true"/>

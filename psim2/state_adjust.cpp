@@ -1,5 +1,6 @@
 // Optional transformations of an isolated, already decoded checkpoint.
 #include "state.hpp"
+#include "net_update.hpp"
 
 namespace ps::state {
 namespace {
@@ -35,6 +36,16 @@ void remove(Sim& s, int i) {
     erase(s.departedEvents);
     s.loadedVehicles.erase(x.id);
     s.waitIntervals.erase(i);
+    if (s.netUpdates) {
+        s.netUpdates->waiting.erase(i);
+        s.netUpdates->live.trips.erase(i);
+        s.netUpdates->departureIDs.erase(i);
+        auto& contacts = s.netUpdates->constructionContacts;
+        for (auto it = contacts.begin(); it != contacts.end(); ) {
+            if (it->first == i || it->second == i) it = contacts.erase(it);
+            else ++it;
+        }
+    }
     x.status = VehStatus::REMOVED;
     x.lf.clear();
 }

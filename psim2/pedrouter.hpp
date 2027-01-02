@@ -33,7 +33,7 @@ public:
     // edges of the route (pedestrian edges only, PedestrianEdge::includeInRoute(true)); empty if none
     std::vector<int> compute(const Network& net, const Trip& trip, bool* startForward = nullptr) const;
     // Check the directed foot graph, including junction connectors.
-    bool follows(const std::vector<int>& route, size_t first, int direction) const;
+    bool follows(const Network& net, const std::vector<int>& route, size_t first, int direction) const;
     // A negative test for bulk repairs. Equal components still require a
     // directed search with the actual endpoint offsets and crossing costs.
     std::vector<int> components() const;

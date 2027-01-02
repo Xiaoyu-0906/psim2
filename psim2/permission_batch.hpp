@@ -76,7 +76,7 @@ private:
     }
 
     void stage(Sim& s) {
-        if (s.netUpdates && s.netUpdates->live.enabled && (!s.persons.empty() || !s.busStops.empty())) {
+        if (s.netUpdates && s.netUpdates->live.enabled) {
             std::vector<std::pair<int, SVCPermissions>> changes;
             changes.reserve(lanes.size());
             for (const auto& row : lanes) changes.emplace_back(row.lane, row.mask);

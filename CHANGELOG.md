@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Recheck permission changes during both ordinary gridlock transfers and construction reentry. Hold disconnected trips until a legal continuation exists. Retain future lane edits across graph replacement and preserve original route slots when a shared itinerary forks.
+- Schedule each routing device once per weight snapshot, including sub-step periods. Preserve the next deadline, private route ownership and event ordering.
+- Restore disconnected future trips under a new seed, clear removed holds, and protect short-track railway reversals and departure indices.
+- Keep boarding and alighting active during off-road stops. Validate fixed service lanes and platform access before publication. Align pedestrian departure and waiting clocks with nonzero starts, preserve implicit crossing paths and check positions after sidewalk shortening.
+- Use the actual sidewalk for elevated walk positions. Split the motion segment after a manual move and reject stale selected vehicle samples in the Python adapter.
+- Mark incomplete seed comparisons as inconclusive, distinguish process and simulation timings, and count each waiting vehicle once in the native final report.
+
 - Keep ordinary road routing devices on their periodic clock during a congestion teleport. A legal new continuation can permit reentry on a different lane. Keep planned jumps, parking and construction holds separate.
 - Repair a severed walking leg from a surviving sidewalk. Hold an active or upcoming walk until a later road or permission edit restores a route. Protect occupied crossings and preserve the boarding destination. Native payload 17 adds a sparse list of waiting stages, directions and missing terminal road names. Other live saves still use payload 16.
 - Rebind intact pedestrian access lanes at roadside stops, including a passenger already transferring between the footway and platform. Preserve mandatory stops and reject moving their entrances.

@@ -136,6 +136,12 @@ struct NetworkUpdates : NetworkHistory {
 };
 
 namespace updates {
+// A congestion transfer has a virtual lane on its current route. A
+// construction evacuation has no lane and uses its saved entrance.
+inline bool isRoadTransfer(const Sim& s, int v) noexcept {
+    const auto& x = s.veh[v];
+    return x.status == VehStatus::TELEPORTING && !x.jumping && s.kin[v].lane >= 0 && !isRailway(x.vclass);
+}
 // Include line boundaries in the fingerprint as in Sim::load.
 inline void fingerprint(uint32_t& crc, const std::string& line) {
     crc = crc32(crc, reinterpret_cast<const Bytef*>(line.c_str()), line.size() + 1);
@@ -222,7 +228,6 @@ struct Prepared {
     std::vector<int> frameBreaks;  // stable slots, only for the extended FCD sidecar
     ConstructionContacts contacts;
     std::vector<std::pair<int, double>> speedChanges;  // same topology, static lane limits only
-    std::vector<std::pair<Time, Sim::EditRequest>> scheduledEdits;
     std::vector<int> sensorLanes;
     std::ostringstream vehicles, gaps, repairs, retired, replacements;
     // Staging only. A sole route owner can lose unvisited, optional

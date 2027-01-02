@@ -264,16 +264,37 @@ std::vector<int> PedRouter::components() const {
     return result;
 }
 
-bool PedRouter::follows(const std::vector<int>& route, size_t first, int direction) const {
+bool PedRouter::follows(const Network& net, const std::vector<int>& route, size_t first, int direction) const {
     const auto [f, b] = myBidi.at(route.at(first));
     int a = direction < 0 ? -1 : f, z = direction > 0 ? -1 : b;
+    std::vector<int> junction;
     auto linked = [&](int from, int to) {
         if (from < 0 || to < 0) return false;
+        // File walks can omit a junction's internal footways and
+        // crossings. Expand only that gap. An explicit crossing may
+        // never be replaced by a walk along another ordinary street.
+        const bool implicit = net.edges[myNodes[from].edge].isNormal() &&
+                              net.edges[myNodes[to].edge].isNormal();
+        junction.clear();
+        auto visit = [&](int n) {
+            if (!implicit || myNodes[n].kind != PED) return;
+            const auto& edge = net.edges[myNodes[n].edge];
+            if ((edge.isWalkingArea() || edge.isCrossing()) &&
+                    std::find(junction.begin(), junction.end(), n) == junction.end())
+                junction.push_back(n);
+        };
         for (int x : myNodes[from].succ) {
             if (x == to) return true;
             if (myNodes[x].kind == WALK_CONN) {
                 const auto& next = myNodes[x].succ;
                 if (std::find(next.begin(), next.end(), to) != next.end()) return true;
+            }
+            visit(x);
+        }
+        for (size_t i = 0; i < junction.size(); ++i) {
+            for (int x : myNodes[junction[i]].succ) {
+                if (x == to) return true;
+                visit(x);
             }
         }
         return false;

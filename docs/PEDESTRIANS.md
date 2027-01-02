@@ -70,4 +70,17 @@ from the activity frame or restore the native checkpoint for the original goal.
   persons produces a warning.
 
 The walking model and router are in `psim2/peds.cpp` and `psim2/pedrouter.cpp`.
+
+Departures and waiting stages use the simulation's step boundaries, including
+a nonzero start that falls between whole steps. A zero-duration platform wait
+can finish at the same boundary. When a road is shortened, active destinations
+and future starting positions must still fit. A route written in XML may omit
+the walking areas and crossings between two consecutive streets. Live edits
+keep this itinerary when a directed internal connection remains.
+
+The position of a walker on an ordinary inclined sidewalk uses that lane's
+spatial shape. The activity view and XML FCD read the same lane and progress.
+During a parked stop, riders who cannot all leave in the first step continue
+to unload on subsequent steps. [Clock and geometry checks](../tests/test_city_boundaries.py)
+and [multi-passenger comparisons](../tests/test_movement_events.py) cover these cases.
 Boarding and transfers use `transport.cpp`, `trips.cpp` and `intermodal.cpp`.

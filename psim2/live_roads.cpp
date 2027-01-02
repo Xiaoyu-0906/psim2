@@ -291,9 +291,10 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
         const bool pending = x.status == VehStatus::PENDING;
         const auto* last = liveTrip(old, v);
         const bool off = last && last->offRoad;
+        const bool virtualRoad = isRoadTransfer(old, v);
         const bool held = last && !last->reason.empty();
         const bool legacyHold = old.netUpdates && !old.netUpdates->live.enabled && old.netUpdates->waiting.count(v);
-        if (!active && !pending && !off) {
+        if (!active && !pending && !off && !virtualRoad) {
             if (!x.exr().replacedRoutes.empty()) rememberRoutes(old, v, traffic.trips[v], x);
             check(x.status != VehStatus::TELEPORTING || !slots.reduced.at(x.route),
                   "cannot change an ordinary transfer in progress: ", x.id);
@@ -305,6 +306,9 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
         const auto& first = off || (held && pending) ? last->origin : old.net.edges.at(path.at(at)).id;
         const auto& goal = held ? last->destination : old.net.edges.at(path.back()).id;
         const int source = edgeIndex(s.net, first), target = edgeIndex(s.net, goal);
+        // An ordinary transfer owns detector reminders on its virtual
+        // lane. Repair its future path but do not discard that lane.
+        check(!virtualRoad || source >= 0, "removed active transfer road for ", x.id);
         const bool reduced = slots.reduced.at(x.route);
         const bool missing = source < 0 || target < 0;
         if (active && (missing || needsRelocation(old, s, v, lanes))) p.evacuate.insert(v);
@@ -341,7 +345,7 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
               x.exr().arrivalIdx < 0 && !x.departTriggered, "cannot change mandatory itinerary for ", x.id);
         auto& trip = traffic.trips[v];
         rememberRoutes(old, v, trip, x);
-        if (active && reduced && !held && !displaced &&
+        if ((active || virtualRoad) && reduced && !held && !displaced &&
                 std::all_of(path.begin() + at, path.end(), [&](int e) { return edges[e] >= 0; })) {
             std::vector<int> suffix;
             for (size_t j = at; j < path.size(); ++j) suffix.push_back(edges[path[j]]);
@@ -380,7 +384,7 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
                 }
             }
         }
-        if (active) {
+        if (active || virtualRoad) {
             const size_t past = at + (displaced && internal ? 1 : 0);
             appendNames(trip.prefix, old.net, path, past);
         }
@@ -439,6 +443,27 @@ struct Search {
     std::exception_ptr error;
 };
 
+// Reject permanent geometric barriers before choosing the cheapest
+// replacement. Queue occupancy is checked later, on the owner thread.
+bool canFit(const Sim& s, int v, int lane) {
+    const auto& l = s.net.lanes[lane];
+    const auto& type = s.vt(v);
+    return l.isNormal() && l.allows(s.veh[v].vclass) && l.speed > 0 &&
+        type.width <= l.width + NUMERICAL_EPS && l.length >= type.length + 2 * POSITION_EPS &&
+        s.laneLoops.at(lane).empty();
+}
+
+bool hasEntrance(const Sim& s, int v, const std::vector<int>& path) {
+    const auto& x = s.veh[v];
+    const auto* lanes = path.size() == 1 ? &s.net.edges[path.front()].lanes :
+        s.net.allowedLanes(path.front(), path[1], x.vclass);
+    return lanes && std::any_of(lanes->begin(), lanes->end(), [&](int lane) {
+        if (path.size() == 1 && x.arrivalLaneMode == AL_GIVEN && s.net.lanes[lane].index != x.arrivalLane)
+            return false;
+        return canFit(s, v, lane);
+    });
+}
+
 // For a service, each stop denotes an occurrence. Reaching the same road
 // twice on different legs requires a real circuit. Never skip a stop to
 // turn a failed search into an apparent success.
@@ -471,6 +496,7 @@ void routeService(const Sim& s, Search& job, Sim::RouteWS& ws) {
             occurrences.push_back(int(path.size()) - 1);
         }
         if (!advance(int(road.size()) - 1)) return;
+        if (!job.alternatives.empty() && !hasEntrance(s, job.vehicle, path)) return;
         const double cost = s.routeCosts(path, job.vehicle, ws);
         if (cost < best) {
             best = cost;
@@ -500,13 +526,17 @@ void findPath(const Sim& s, Search& job) {
         if (job.requireReturn && job.source == job.destination) {
             if (s.routeComputePos(job.source, s.net.edges[job.source].length, job.destination,
                                   0., v, job.result, ws)) return;
-        } else if (s.routeCompute(job.source, job.destination, v, job.result, ws)) return;
+        } else if (s.routeCompute(job.source, job.destination, v, job.result, ws)) {
+            if (job.alternatives.empty() || hasEntrance(s, v, job.result)) return;
+            job.result.clear();
+        }
     }
     double best = std::numeric_limits<double>::max();
     std::vector<int> path;
     for (int start : job.alternatives) {
         path.clear();
         if (!s.routeCompute(start, job.destination, v, path, ws)) continue;
+        if (!hasEntrance(s, v, path)) continue;
         const double cost = s.routeCosts(path, v, ws);
         if (cost < best) {
             best = cost;
@@ -601,7 +631,8 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             (to >= 0 && x.arrivalLaneMode == AL_GIVEN &&
              (size_t(x.arrivalLane) >= s.net.edges[to].lanes.size() ||
               !s.net.lanes[s.net.edges[to].lanes[x.arrivalLane]].allows(x.vclass)));
-        if (!invalidLane && x.stops.empty() && vehicles.size() >= 8 && s.opt.weightsRandomFactor == 1.) {
+        if (!invalidLane && x.stops.empty() && x.arrivalLaneMode != AL_GIVEN &&
+                vehicles.size() >= 8 && s.opt.weightsRandomFactor == 1.) {
             const Key key{from, to, s.kin[v].type, x.speedFactor, x.vclass, x.routingMode,
                           x.routingDevice, circle, trip.requireReturn, trip.junction};
             const auto [it, inserted] = common.try_emplace(key, jobs.size());
@@ -673,6 +704,9 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
         }
         trip.circulating = job.circulating;
         if (blocked) {
+            // Do not apply time spent waiting for a road to a virtual
+            // traversal. Try the current edge first when it reopens.
+            if (isRoadTransfer(s, v)) x.proceedTime = -1;
             if (trip.since < 0) trip.since = s.now;
             trip.reason = job.destination < 0 ? "missing-destination" :
                           job.source < 0 && trip.junction.empty() ? "missing-origin" :
@@ -741,9 +775,11 @@ void resumeLiveTraffic(Sim& s) {
         noteRoute(s, v);
         auto& x = s.veh[v];
         auto& trip = traffic.trips[v];
-        if (x.status == VehStatus::RUNNING || !state.waiting.count(v))
+        // During construction the chosen replacement is provisional.
+        // Replan from the original entrance, not the now-closed candidate.
+        if (!trip.offRoad && (x.status == VehStatus::RUNNING || !state.waiting.count(v)))
             trip.origin = s.net.edges.at(s.curEdge(v)).id;
-        if (!state.waiting.count(v)) {
+        if (!trip.offRoad && !state.waiting.count(v)) {
             trip.destination = s.net.edges.at(s.routes.at(x.route).back()).id;
             trip.requireReturn = trip.origin == trip.destination && !s.onLastEdge(v);
         }
@@ -846,8 +882,7 @@ bool reenterRoad(Sim& s, int v, LiveTrip& trip, const BodyIndex* index, Sim::Ree
     const auto& t = s.vt(v);
     for (int lane : *lanes) {
         const auto& l = s.net.lanes[lane];
-        if (!l.isNormal() || !l.allows(x.vclass) || t.width > l.width + NUMERICAL_EPS ||
-                l.speed <= 0 || !s.laneLoops.at(lane).empty()) continue;
+        if (!canFit(s, v, lane)) continue;
         if (next < 0 && x.arrivalLaneMode == AL_GIVEN && l.index != x.arrivalLane) continue;
         const double lo = t.length + POSITION_EPS;
         double hi = std::min(l.length - POSITION_EPS, next < 0 ? x.arrivalPos - POSITION_EPS : l.length);

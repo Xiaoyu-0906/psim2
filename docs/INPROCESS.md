@@ -97,7 +97,12 @@ on fixed track. See [CITY_TRAFFIC](CITY_TRAFFIC.md) and the
   changing traffic. Each list must be unique, with at most 65536 total
   entries. Context is on by default. Routes and infrastructure are off
   by default. The two namespaces may both contain slot zero. Explicit
-  selections can include pending or finished actors.
+  selections can include pending or finished actors. Python also checks
+  selected vehicles present in the supplied frame against their current
+  identity, segment, position, speed and type. A same-step removal or
+  displacement can invalidate these observations. A clock alone cannot
+  detect same-step commands. Finish the read sequence before changing
+  actors, routes, stops or signals. The API does not store past details.
 - `getRoadWorkState(includeRoads=False, includeAccess=False)` reports vehicle
   holds, cumulative work-site reentries and optional stable road keys.
   `includeAccess=True` adds [scan counters](NET_UPDATES.md#checking-live-permissions).

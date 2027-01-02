@@ -785,6 +785,34 @@ timeout. Parking, prescribed jumps, trains and construction transfers
 with no current lane keep their separate handling. See the
 [paired transfer and checkpoint regression](../tests/test_transfer_routing.py).
 
+A live permission change also checks cars in transit and cars still waiting
+for construction reentry. If the virtual road loses both its exits, the
+ordinary transfer pauses. It cannot advance or finish the trip across the
+closure. Its clock for virtual travel restarts when the route becomes usable.
+A full replacement may reroute downstream of an intact virtual lane. Moving
+that lane or invalidating its detector reminders can still reject the edit.
+An occupied road newly restricted to another class can drain. Crossing out
+of it triggers a check of the remaining route even without a second command.
+
+For a displaced car, the chosen replacement can change again before its
+first real insertion. The next search uses the stored construction entrance.
+Entrances without a usable lane of sufficient width and length are excluded
+when choosing between replacements. An occupied gap still requires a real
+insertion check. See [consecutive edits](../tests/test_live_reentry.py).
+
+File-driven runs with a permanent cut should set an explicit `--end`.
+Waiting is intentionally open-ended if connectivity never returns.
+An explicit `--max-depart-delay` continues to measure delay from the
+requested departure time. Expiry and arrival are separate outcomes.
+
+The native `--edits` queue survives a complete publication. Future targets
+follow lane IDs through reindexing. Scheduled attributes are applied before
+network requests for that step. The final permission per lane must respect
+occupied walks and remaining mandatory platform stops. A failed live
+preflight consumes the due batch, reports the time and cause to stderr
+and leaves its revision unchanged. Malformed files still fail at load.
+Use `--psim2.net-updates` for individual JSON receipts.
+
 ### Checking live permissions
 
 Use `restoreLaneOverrides` to restore the previous masks. In the

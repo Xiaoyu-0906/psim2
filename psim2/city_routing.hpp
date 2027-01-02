@@ -66,9 +66,9 @@ inline void estimate(const Sim& s, RouteEstimate& request) {
     for (size_t i = 1; i < request.points.size(); ++i) {
         const auto [from, start] = request.points[i - 1];
         const auto [to, end] = request.points[i];
-        // Two consecutive calls at the identical stop require a new
-        // occurrence on the route, not an instantaneous second arrival.
-        const bool loop = i > 1 && i + 1 < request.points.size() && from == to && start == end;
+        // Calling at the same stop twice, or departing exactly at its
+        // end position, requires a new road occurrence before boarding.
+        const bool loop = i + 1 < request.points.size() && from == to && start == end;
         ws.queryTime = now + request.effort;
         leg.clear();
         ++request.searches;

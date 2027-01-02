@@ -97,6 +97,54 @@ class LiveBatches(unittest.TestCase):
         self.assertTrue(expected[1].endswith(resumed[1].split(b"\n", 1)[1]))
         self.assertEqual(expected[2:], resumed[2:])
 
+    def test_future_flow_can_lose_its_only_edge_before_a_seed_change(self):
+        (self.root / "future.xml").write_text(
+            '<routes><route id="r" edges="B"/><flow id="f" route="r" begin="90" end="100" number="1"/></routes>')
+        self.run_ok(sys.executable, ROOT / "tools/psim2scen.py", "open.xml", "future.xml",
+                    "scene.psim2", "--full-net")
+        plan = "0 0 live gone.network\n5 1 live open.network\n"
+        receipt = self.simulate(1, 2, plan, "--seed", 17, "--save-state.times", "1",
+                                "--save-state.files", "empty.xml")[0]
+        initial, skipped = map(json.loads, receipt.splitlines())
+        self.assertEqual(initial["demandMigration"]["waiting"], 1)
+        self.assertEqual(skipped["status"], "skipped")
+        for seed in (17, 23):
+            with self.subTest(seed=seed):
+                opened, frames, trips, _ = self.simulate(6, 120, plan, "--seed", seed,
+                                                         "--load-state", "empty.xml")
+                self.assertEqual(json.loads(opened)["status"], "published")
+                self.assertEqual({r["lane"] for r in csv.DictReader(frames.decode().splitlines())}, {"B_0"})
+                self.assertEqual(len(trips.splitlines()), 2)
+        # Removing the held departure on load cannot leave a ghost job.
+        opened, frames, trips, _ = self.simulate(1, 120, plan, "--seed", 17, "--load-state", "empty.xml",
+                                                 "--load-state.remove-vehicles", "f.0")
+        self.assertEqual(len(frames.splitlines()), 1)
+        self.assertEqual(len(trips.splitlines()), 1)
+        self.assertEqual(json.loads(opened)["demandMigration"]["waiting"], 0)
+
+    def test_timed_edits_check_the_final_permissions_atomically(self):
+        (self.root / "walks.xml").write_text(
+            '<routes><vType id="p" vClass="pedestrian" speedDev="0"/>'
+            '<person id="p" type="p" depart="0" departPos="130">'
+            '<walk edges="A B D" arrivalPos="5" speed="1.4"/></person></routes>')
+        self.run_ok(sys.executable, ROOT / "tools/psim2scen.py", "open.xml", "walks.xml", "scene.psim2",
+                    "--step", "0.5", "--full-net")
+        for restore in (False, True):
+            edits = "2 LANE_SPEED A_0 4\n2 LANE_PERMISSIONS A_0 bus\n"
+            if restore:
+                edits += "2 LANE_PERMISSIONS A_0 all\n"
+            (self.root / "edits").write_text(edits)
+            rev = 2 if restore else 1
+            (self.root / "plan").write_text(f"0 0 live open.network\n5 {rev} access B_0 bus\n")
+            result = subprocess.run([ENGINE, "scene.psim2", "--threads", "6", "--out", "./", "--end", "180",
+                                     "--edits", "edits", "--psim2.net-updates", "plan", "--fcd"],
+                                    cwd=self.root, text=True, capture_output=True, timeout=65)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual("Rejected edit batch at 2000 ms" in result.stderr, not restore)
+            a, b = map(json.loads, (self.root / "plan.jsonl").read_text().splitlines())
+            self.assertEqual((a["status"], b["status"], b["revision"]), ("published", "published", rev + 1))
+            self.assertIn(",C,", (self.root / "personfcd.csv").read_text())
+
     def test_bulk_walking_repair_preserves_duplicate_legs_and_restore(self):
         rows = ['<routes><vType id="person" vClass="pedestrian" speedDev="0"/>']
         for i in range(640):

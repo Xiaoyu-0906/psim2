@@ -129,6 +129,41 @@ void checkRouting(int steps, double weight) {
     sim.finishRun();
 }
 
+// The 1 s grid deliberately uses periods that do not divide a step.
+// A due vector is a parallel write set. A slot may appear only once,
+// even when an overdue device also has many deadlines in this step.
+void checkRoutingDeadlines() {
+    ps::Options opt;
+    opt.embedded = opt.sumoMode = true;
+    opt.rerouteProb = 1;
+    opt.reroutePeriod = .037;
+    opt.reroutePrePeriod = .026;
+    opt.threads = 1;
+    ps::Sim sim(opt);
+    sim.load("initial.psim2");
+    sim.beginRun();
+    require(!sim.advance() && sim.now == 1000 && sim.running == std::vector<int>{0}, "deadline fixture");
+    auto check = [&](int v, ps::Time first, ps::Time period, ps::Time next) {
+        require(sim.rtDue == std::vector<int>{v}, "duplicate vehicle in parallel routing batch");
+        ps::Time expected = first;
+        while (expected < sim.now + ps::DELTA_T) expected += period;
+        require(next == expected, "routing deadline drift");
+    };
+    const auto due = sim.veh[0].rerouteNext;
+    sim.periodicReroutes();
+    check(0, due, 37, sim.veh[0].rerouteNext);
+    require(sim.rerouteQueue.size() == 1 && sim.rerouteQueue.front().first == sim.veh[0].rerouteNext,
+            "incorrect periodic event queue");
+    sim.preRerouteQueue.clear();
+    sim.veh[1].departLane = ps::DL_BEST;
+    sim.pushPreReroute(1, sim.now);
+    sim.preInsertionReroutes();
+    check(1, sim.now, 26, sim.veh[1].rerouteNextPre);
+    require(sim.preRerouteQueue.size() == 1 &&
+            sim.preRerouteQueue.front().first == sim.veh[1].rerouteNextPre, "incorrect pre-insertion event queue");
+    sim.finishRun();
+}
+
 void checkActivationOrder() {
     ps::Options options;
     options.embedded = true;
@@ -281,6 +316,7 @@ int main(int argc, char** argv) try {
     checkRouting(0, 0);
     checkRouting(12, 0);
     checkRouting(12, 0.25);
+    checkRoutingDeadlines();
     ps::Options opt;
     opt.embedded = opt.sumoMode = true;
     opt.threads = 4;

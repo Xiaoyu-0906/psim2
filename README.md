@@ -12,6 +12,8 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 
 **Development since v0.2** adds [cancellable route queries](docs/INPROCESS.md#city-query-queue), shared searches from a common origin and [local permission checks](docs/NET_UPDATES.md#checking-live-permissions). A walker can wait on an intact sidewalk when a route is cut, then continue on a legal route when connectivity returns. Rebuild the in-process library together with the Python adapter.
 
+**Editing roads under traffic.** The [city host guide](docs/CITY_TRAFFIC.md) follows a trip from dispatch to arrival. Repeated edits can interrupt a vehicle even after a new route has been chosen. A disconnected transfer waits for a usable route. A construction relocation waits for a real gap. In both cases keep the original task and hide any vehicle with a null pose. The [comparison notes](docs/CITY_RESULTS.md) separate live closure tests from fixed-network SUMO runs.
+
 **中文入口**　[城建接入](docs/CITY_TRAFFIC.md) · [道路、车道、信号与人车字段](docs/CITY_OPERATIONS.md) · [SUMO 统计对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)。施工建议先用 `live=True`。车辆可以短暂离网，在有合法空间后重新出现。没有路时保留任务，接通后重算。这个策略不启用允许重叠的施工选项。
 
 | Goal | Start here |
@@ -294,6 +296,14 @@ small inputs. Add `--reference-random` for
 the supported draws or `--check-signals` to require nonempty matching
 signal transitions. Keep these separate from statistical sampling.
 
+`tools/sumotest.py --stats N` screens trip means across N runs per engine.
+Equal seed numbers use different driver streams. The tool uses the sample
+variance within each group. Missing observations, no completed walks or
+trips in either group, and fewer than two runs per group can yield
+`INCONCLUSIVE`. Both `CHECK` and `INCONCLUSIVE` retain the output files.
+For the city scenarios use the predeclared limits in
+[the city comparison](docs/CITY_OPERATIONS.md#验证和接续).
+
 </details>
 
 **Known differences.** Vehicles on different edges in the same [lane-change stage](docs/SUBLANE.md) see one another’s pre-stage state. Their decisions can differ from a sequential sweep. Where SUMO overtakes on the opposite side of the road, psim2 stays behind the slower vehicle. Speeds on road lanes that both directions share can differ. When a vehicle's entry to an edge rounds to zero seconds, SUMO 1.28.0 can omit its later samples from edge measurements, while psim2 [keeps them](docs/MEASUREMENTS.md). Incremental loading, output order and unfinished passenger stages have [further limits](docs/SUMO_OUTPUTS.md).
@@ -372,6 +382,7 @@ For the city adapter, run these after the in-process build. Use new output names
 
 ```sh
 python3 -m unittest discover -s tests -v -k test_walk_edits -k test_live_access -k test_route_tree -k test_city_traffic -k test_ordered_workers
+python3 -m unittest discover -s tests -v -k test_city_boundaries -k test_live_reentry -k test_transfer_routing
 python3 tools/city_route_bench.py --out work/queries.json --threads 1 6
 python3 tools/live_access_bench.py --out work/access.json --threads 1 6
 python3 tools/live_access_bench.py --out work/full.json --threads 1 6 --check full

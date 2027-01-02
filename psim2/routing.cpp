@@ -24,6 +24,20 @@ namespace ps {
 
 namespace {
 constexpr double UNREACHED = std::numeric_limits<double>::max();
+
+// SUMO processes all deadlines in [now, end) at one simulation time.
+// All calls after the first see the same adaptation and do no work. Do
+// not send the same writable vehicle slot to multiple routing workers.
+// Advance by whole periods from the original event, not from now.
+Time nextRoutingDeadline(Time at, Time period, Time end) {
+    if (period <= 0 || at < 0 || at >= end)
+        throw std::runtime_error("invalid routing event deadline");
+    const Time span = end - at;
+    if (period >= span) return period > TIME_MAX - at ? TIME_MAX : at + period;
+    const Time remainder = span % period;
+    const Time extra = remainder ? period - remainder : 0;
+    return extra > TIME_MAX - end ? TIME_MAX : end + extra;
+}
 }
 
 // ---------------------------------------------------------------------------
@@ -1464,10 +1478,10 @@ void Sim::preInsertionReroutes() {
             break;
         }
         std::pop_heap(preRerouteQueue.begin(), preRerouteQueue.end(), cmp);
-        const int v = preRerouteQueue.back().second;
+        const auto [preEvent, v] = preRerouteQueue.back();
         preRerouteQueue.pop_back();
         Veh& x = veh[v];
-        if (x.status != VehStatus::PENDING || x.rerouteNextPre == NO_EVENT) {
+        if (x.status != VehStatus::PENDING || x.rerouteNextPre != preEvent) {
             continue;  // (descheduled)
         }
         if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(v)) {
@@ -1475,7 +1489,7 @@ void Sim::preInsertionReroutes() {
             continue;
         }
         if (x.skipRoutingAt == now) {
-            pushPreReroute(v, t + DELTA_T);  // MSDevice_Routing::preInsertionReroute: retried in the next step
+            pushPreReroute(v, nextRoutingDeadline(t, DELTA_T, now + DELTA_T));
             continue;
         }
         // SUMO checks the origin before running the routing device.
@@ -1490,7 +1504,7 @@ void Sim::preInsertionReroutes() {
         if (prePeriod == 0 || x.departLane != DL_BEST) {
             x.rerouteNextPre = NO_EVENT;
         } else {
-            pushPreReroute(v, t + prePeriod);
+            pushPreReroute(v, nextRoutingDeadline(t, prePeriod, now + DELTA_T));
         }
     }
     if (due.empty()) {
@@ -1563,7 +1577,7 @@ void Sim::periodicReroutes() {
                                           && x.status != VehStatus::PARKING)) {
             continue;  // descheduled (arrived)
         }
-        x.rerouteNext += x.reroutePeriod;
+        x.rerouteNext = nextRoutingDeadline(ev.first, x.reroutePeriod, now + DELTA_T);
         rerouteQueue.push_back({x.rerouteNext, ev.second});
         std::push_heap(rerouteQueue.begin(), rerouteQueue.end(), later);
         if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(ev.second)) continue;
@@ -1571,9 +1585,7 @@ void Sim::periodicReroutes() {
         // route edge. Its periodic choice determines which lane can admit
         // it on this step. Construction holds have no such lane, and a
         // scheduled jump must retain its prescribed destination.
-        const bool virtualRoad = x.status == VehStatus::TELEPORTING && !x.jumping &&
-                                 kin[ev.second].lane >= 0 && !isRailway(x.vclass);
-        if (isStopped(ev.second) || (x.status != VehStatus::RUNNING && !virtualRoad)) {
+        if (isStopped(ev.second) || (x.status != VehStatus::RUNNING && !updates::isRoadTransfer(*this, ev.second))) {
             x.rerouteAfterStop = x.status == VehStatus::RUNNING;
         } else {
             due.push_back(ev.second);
@@ -1897,6 +1909,7 @@ bool Sim::rrDijkstra(int from, int to, int v, std::vector<int>& into, RouteWS& w
 bool Sim::railRouteCompute(int from, int to, int v, std::vector<int>& into, RouteWS& ws, bool avoidUnsafeBackTracking) const {
     const double vehLength = vt(v).length;
     std::vector<double> backLengths;
+    std::vector<int> backEdges;
     const bool connector = from >= (int)net.edges.size();  // a taz connector (no length, no predecessors)
     double backDist = opt.reversalPenalty >= 0 && !connector ? vehLength - net.edges[from].length : 0;
     int start = from;
@@ -1917,7 +1930,7 @@ bool Sim::railRouteCompute(int from, int to, int v, std::vector<int>& into, Rout
                 }
             }
         }
-        if (prev < 0) {
+        if (prev < 0 || size_t(prev) >= net.edges.size()) {
             break;
         }
         backDist -= net.edges[prev].length;
@@ -1934,6 +1947,7 @@ bool Sim::railRouteCompute(int from, int to, int v, std::vector<int>& into, Rout
             }
         }
         backLengths.push_back(net.edges[prev].length + (backLengths.empty() ? std::min(vehLength, net.edges[from].length) : backLengths.back()));
+        backEdges.push_back(prev);
         start = prev;
     }
     std::vector<int> intoTmp;
@@ -1949,18 +1963,24 @@ bool Sim::railRouteCompute(int from, int to, int v, std::vector<int>& into, Rout
             const double length = backIndex >= 0 ? backLengths[backIndex] : vehLength;
             rrInsertOriginalEdges(re, length, into);
         }
-        if (!backLengths.empty()) {
-            // skip the virtual back edges
-            into.erase(into.begin() + (long)intoSize, into.begin() + (long)(intoSize + backLengths.size()));
-            if (into[intoSize] != from) {
+        if (!backEdges.empty()) {
+            // The destination may itself be behind the front of a long
+            // train. A path ending inside its footprint is not a valid
+            // continuation. Verify the entire virtual prefix first.
+            const auto first = into.begin() + intoSize;
+            if (into.size() - intoSize <= backEdges.size() ||
+                    !std::equal(backEdges.rbegin(), backEdges.rend(), first) ||
+                    into[intoSize + backEdges.size()] != from) {
+                into.resize(intoSize);
                 if (!avoidUnsafeBackTracking) {
-                    // try again with more safety (unable to make use of turn-arounds on a short edge)
-                    into.erase(into.begin() + (long)intoSize, into.end());
                     return railRouteCompute(from, to, v, into, ws, true);
                 }
-                std::fprintf(stderr, "Warning: Railway routing failure due to turn-around on short edge '%s' for vehicle '%s'.\n",
-                             net.edges[from].id.c_str(), veh[v].id.c_str());
+                if (!opt.noWarnings)
+                    std::fprintf(stderr, "Warning: Railway routing failure due to turn-around on short edge '%s' for vehicle '%s'.\n",
+                                 net.edges[from].id.c_str(), veh[v].id.c_str());
+                return false;
             }
+            into.erase(first, first + backEdges.size());
         }
         if (ws.prohibited != nullptr) {
             for (size_t i = intoSize; i < into.size(); ++i) {

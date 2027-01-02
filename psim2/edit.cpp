@@ -9,8 +9,10 @@
 //   TIME LANE_SPEED lane speed
 //   TIME LANE_PERMISSIONS lane class[,class...]   (or "none")
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 
 #include "net_update.hpp"
@@ -157,15 +159,27 @@ void Sim::setLaneSpeed(int index, double speed, bool modified) noexcept {
     updateMaxBrakeDist(lane);
 }
 
-void Sim::applyEdits() {
+void Sim::applyEdits(bool scheduled) {
     if (pendingEdits.empty()) return;
     updates::Preview walks;
-    if (netUpdates && netUpdates->live.enabled && (!persons.empty() || !busStops.empty())) {
-        std::vector<std::pair<int, SVCPermissions>> changes;
+    if (netUpdates && netUpdates->live.enabled) {
+        // Repeated assignments in a step have last-write semantics.
+        // Intermediate closures are never visible to pedestrians.
+        std::map<int, SVCPermissions> masks;
         for (const auto& e : pendingEdits)
             if (e.kind == EditRequest::LANE_PERMISSIONS && e.closing < 0)
-                changes.emplace_back(e.target, SVCPermissions(e.value));
-        walks = updates::stageWalkingPermissions(*this, changes);
+                masks[e.target] = SVCPermissions(e.value);
+        try {
+            walks = updates::stageWalkingPermissions(*this, {masks.begin(), masks.end()});
+        } catch (const std::runtime_error& error) {
+            // Preflight is still isolated. TraCI must receive the error.
+            // A timed batch is consumed exactly once, with its failure
+            // visible to the operator. No revision or partial writes.
+            if (!scheduled) throw;
+            std::fprintf(stderr, "Rejected edit batch at %lld ms: %s\n", now, error.what());
+            pendingEdits.clear();
+            return;
+        }
     }
     const bool replayable = (netUpdates || opt.embedded) && !sceneHasSpeedSigns && !hasRerouters()
         && std::all_of(pendingEdits.begin(), pendingEdits.end(), [&](const EditRequest& e) {

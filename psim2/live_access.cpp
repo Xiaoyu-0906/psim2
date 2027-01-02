@@ -209,11 +209,18 @@ enum class Action : char { Unchanged, Repair, Defer, Restricted };
 Action diagnose(const Sim& s, int v) {
     const auto& x = s.veh[v];
     if (s.netUpdates->waiting.count(v)) return Action::Repair;
-    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) return Action::Unchanged;
+    // An ordinary transfer still follows its virtual road. A displaced
+    // car with a chosen path may be waiting for space, outside 'waiting'.
+    // An edit can invalidate either path before the next admission pass.
+    if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING && !isRoadTransfer(s, v)) {
+        const auto* trip = x.status == VehStatus::TELEPORTING ? liveTrip(s, v) : nullptr;
+        if (!trip || !trip->offRoad) return Action::Unchanged;
+    }
     if (!x.exr().via.empty() || x.exr().fullRoute >= 0) return Action::Unchanged;
     if (x.status == VehStatus::PENDING && x.forceReroute && x.rerouteLast < 0) return Action::Unchanged;
     const int current = s.curEdge(v);
-    if (x.status == VehStatus::RUNNING && !s.net.edgeAllows(current, x.vclass)) return Action::Restricted;
+    if (x.status == VehStatus::RUNNING && !s.net.edgeAllows(current, x.vclass))
+        return s.isInternal(s.kin[v].lane) ? Action::Defer : Action::Restricted;
     if (firstBrokenTurn(s, v) == int(s.routes[x.route].size()) - 1 &&
         (x.status != VehStatus::PENDING || mayDepartFrom(s.net, x, current))) return Action::Unchanged;
     return x.status == VehStatus::RUNNING && s.isInternal(s.kin[v].lane) ? Action::Defer : Action::Repair;

@@ -7,6 +7,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ps::updates {
@@ -114,7 +115,7 @@ void installWalk(const Sim& live, Prepared& plan, const WalkRequest& request, co
             // which way to face while waiting at the origin.
             const auto& intact = live.persons[pi].plan[si].route;
             stage.heldDirection = state ? state->dir :
-                live.pedRouter.follows(intact, first, PED_FORWARD) ? PED_FORWARD : PED_BACKWARD;
+                live.pedRouter.follows(live.net, intact, first, PED_FORWARD) ? PED_FORWARD : PED_BACKWARD;
         }
         ++plan.walkHolds;
     } else {
@@ -211,6 +212,14 @@ void updateWalk(const Sim& live, Prepared& plan, const RoadBinding& m, int pi, i
         state->lane = walkingLane(m, state->lane);
     }
     const int from = stage.route[first];
+    // Connectivity alone does not prove that the original door is still
+    // on a shortened edge. Never move it to the new end implicitly.
+    if (!state && first == 0)
+        require(stage.departPos >= 0 && stage.departPos <= s.net.edges.at(from).length,
+                "walking origin outside road for ", p.id);
+    if (stage.destination >= 0)
+        require(stage.arrivalPos >= 0 && stage.arrivalPos <= s.net.edges.at(stage.destination).length,
+                "walking destination outside road for ", p.id);
     if (!active && stage.departLane >= 0) {
         const auto& before = m.old.edges.at(live.persons[pi].plan[si].route.front()).lanes;
         require(size_t(stage.departLane) < before.size(), "invalid sidewalk departure for ", p.id);
@@ -223,15 +232,14 @@ void updateWalk(const Sim& live, Prepared& plan, const RoadBinding& m, int pi, i
     const int direction = state && s.net.lanes.at(state->lane).isNormal() ? state->dir : PED_UNDEFINED;
     const bool missing = stage.destination < 0;
     const bool reroute = missing || lost || stage.waitingForPath() ||
-                         (check && !s.pedRouter.follows(stage.route, first, direction));
+                         (check && !s.pedRouter.follows(s.net, stage.route, first, direction));
     if (reroute) {
         // Neither reorient a pedestrian inside an intersection nor turn
         // a timed or non-interacting walk into an unbounded wait.
         require(!s.pedNonInteracting && stage.walkingTime < 0 && stage.currentInternalEdge < 0 &&
                 (!active || (state && state->wap < 0 && s.net.lanes.at(state->lane).edge == from)) &&
                 s.net.edges.at(from).isNormal() && getSidewalk(s.net, from) >= 0 &&
-                (missing || (s.net.edges.at(stage.destination).isNormal() &&
-                             stage.arrivalPos <= s.net.edges[stage.destination].length)),
+                (missing || s.net.edges.at(stage.destination).isNormal()),
                 "cannot safely replan walk for ", p.id);
         PedRouter::Trip trip;
         trip.from = from;
@@ -341,6 +349,22 @@ void preservePeople(const Sim& live, Prepared& plan, const RoadBinding& m, Threa
 // occupancy change before the owner publishes any lane permissions.
 Preview stageWalkingPermissions(Sim& live, const std::vector<std::pair<int, SVCPermissions>>& changes) {
     if (!live.netUpdates || !live.netUpdates->live.enabled || changes.empty()) return {};
+    // Check the actual platform lane even if an adjacent through lane
+    // keeps the road connected. A mandatory stop cannot move sideways.
+    if (!live.busStops.empty()) {
+        std::unordered_map<int, SVCPermissions> masks;
+        for (const auto& row : changes) masks[row.first] = row.second;
+        const bool affectsStop = std::any_of(live.busStops.begin(), live.busStops.end(),
+            [&](const auto& stop) { return masks.count(stop.lane); });
+        if (affectsStop) for (const auto& x : live.veh) {
+            if (x.status == VehStatus::ARRIVED || x.status == VehStatus::REMOVED) continue;
+            for (const auto& st : x.stops) if (st.busStop >= 0) {
+                const auto it = masks.find(st.lane);
+                require(it == masks.end() || (it->second & x.vclass) == x.vclass,
+                        "cannot close mandatory stop lane for ", x.id);
+            }
+        }
+    }
     auto foot = [](SVCPermissions mask) {
         return !(mask & VC_PEDESTRIAN) ? 0 : (mask & VC_ALL) == VC_PEDESTRIAN ? 1 : 2;
     };
@@ -355,7 +379,29 @@ Preview stageWalkingPermissions(Sim& live, const std::vector<std::pair<int, SVCP
             for (const auto& access : stop.accesses)
                 require(!closed.count(access.lane), "cannot close platform access at stop ", stop.id);
     }
-    if (live.persons.empty()) return {};
+    if (live.persons.empty()) {
+        // The first walk creates walking-area paths lazily. Preserve
+        // each required sidewalk now so that initialization cannot fail
+        // later for a pedestrian submitted in a different district.
+        auto area = [&](int e) { return live.net.edges.at(e).isWalkingArea(); };
+        std::unordered_map<int, SVCPermissions> masks;
+        for (const auto& [lane, mask] : changes) {
+            const auto& l = live.net.lanes.at(lane);
+            require(l.isNormal(), "cannot change internal pedestrian permissions on ", l.id);
+            masks[lane] = mask;
+        }
+        for (const auto& [lane, mask] : masks) {
+            if (mask & VC_PEDESTRIAN) continue;
+            const auto& e = live.net.edges.at(live.net.lanes.at(lane).edge);
+            if (std::none_of(e.predecessors.begin(), e.predecessors.end(), area) &&
+                std::none_of(e.successors.begin(), e.successors.end(), area)) continue;
+            require(std::any_of(e.lanes.begin(), e.lanes.end(), [&](int i) {
+                auto it = masks.find(i);
+                return it == masks.end() ? live.net.lanes[i].allows(VC_PEDESTRIAN) : bool(it->second & VC_PEDESTRIAN);
+            }), "cannot remove walking area approach on ", e.id);
+        }
+        return {};
+    }
     require(live.imPrefFactor.empty(), "intermodal routing preferences");
     auto staged = std::make_unique<Prepared>(live, false);
     auto& next = staged->next;

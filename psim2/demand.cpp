@@ -621,6 +621,17 @@ int Sim::stopRouteIndex(const Veh& x, int type, const std::vector<int>& r, const
     return -1;
 }
 
+// A flow's actual route is selected per repetition. Validate the index
+// before stop resolution, once that particular route is known.
+static void checkDepartEdge(const Sim& s, Veh& x) {
+    const auto count = s.routes.at(x.route).size();
+    if (size_t(x.routeIdx) < count) return;
+    if (!s.opt.noWarnings)
+        std::fprintf(stderr, "Warning: Ignoring departEdge %d for vehicle '%s' with %zu route edges.\n",
+                     x.routeIdx, x.id.c_str(), count);
+    x.routeIdx = x.departEdge = 0;
+}
+
 // VOPT veh key=value...: reroute=1 (a trip: routed before the insertion), via=e1,e2, flow=N (registration rank, generated
 // at its departure)
 void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
@@ -726,7 +737,9 @@ void Sim::parseVehicleOptions(const std::vector<std::string>& tok) {
             x.ex().insertionChecks = parseInsertionChecks(value);  // the vehicle's insertionChecks
         } else if (key == "departEdge") {
             x.routeIdx = sceneInteger(value);  // MSBaseVehicle: myCurrEdge = the route begin + departEdge
+            if (x.routeIdx < 0) throw std::runtime_error("negative departEdge");
             x.departEdge = x.routeIdx;
+            if (lastFlow < 0) checkDepartEdge(*this, x);
         } else if (key == "fromtaz") {
             x.fromTaz = sceneId(tazIdx, value, "zone");
         } else if (key == "totaz") {
@@ -806,6 +819,7 @@ void Sim::generateFlows() {
             const int type = resolveType(f.typeName, (uint64_t)fi + (1ULL << 40), (uint64_t)k + 1);
             x.vclass = types[type].vclass;
             x.route = resolveRoute(f.routeName, (uint64_t)fi + (1ULL << 40), (uint64_t)k + 1);
+            if (x.departEdge) checkDepartEdge(*this, x);
             for (const std::vector<std::string>& st : f.stops) {
                 addStop(x, type, st, x.depart);
             }

@@ -130,11 +130,12 @@ class ParallelTransfers(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "tools/psim2scen.py"), "net.xml", "cars.xml", "scene",
                             "--full-net", "--step", "0.5"], cwd=tmp, timeout=60, check=True, capture_output=True)
 
-            def simulate(threads):
+            def simulate(threads, period="4.5"):
                 cmd = [str(engine), "scene", "--threads", str(threads), "--parallel-min-vehicles", "0",
                        "--ordered-parallel", "--reference-random", "--time-to-teleport", "2",
                        "--edits", "edits", "--device.rerouting.explicit", ",".join(sorted(actors)),
-                       "--device.rerouting.period", "4.5", "--device.rerouting.adaptation-steps", "5",
+                       "--device.rerouting.period", period, "--device.rerouting.adaptation-steps", "5",
+                       "--device.rerouting.pre-period", "0.026" if period == "0.037" else "60",
                        "--fcd", "--fcd-events", "--out", "./", "--end", "13"]
                 result = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stderr[-1700:])
@@ -151,6 +152,9 @@ class ParallelTransfers(unittest.TestCase):
             for e in events:
                 if e["event"] == "reinserted":
                     self.assertEqual(e["lane"], e["id"].replace(".ego", ".B_1"))
+            # Repeated deadlines within a step must not create parallel
+            # writes to the same slot. The TSan job also runs this case.
+            self.assertEqual(simulate(6, "0.037"), simulate(1, "0.037"))
 
 
 @unittest.skipUnless(SUMO and LIB.is_file(), "requires Eclipse SUMO 1.28 and the in-process library")

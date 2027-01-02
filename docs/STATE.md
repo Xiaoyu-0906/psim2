@@ -130,6 +130,9 @@ repeated assignments such as 2, 8, 2 m/s.
   produce names such as `state_0.00.xml.gz`. A .gz suffix selects gzip.
 - `--load-state` restores the clock. For ordinary road traffic
   `--load-state.remove-vehicles id1,id2` removes pending or moving vehicles.
+  Removing a held ordinary vehicle also removes its outstanding road-work
+  request. On a seed change, an unbuilt flow whose destination was removed
+  waits for that destination to return before resolving the arrival position.
   `--load-state.offset S` subtracts seconds from supported event times. With an
   explicit offset, set `--begin` to choose the new origin. These are edits to
   the initial load. They are outside the exact replay guarantee. Avoid offsets

@@ -650,6 +650,10 @@ void chooseSettings(Sim& x, const Sim& s, bool savedRandom) {
         if (!v.speedFactorGiven && !saved.deterministicSpeedFactor)
             v.speedFactor = sampleSpeedFactor(type, saved.seed, static_cast<int>(i), RP_SPEEDFACTOR);
         v.randomSeed = sumoMurmur3(v.id, saved.sumoSeed);
+        // A live edit can temporarily remove even the sole edge of a
+        // future departure. Its last surviving anchor need not be its
+        // destination. The live repair resolves arrival on reconnection.
+        if (x.netUpdates && x.netUpdates->live.enabled && x.netUpdates->waiting.count(int(i))) continue;
         x.resolveArrival(static_cast<int>(i));
     }
 }

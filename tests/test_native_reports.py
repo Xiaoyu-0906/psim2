@@ -49,6 +49,62 @@ class NativeReports(unittest.TestCase):
                 self.simulate("--sumo-mode", "--summary-output", dest, option, text, fail=True)
                 self.assertEqual(dest.read_bytes(), original)
 
+    def test_departure_occurrence_and_mixed_weight_records(self):
+        self.prepare(road(), '<vehicle id="v" depart="0"><route edges="a b"/></vehicle>')
+        initial = self.scene.read_text()
+        for index, lane in ((0, "a_0"), (1, "b_0"), (2, "a_0")):
+            with self.subTest(index=index):
+                rows = []
+                for line in initial.splitlines():
+                    rows.append(line)
+                    if line.startswith("VEH "):
+                        rows.append(f"VOPT v departEdge={index}")
+                self.scene.write_text("\n".join(rows) + "\n")
+                messages = self.simulate("--fcd")
+                self.assertEqual("Ignoring departEdge" in messages, index == 2)
+                self.assertEqual(self.read("fcd")[0]["lane"], lane)
+        self.scene.write_text(self.scene.read_text().replace("departEdge=2", "departEdge=-1"))
+        self.assertIn("negative departEdge", self.simulate(fail=True))
+        # A weight for the first edge can precede a later edge definition.
+        measures = ["WEIGHT a 0 80 10", "WEIGHT b 0 80 4"]
+        for count in (1, 2):
+            rows = []
+            for line in initial.splitlines():
+                rows.append(line)
+                if line.startswith("LANE a_0 "):
+                    rows.append(measures[0])
+                if count == 2 and line.startswith("LANE b_0 "):
+                    rows.append(measures[1])
+            self.scene.write_text("\n".join(rows) + "\n")
+            self.simulate("--save-state.times", "1", "--save-state.files", "weights.xml")
+            self.simulate("--load-state", "weights.xml")
+            self.assertEqual(len(self.read("tripinfo")), 1)
+
+    def test_train_destination_inside_virtual_prefix(self):
+        source = (ROOT / "tests/rail/reversal.psim2").read_text()
+        self.scene = self.work / "train.psim2"
+        for length, goal in ((65, "za"), (65, "ab"), (260, "za"), (260, "ab")):
+            with self.subTest(length=length, goal=goal):
+                route = "bc -bc -ab -za za" + (" ab" if goal == "ab" else "")
+                data = source.replace("length=65.0", f"length={length}.0")
+                data = data.replace("ROUTE r ab bc -bc -ab -za", "ROUTE r " + route)
+                self.scene.write_text("\n".join(s for s in data.splitlines() if not s.startswith("STOP ")) + "\n")
+                valid = length == 65 and goal == "za"
+                message = self.simulate("--end", "2", "--device.rerouting.probability", "1", "--fcd", fail=not valid)
+                if valid:
+                    self.assertEqual(self.read("fcd")[0]["lane"], "bc_0")
+                else:
+                    self.assertIn("no valid route", message)
+
+    def test_triggered_departure_leaves_the_waiting_count(self):
+        self.prepare(road(), '<vehicle id="v" depart="triggered"><route edges="a b"/></vehicle>'
+                     '<person id="p" depart="3"><ride from="a" to="b" lines="v"/></person>')
+        for end, expected in (("2", (0, 0, 1)), ("36", (1, 1, 0))):
+            self.simulate("--end", end)
+            fields = dict(row.split() for row in (self.work / "summary.txt").read_text().splitlines()
+                          if len(row.split()) == 2)
+            self.assertEqual(tuple(int(fields[k]) for k in ("inserted", "arrived", "waiting")), expected)
+
     def test_invalid_period_is_rejected_before_open(self):
         for option in ("--summary-period", "--edgedata-period"):
             for value in ("0.0001", "nan", "inf", "1e38", "12garbage"):

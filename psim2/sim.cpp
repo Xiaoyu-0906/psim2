@@ -225,6 +225,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double ty
         TS = sceneNumber(tok[1], "step length");
         if (TS < 0.001 || TS >= STEPS2TIME(TIME_MAX)) throw std::runtime_error("step length outside representable milliseconds");
         DELTA_T = TIME2STEPS(TS);
+        TS = STEPS2TIME(DELTA_T);  // dynamics and the public clock must advance by the same interval
     } else if (k == "TYPE") {
         VType t;
         t.id = tok[1];
@@ -272,10 +273,7 @@ void Sim::loadRecord(const std::vector<std::string>& tok, size_t line, double ty
         tazs.push_back(z);
     } else if (k == "WEIGHT") {
         // WEIGHT edge begin end traveltime (MSNet::getWeightsStorage)
-        if (loadedWeights.empty()) {
-            loadedWeights.resize(net.edges.size());
-        }
-        loadedWeights[sceneId(net.edgeIdx, tok[1], "edge")].push_back({sceneNumber(tok[2]), sceneNumber(tok[3]), sceneNumber(tok[4])});
+        loadedWeights.at(sceneId(net.edgeIdx, tok[1], "edge")).push_back({sceneNumber(tok[2]), sceneNumber(tok[3]), sceneNumber(tok[4])});
     } else if (k == "PREFERENCE") {
         preferenceLines.push_back(tok);  // resolved with the vehicle types (buildRoutingGraph)
     } else if (k == "TYPEDIST") {
@@ -481,6 +479,7 @@ void Sim::load(const std::string& file) {
     // Size the large graph vectors in the existing vehicle-count pass.
     // Do not interpret numeric fields or change their diagnostics here.
     size_t nVeh = 0, nLanes = 0, nLinks = 0, nEdges = 0, nJunctions = 0;
+    bool hasWeights = false;
     while (in.getline(line)) {
         const auto tag = sceneTag(line);
         if (tag == "VEH") ++nVeh;
@@ -488,6 +487,7 @@ void Sim::load(const std::string& file) {
         else if (tag == "CONN") ++nLinks;
         else if (tag == "EDGE") ++nEdges;
         else if (tag == "JUNC") ++nJunctions;
+        else if (tag == "WEIGHT") hasWeights = true;
     }
     veh.reserve(nVeh);
     kin.reserve(nVeh);
@@ -496,6 +496,7 @@ void Sim::load(const std::string& file) {
     net.links.reserve(nLinks);
     net.edges.reserve(nEdges);
     net.edgeIdx.reserve(nEdges);
+    if (hasWeights) loadedWeights.resize(nEdges);
     net.junctions.reserve(nJunctions);
     net.junctionIdx.reserve(nJunctions);
     // SUMO 1.28 MSRouteHandler::myParsingRNG is independent of the
@@ -1464,6 +1465,13 @@ void Sim::integrate() {
         }
         nEmergencyStops += L.nEmergency;
         for (int v : L.outbox) {
+            // An occupied, newly restricted lane may drain normally.
+            // Recheck the suffix once the car leaves it, even if the
+            // editor issues no further commands. All workers have joined.
+            if (netUpdates && netUpdates->live.enabled && !net.lanes[lane].allows(veh[v].vclass)) {
+                updates::noteRoute(*this, v);
+                netUpdates->live.accessChanged = true;
+            }
             if (edFile != nullptr) {
                 // every normal edge entered in this move, also those crossed within the step
                 for (int lane : veh[v].enteredNormal) ++edEntered[lane];
@@ -1709,7 +1717,7 @@ void Sim::stepOnce() {
     while (nextScheduledEdit < scheduledEdits.size() && scheduledEdits[nextScheduledEdit].first <= now) {
         pendingEdits.push_back(scheduledEdits[nextScheduledEdit++].second);
     }
-    applyEdits();
+    applyEdits(true);
     if (netUpdates) processNetworkUpdates();
     tlsStep();
     if (nextProgramEvent < now + DELTA_T) stepProgramSchedules();
@@ -2413,12 +2421,16 @@ void Sim::finishRun() {
     if (opt.sumoMode) return;
     writeOutputs();
     FILE* f = openOutput("summary.txt");
+    // Triggered vehicles and runtime requests enter through other queues
+    // than nextToLoad. Count each pending actor exactly once.
+    const size_t waiting = std::count_if(veh.begin(), veh.end(),
+        [](const Veh& x) { return x.status == VehStatus::PENDING; });
     std::fprintf(f, "steps %d\nsimEnd %.3f\nwall %.6f\nthreads %d\nvehicles %zu\ninserted %d\narrived %d\nrunning %zu\n"
                  "waiting %zu\nteleported %d\nteleJam %d\nteleYield %d\nteleWrongLane %d\ncollisions %d\nemergencyStops %d\n"
                  "maxRunning %zu\nvehSteps %.0f\nlaneChanges %zu\nlcLevels %zu\nlcColors %zu\nlcEdges %zu\nlcStages %lld\n"
                  "tTLS %.6f\ntPlan %.6f\ntApproach %.6f\ntExec %.6f\ntIntegrate %.6f\ntLC %.6f\ntInsert %.6f\ntOther %.6f\n",
                  step + 1, STEPS2TIME(now), wall, pool.size(), veh.size(), nInserted, nArrived, running.size() + transfer.size(),
-                 pending.size() + (veh.size() - nextToLoad), nTeleported, nTeleJam, nTeleYield, nTeleWrongLane, nCollisions, nEmergencyStops,
+                 waiting, nTeleported, nTeleJam, nTeleYield, nTeleWrongLane, nCollisions, nEmergencyStops,
                  peakRunning, vehicleSteps, (size_t)nLaneChangesTotal, edgesByLevel.size(), edgesByColor.size(), lcEdges.size(), nLCStages, tTLS, tPlan, tApproach, tExec, tIntegrate, tLC, tInsert, tOther);
     std::fprintf(f, "tLcSched %.6f\ntLcSerial %.6f\ntLcPartials %.6f\nlcPartialRebuilds %lld\nlcStageEdges %lld\n", tLcSched, tLcSerial,
                  tLcPartials, nLcPartialRebuilds, lcStageEdges);

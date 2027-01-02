@@ -888,8 +888,11 @@ void remapRoutes(const Sim& live, Prepared& plan, const Correspondence& m) {
 // still refer to unchanged roads. A route repair invalidates it again.
 bool rebindLaneChoices(const Sim& live, const Correspondence& m, int v, Veh& x) {
     if (x.bestLanes.empty() || x.status != VehStatus::RUNNING) return false;
-    const auto& route = live.routes.at(x.route);
-    for (size_t i = x.routeIdx; i < route.size(); ++i) if (!m.stable.at(route[i])) return false;
+    // A live repair may have removed the driven prefix or allocated a
+    // private candidate slot. Only the old slot indexes the old graph.
+    const auto& before = live.veh.at(v);
+    const auto& route = live.routes.at(before.route);
+    for (size_t i = before.routeIdx; i < route.size(); ++i) if (!m.stable.at(route[i])) return false;
     auto stableLane = [&](int l) {
         return l < 0 || (m.lanes.at(l) >= 0 && m.stable.at(m.old.lanes[l].edge));
     };
@@ -1054,6 +1057,10 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         require(k.lane >= 0 && x.teleportLoopLane >= 0 && k.further.empty() &&
                 m.net.lanes[k.lane].edge == s.curEdge(v) &&
                 m.net.lanes[x.teleportLoopLane].edge == s.curEdge(v), "unresolved vehicle transfer ", x.id);
+        // The staged suffix contains only its anchors until the ordered
+        // live repair pass after all vehicles have been remapped.
+        if (plan.liveRoads && (plan.waiting.count(v) ||
+                std::binary_search(plan.changedJourneys.begin(), plan.changedJourneys.end(), v))) return;
         const auto& route = s.routes.at(x.route);
         for (size_t i = x.routeIdx; i + 1 < route.size(); ++i)
             require(m.net.allowedLanes(route[i], route[i + 1], x.vclass) != nullptr,
@@ -1071,7 +1078,12 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         return m.net.lanes[l].index;
     };
     if (pending && x.departLane >= 0) x.departLane = ordinal(live.curEdge(v), x.departLane);
-    if (x.arrivalLaneMode == AL_GIVEN) x.arrivalLane = ordinal(live.routes.at(x.route).back(), x.arrivalLane);
+    if (x.arrivalLaneMode == AL_GIVEN) {
+        // Copy-on-write may have allocated a route only on the candidate.
+        const auto& previous = live.routes.at(live.veh.at(v).route);
+        require(!previous.empty(), "unresolved arrival lane for ", x.id);
+        x.arrivalLane = ordinal(previous.back(), x.arrivalLane);
+    }
     s.resolveArrival(v);
     if (!active) return;
     const Lane& before = m.old.lanes[k.lane];
@@ -1924,9 +1936,11 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     preserveRoadStops(live, s, m, liveRoads);
     preserveSignals(live, s, m);
     preserveMeasurements(live, *this, m);
-    scheduledEdits = live.scheduledEdits;
-    for (size_t i = live.nextScheduledEdit; i < scheduledEdits.size(); ++i) {
-        auto& edit = scheduledEdits[i].second;
+    // Commit swaps the candidate Sim into the live owner. Keep the
+    // translated edits there too, with the original cursor and order.
+    s.scheduledEdits = live.scheduledEdits;
+    for (size_t i = live.nextScheduledEdit; i < s.scheduledEdits.size(); ++i) {
+        auto& edit = s.scheduledEdits[i].second;
         const auto& lane = live.net.lanes.at(edit.target);
         const int target = m.lane(edit.target);
         require(lane.id == s.net.lanes[target].id && lane.isNormal() && s.net.lanes[target].isNormal(),

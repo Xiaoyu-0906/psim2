@@ -2374,7 +2374,7 @@ public:
     bool updateHolds(int v) const;
     static bool bodiesOverlap(const Shape& a, const Shape& b);
     void loadEdits(const std::string& file, bool restart = false);
-    void applyEdits();
+    void applyEdits(bool scheduled = false);
 
     // emulation of MSEdgeControl::myActiveLanes (only with --sumo-order, for
     // step-by-step comparison with SUMO)

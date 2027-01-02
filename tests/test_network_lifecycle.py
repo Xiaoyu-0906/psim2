@@ -191,6 +191,23 @@ class Lifecycle(unittest.TestCase):
         after = self.run_plan(plan, '--edits', 'branch.txt', '--load-state', 'cut.xml')[0]
         self.assertEqual([(r['status'], r['revision']) for r in after], [('published', 3)])
 
+    def test_future_edit_survives_reindex_and_restart(self):
+        self.prepare(road(), car("v", "a b", 10, 3), add_side_road(road()))
+        # A new lane before a_0 changes its numeric index. An edit
+        # scheduled before the swap must still change a_0 at t=4.
+        plan = '1 0 publish next.network\n8 2 limits b_0 7\n'
+        (self.d / 'staged.txt').write_text('4 LANE_SPEED a_0 4\n')
+        args = ('--edits', 'staged.txt', '--save-state.times', '3', '--save-state.files', 'staged.xml')
+        rows, _, frames, trips = self.run_plan(plan, *args)
+        self.assertEqual([(r['status'], r['revision']) for r in rows], [('published', 1), ('published', 3)])
+        reference = self.run_plan('1 0 publish next.network\n4 1 limits a_0 4\n8 2 limits b_0 7\n')
+        self.assertEqual((frames, trips), reference[2:])
+        for extra in ((), ('--edits', 'staged.txt')):
+            tail = self.run_plan(plan, '--load-state', 'staged.xml', *extra)
+            self.assertEqual(tail[0], rows[1:])
+            self.assertTrue(frames.endswith(tail[2].split(b'\n', 1)[1]))
+            self.assertEqual(tail[3], trips)
+
     def test_transfer_keeps_clock_and_lane_after_reindex(self):
         self.check_transfer(road(length=10), 'b_0', 0)
 
