@@ -13,8 +13,9 @@ all vehicle types are set to 0 (unless --keep-sigma), psim2 runs with --sumo-ord
 (unless --parallel), --derandomize replaces random demand (Poisson flows, random
 departure positions, lanes and speeds, speed factor distributions) by fixed values.
 
---stats N (final validation): all randomness on, N SUMO runs and N psim2 runs with
-different seeds, trip statistics compared (z = difference / standard error).
+--stats N (diagnostic): both engines use seed numbers 1..N with independent
+random streams. Compare the two groups of per-run means. Missing observations
+are inconclusive. A small difference does not prove equivalence.
 
 Each result line names the SUMO options that psim2 does not handle.
 
@@ -749,11 +750,13 @@ def trip_means(path, csv_format):
     keys = ("duration", "timeLoss", "waitingTime", "departDelay", "routeLength", "rerouteNo", "stopTime")
     if csv_format:
         with open(path) as f:
-            rows = [{k: float(r.get(k, 0)) for k in keys + ("arrival",)} for r in csv.DictReader(f)]
+            rows = [{k: float(r.get(k, "nan")) for k in keys + ("arrival",)} for r in csv.DictReader(f)]
     else:
-        rows = [{k: float(t.get(k, "0")) for k in keys + ("arrival",)} for t in ET.parse(path).getroot().iter("tripinfo")]
+        rows = [{k: float(t.get(k, "nan")) for k in keys + ("arrival",)} for t in ET.parse(path).getroot().iter("tripinfo")]
     # the means include the vehicles still on the way at the end (write-unfinished: arrival -1)
-    out = {"arrived": float(sum(1 for r in rows if r["arrival"] >= 0))}
+    out = {"trips": len(rows), "arrived": float(sum(1 for r in rows if r["arrival"] >= 0))}
+    if not all(math.isfinite(r["arrival"]) for r in rows):
+        out["arrived"] = float("nan")
     for k in keys:
         out[k] = statistics.fmean(r[k] for r in rows) if rows else float("nan")
     return out
@@ -772,13 +775,43 @@ def walk_means(path, csv_format):
         for p in ET.parse(path).getroot().iter("personinfo"):
             for w in p.iter("walk"):
                 if float(w.get("arrival", "-1")) >= 0:
-                    rows.append({k: float(w.get(k, "0")) for k in keys})
+                    rows.append({k: float(w.get(k, "nan")) for k in keys})
         if not rows:
             return None
     out = {"walks": float(len(rows))}
     for k in keys:
         out["walk." + k] = statistics.fmean(r[k] for r in rows) if rows else float("nan")
     return out
+
+
+def compare_means(reference, candidate):
+    """Require complete observations for each active mode in both groups."""
+    n = len(reference)
+    if n < 2 or n != len(candidate):
+        return "INCONCLUSIVE need at least two complete seeds per engine"
+    runs = reference + candidate
+    keys = []
+    if any(r.get("trips", 0) for r in runs):
+        keys.extend(("trips", "arrived", "duration", "routeLength", "rerouteNo", "timeLoss",
+                     "waitingTime", "departDelay", "stopTime"))
+    if any(r.get("walks", 0) for r in runs):
+        keys.extend(("walks", "walk.duration", "walk.routeLength", "walk.timeLoss", "walk.waitingTime"))
+    if not keys:
+        return "INCONCLUSIVE no reported trips or completed walks"
+    cells, worst = [], 0.0
+    for k in keys:
+        for engine, samples in (("SUMO", reference), ("psim2", candidate)):
+            for seed, row in enumerate(samples, 1):
+                if k not in row or not math.isfinite(row[k]):
+                    return f"INCONCLUSIVE missing {k} for {engine} seed {seed}"
+        s = [x[k] for x in reference]
+        q = [x[k] for x in candidate]
+        ms, mp = statistics.fmean(s), statistics.fmean(q)
+        se = math.sqrt((statistics.variance(s) + statistics.variance(q)) / n)
+        z = (mp - ms) / se if se > 1e-9 else (0.0 if abs(mp - ms) < 1e-6 else math.copysign(math.inf, mp - ms))
+        worst = max(worst, abs(z))
+        cells.append("%s %.1f/%.1f (z %+.1f)" % (k, ms, mp, z))
+    return ("OK " if worst < 3 else "CHECK ") + "; ".join(cells)
 
 
 def run_stats(test, n):
@@ -812,23 +845,10 @@ def run_stats(test, n):
             return rel, "psim2 failed: " + last_line(r) + note
         P.append(trip_means(os.path.join(work, "P%d" % seed, "tripinfo.csv"), True))
         P[-1].update(walk_means(os.path.join(work, "P%d" % seed, "personinfo.csv"), True) or {})
-    cells, worst = [], 0.0
-    keys = ["arrived", "duration", "routeLength", "rerouteNo", "timeLoss", "waitingTime", "departDelay", "stopTime"]
-    if "walks" in S[0]:
-        keys += ["walks", "walk.duration", "walk.routeLength", "walk.timeLoss", "walk.waitingTime"]
-    for k in keys:
-        if any(k not in x or math.isnan(x[k]) for x in S + P):
-            continue
-        s = [x[k] for x in S]
-        q = [x[k] for x in P]
-        ms, mp = statistics.fmean(s), statistics.fmean(q)
-        se = math.sqrt(statistics.pvariance(s) / n + statistics.pvariance(q) / n) if n > 1 else 0
-        z = (mp - ms) / se if se > 1e-9 else (0.0 if abs(mp - ms) < 1e-6 else float("inf"))
-        worst = max(worst, abs(z))
-        cells.append("%s %.1f/%.1f (z %+.1f)" % (k, ms, mp, z))
-    if not os.environ.get("PSIM2_KEEP"):
+    verdict = compare_means(S, P)
+    if verdict.startswith("OK ") and not os.environ.get("PSIM2_KEEP"):
         shutil.rmtree(work, ignore_errors=True)  # (the trip files of all seeds)
-    return rel, ("OK " if worst < 3 else "CHECK ") + "; ".join(cells) + note
+    return rel, verdict + note
 
 
 def main():
@@ -849,6 +869,8 @@ def main():
                     help="root of the SUMO v1_28_0 tests/sumo tree")
     ap.add_argument("--expect-count", type=int, help="require exactly this many unique cases")
     a = ap.parse_args()
+    if a.stats < 0:
+        ap.error("--stats requires a positive seed count")
     if a.ordered_parallel is not None and a.ordered_parallel < 1:
         ap.error("--ordered-parallel requires a positive worker count")
     if a.grouped_parallel is not None and a.grouped_parallel < 1:

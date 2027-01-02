@@ -53,18 +53,20 @@ def read_sumo(seed):
                                             float(el.get("speed", "0")) * float(el.get("sampledSeconds", "0")),
                                             float(el.get("waitingTime", "0")))
             el.clear()
-    wall = float(open(os.path.join(d, "wall.txt")).read())
+    with open(os.path.join(d, "wall.txt")) as f:
+        wall = float(f.read())
     return dict(trips=trips, info=info, summary=summary, edges=edges, wall=wall)
 
 
-def read_psim(seed):
-    d = os.path.join(WORK, "P%d" % seed)
+def read_psim(seed, work=WORK):
+    d = os.path.join(work, "P%d" % seed)
     trips = {}
     with open(os.path.join(d, "tripinfo.csv")) as f:
         for r in csv.DictReader(f):
             trips[r["id"]] = dict(bus=not r["id"].replace(".", "").isdigit() and "." in r["id"],
                                   depart=float(r["depart"]), **{k: float(r[k]) for k in TRIP_KEYS})
-    s = dict(l.split() for l in open(os.path.join(d, "summary.txt")) if len(l.split()) == 2)
+    with open(os.path.join(d, "summary.txt")) as f:
+        s = dict(l.split() for l in f if len(l.split()) == 2)
     info = dict(teleports=int(s["teleported"]), teleJam=int(s["teleJam"]), teleYield=int(s["teleYield"]),
                 teleWrongLane=int(s["teleWrongLane"]), inserted=int(s["inserted"]))
     summary = []
@@ -77,7 +79,9 @@ def read_psim(seed):
         for r in csv.DictReader(f):
             edges[(float(r["begin"]), r["edge"])] = (int(r["entered"]), float(r["sampledSeconds"]),
                                                     float(r["travelledDistance"]), float(r["waitingTime"]))
-    return dict(trips=trips, info=info, summary=summary, edges=edges, wall=float(s["wall"]))
+    with open(os.path.join(d, "wall.txt")) as f:
+        wall = float(f.read())
+    return dict(trips=trips, info=info, summary=summary, edges=edges, wall=wall, engineWall=float(s["wall"]))
 
 
 def trip_stats(trips, bus):
@@ -103,7 +107,7 @@ def hourly(summary, key):
 
 
 def edge_table(edges, min_entered):
-    """(hour, edge) -> (entered, mean speed) for edge-hours with traffic."""
+    """(hour, edge) -> (entered, mean speed, mean waiting vehicle count)."""
     out = {}
     for key, (entered, sampled, dist, wait) in edges.items():
         if sampled > 0 or entered > 0:
@@ -186,8 +190,10 @@ def main():
     a = ap.parse_args()
     S = [read_sumo(int(x)) for x in a.sumo.split(",")]
     P = [read_psim(int(x)) for x in a.psim.split(",")]
-    report = {}
-    print("wall time: SUMO %s s, psim2 %s s" % (", ".join("%.0f" % s["wall"] for s in S), ", ".join("%.0f" % p["wall"] for p in P)))
+    report = {"wallSeconds": {"sumo": [s["wall"] for s in S], "psim": [p["wall"] for p in P]},
+              "psimEngineSeconds": [p["engineWall"] for p in P]}
+    print("process wall time: SUMO %s s, psim2 %s s" % (", ".join("%.0f" % s["wall"] for s in S), ", ".join("%.0f" % p["wall"] for p in P)))
+    print("psim2 internal simulation time (wall seconds)", report["psimEngineSeconds"])
     print("vehicles and teleports (mean ± sd over seeds; z = difference / its standard error)")
     for k in ("inserted", "teleports", "teleJam", "teleYield", "teleWrongLane"):
         print(fmt_row(k, [s["info"][k] for s in S], [p["info"][k] for p in P]))

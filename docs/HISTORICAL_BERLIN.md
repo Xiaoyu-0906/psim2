@@ -26,7 +26,12 @@ SUMO matches SUMO's own seed-to-seed RMS:
 |---|---:|---:|---:|---:|
 | Flow, `entered` (mean 178.32) | 2.358 | 2.404 | 2.400 | -0.001 |
 | Mean speed (mean 8.28 m/s) | 0.367 | 0.363 | 0.363 | +0.001 |
-| Waiting time (mean 0.11 s) | 0.050 | 0.052 | 0.050 | -0.000 |
+| Mean number of waiting vehicles (mean 0.11) | 0.050 | 0.052 | 0.050 | -0.000 |
+
+Each edge-hour divides accumulated waiting vehicle-seconds by 3,600 seconds.
+The previous label gave the wrong unit. These historical quantities have
+not been recomputed. Current timing comparisons use process wall time for
+both engines and show the psim2 internal timer separately.
 
 For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
 SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
