@@ -110,6 +110,7 @@ jobs:
           cmp "$out/tripinfo.csv" "$out/parallel/tripinfo.csv"
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_runtime_edits.py -v
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_live_batches.py -v
+          PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_transfer_routing.py -v ParallelTransfers
           PSIM2_BIN="$PWD/psim2/psim2-tsan" python3 tests/test_ordered_workers.py -v OrderedWorkers.test_walkers_do_not_serialize_distant_lanes
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=thread tests/fcd_queue.cpp -o "$RUNNER_TEMP/fcd_queue-tsan"
           "$RUNNER_TEMP/fcd_queue-tsan"

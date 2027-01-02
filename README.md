@@ -337,6 +337,8 @@ For paired SUMO observations run `python tests/test_city_reference.py -v`.
 For a live closure and reopening run `python tests/test_live_reference.py -v`.
 This checks the stock simulator and the parallel engine at the same edit
 times, including a routed vehicle that has yet to enter the road.
+Run `python tests/test_transfer_routing.py -v` to exercise a route update
+while a vehicle is temporarily off the road after a gridlock timeout.
 For a separate stochastic comparison run `python -m tools.city_compare --out work/city-runs`
 with a new output path. This uses 20 SUMO runs, 20 ordinary parallel
 runs with independent seeds and 20 ordered diagnostics. Use `--confirm`

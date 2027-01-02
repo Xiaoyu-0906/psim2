@@ -777,6 +777,14 @@ priority weights, rail and parking. The engine may return a rejection to
 protect these dependencies. A regular traffic jam can still trigger the
 configured SUMO timeout.
 
+An ordinary road vehicle in a gridlock transfer retains a virtual route
+edge. A due routing device may therefore choose a different downstream
+turn before insertion. The regular lane-choice and gap checks decide
+whether the vehicle can return. Do not restart the route clock at the
+timeout. Parking, prescribed jumps, trains and construction transfers
+with no current lane keep their separate handling. See the
+[paired transfer and checkpoint regression](../tests/test_transfer_routing.py).
+
 ### Checking live permissions
 
 Use `restoreLaneOverrides` to restore the previous masks. In the

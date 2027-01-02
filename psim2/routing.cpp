@@ -1567,7 +1567,13 @@ void Sim::periodicReroutes() {
         rerouteQueue.push_back({x.rerouteNext, ev.second});
         std::push_heap(rerouteQueue.begin(), rerouteQueue.end(), later);
         if (netUpdates && netUpdates->live.enabled && netUpdates->waiting.count(ev.second)) continue;
-        if (isStopped(ev.second) || x.status != VehStatus::RUNNING) {
+        // A congestion transfer still has a virtual lane and a current
+        // route edge. Its periodic choice determines which lane can admit
+        // it on this step. Construction holds have no such lane, and a
+        // scheduled jump must retain its prescribed destination.
+        const bool virtualRoad = x.status == VehStatus::TELEPORTING && !x.jumping &&
+                                 kin[ev.second].lane >= 0 && !isRailway(x.vclass);
+        if (isStopped(ev.second) || (x.status != VehStatus::RUNNING && !virtualRoad)) {
             x.rerouteAfterStop = x.status == VehStatus::RUNNING;
         } else {
             due.push_back(ev.second);

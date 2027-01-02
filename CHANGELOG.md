@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep ordinary road routing devices on their periodic clock during a congestion teleport. A legal new continuation can permit reentry on a different lane. Keep planned jumps, parking and construction holds separate.
 - Repair a severed walking leg from a surviving sidewalk. Hold an active or upcoming walk until a later road or permission edit restores a route. Protect occupied crossings and preserve the boarding destination. Native payload 17 adds a sparse list of waiting stages, directions and missing terminal road names. Other live saves still use payload 16.
 - Rebind intact pedestrian access lanes at roadside stops, including a passenger already transferring between the footway and platform. Preserve mandatory stops and reject moving their entrances.
 - Use an optional reverse index for live permission edits. `--psim2.access-check verify` compares the affected slots, route sharing and deferrals with an exhaustive scan. `getRoadWorkState(includeAccess=True)` reports the last check separately from checkpoint state.
