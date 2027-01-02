@@ -125,6 +125,7 @@ struct AccessSample {
     size_t slots = 0, inspected = 0, repairs = 0, deferred = 0;
     bool indexed = false, verified = false;
     size_t separated = 0;  // repair searches ruled out by the directed graph
+    size_t bounded = 0;    // individual forward searches with a shared cost bound
 };
 
 struct NetworkUpdates : NetworkHistory {

@@ -1,6 +1,7 @@
 // Check both halves of a junction registration at a live publication boundary.
 // The public grid supplies real requests and lane changes, without private inputs.
 #include "net_update.hpp"
+#include "road_batch.hpp"
 #include "state.hpp"
 
 #include <algorithm>
@@ -164,6 +165,45 @@ void checkRoutingDeadlines() {
     sim.finishRun();
 }
 
+// Common destination, different speeds and multiple internal turns.
+// Compare the exact forward predecessor chains, including unreachable
+// starts and ties. The detached edge has no connection to the grid.
+void checkSharedDestination() {
+    ps::Options opt;
+    opt.embedded = opt.sumoMode = true;
+    opt.rerouteProb = 1;
+    opt.threads = 6;
+    opt.parallelMinVehicles = 0;
+    ps::Sim sim(opt);
+    sim.load("initial.psim2");
+    sim.beginRun();
+    const int goal = sim.net.edgeIdx.at("B1C1");
+    struct Query { int from; ps::Sim::RouteProfile profile; std::vector<int> path; };
+    std::vector<Query> queries;
+    for (int e = 0; e < int(sim.net.edges.size()); ++e) {
+        if (e == goal || !sim.net.edges[e].isNormal()) continue;
+        for (int k = 0; k < 12; ++k) {
+            auto p = sim.routingProfile(0);
+            p.mode = 0;
+            p.speedFactor = .5 + .125 * k;
+            p.maxSpeed = (k % 2 ? 11. : 17.);
+            queries.push_back({e, p, {}});
+        }
+    }
+    ps::RoadBatch jobs;
+    for (auto& query : queries) jobs.add(sim, query.from, goal, query.profile, true, query.path);
+    const auto bounded = jobs.runRepairs(sim, sim.pool);
+    require(bounded >= 64 && bounded < queries.size(), "expected bounded and disconnected requests");
+    ps::Sim::RouteWS ws;
+    ws.staticEffort = true;
+    for (const auto& q : queries) {
+        std::vector<int> expected;
+        sim.routeCompute(q.from, goal, q.profile, expected, ws);
+        require(q.path == expected, "shared destination changed the chosen path");
+    }
+    sim.finishRun();
+}
+
 void checkActivationOrder() {
     ps::Options options;
     options.embedded = true;
@@ -317,6 +357,7 @@ int main(int argc, char** argv) try {
     checkRouting(12, 0);
     checkRouting(12, 0.25);
     checkRoutingDeadlines();
+    checkSharedDestination();
     ps::Options opt;
     opt.embedded = opt.sumoMode = true;
     opt.threads = 4;

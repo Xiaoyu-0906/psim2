@@ -114,6 +114,7 @@ std::string roadWorkState(const Sim& s, bool roads, bool diagnostics) {
                 << ",\"indexed\":" << (a.indexed ? "true" : "false")
                 << ",\"verified\":" << (a.verified ? "true" : "false");
             if (a.separated) out << ",\"separated\":" << a.separated;
+            if (a.bounded) out << ",\"bounded\":" << a.bounded;
             out << '}';
         }
     }
@@ -717,9 +718,12 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             }
             trees.add(s, job.source, job.destination, driver, !x.routingDevice, job.result);
         }
-        trees.run(s, workers);
+        const auto bounded = trees.runRepairs(s, workers);
         if (plan) plan->sharedSearches += jobs.size() - individual.size() - separated - trees.size();
-        else s.netUpdates->lastAccess.separated = separated;
+        else {
+            s.netUpdates->lastAccess.separated = separated;
+            s.netUpdates->lastAccess.bounded = bounded;
+        }
     }
     workers.parallel_for(int(group ? individual.size() : jobs.size()), [&](int slot) {
         const int i = group ? individual[slot] : slot;

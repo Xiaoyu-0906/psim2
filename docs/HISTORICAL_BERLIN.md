@@ -36,7 +36,7 @@ both engines and show the psim2 internal timer separately.
 For individual cars (357,670 matched by ID), trip duration RMS is 57.7 s across
 SUMO–SUMO, psim2–psim2, and psim2–SUMO (mean bias +0.07 s).
 
-These three runs describe an older build. The current version was compared
+These three runs describe an older build. A later build was compared
 with the same SUMO runs on 2026-12-22 (seeds 1–3, 49,107 edge-hours): the RMS
 difference between psim2 and SUMO was 2.422 vehicles per hour in flow and
 0.365 m/s in mean speed, against 2.357 and 0.367 between two SUMO runs. For

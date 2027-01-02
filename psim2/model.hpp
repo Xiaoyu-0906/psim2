@@ -1902,8 +1902,14 @@ public:
     bool loadedTravelTime(int e, double t, double& value) const;  // MSEdgeWeightsStorage::retrieveExistingTravelTime
     bool routeCompute(int from, int to, const RouteProfile& driver, std::vector<int>& into, RouteWS& ws) const;
     struct RoadTarget { int edge; std::vector<int>* path; };
+    // Lower bounds are advisory. The actual search still uses the
+    // driver's original costs, tie order and predecessor chain.
+    struct RoadBound {
+        const std::vector<Time>& minimumMs;
+        double scale, ceiling;
+    };
     bool roadTree(int from, const RouteProfile& driver, RouteWS& ws,
-                  const RoadTarget* targets, size_t count) const;
+                  const RoadTarget* targets, size_t count, const RoadBound* bound = nullptr) const;
     bool routeComputePos(int from, double fromPos, int to, double toPos, const RouteProfile& driver,
                          std::vector<int>& into, RouteWS& ws) const;
     double routeCosts(const std::vector<int>& edges, const RouteProfile& driver, const RouteWS& ws) const;

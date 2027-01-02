@@ -212,6 +212,43 @@ def isolated_destination(api, check, mode, workers, size):
         api.close()
 
 
+def shared_goal(api, check, mode, workers):
+    # At low speed factors the fast branch B wins. Once both branches
+    # hit the vehicle's speed cap, the shorter C wins. An approximate
+    # reverse path must never replace the individual forward decisions.
+    graph = ET.fromstring(roads("open"))
+    graph.find("edge[@id='C']/lane").attrib.update(length="80", speed="7")
+    ET.ElementTree(graph).write("alternatives.xml")
+    n = 96
+    types = [f'<vType id="t{i}" speedFactor="{.6+i/80}" speedDev="0" maxSpeed="11" sigma="0"/>'
+             for i in range(n)]
+    cars = [f'<vehicle id="v{i}" type="t{i}" depart="40"><route edges="A B D"/></vehicle>' for i in range(n)]
+    Path("drivers.xml").write_text("<routes>" + "".join(types + cars) + "</routes>")
+    api.start(["sumo", "-n", "alternatives.xml", "-r", "drivers.xml", "--threads", str(workers),
+               "--route-steps", "0", "--psim2.access-check", mode, "--no-step-log"])
+    try:
+        check.assertEqual(api.publishNetwork("alternatives.xml", live=True, expectedRevision=0)["status"], "published")
+        mask = {"B_0": ["bus"], "C_0": ["bus"]}
+        check.assertEqual(api.setLanePermissions(mask, expectedRevision=1)["status"], "published")
+        api.simulationStep()
+        check.assertEqual(len(api.getRoadWorkState()["holds"]), n)
+        check.assertEqual(api.restoreLaneOverrides(list(mask), expectedRevision=2)["status"], "published")
+        api.simulationStep()
+        work = api.getRoadWorkState(includeAccess=True)
+        check.assertEqual(work["lastAccess"]["bounded"], n)
+        check.assertFalse(work["holds"])
+        choices = set()
+        for i in range(n):
+            job = {"id": f"q{i}", "type": f"t{i}", "from": "A", "to": "D"}
+            scalar = api.planRoutes([job], expectedRevision=3)["rows"][0]
+            actual = api.vehicle.getRoute(f"v{i}")
+            check.assertEqual(actual, tuple(scalar["edges"]))
+            choices.add(actual)
+        check.assertEqual(choices, {("A", "B", "D"), ("A", "C", "D")})
+    finally:
+        api.close()
+
+
 @unittest.skipUnless(LIB.is_file(), "requires the psim2 in-process library")
 class LiveAccess(unittest.TestCase):
     def test_sparse_matches_exhaustive(self):
@@ -238,6 +275,7 @@ if __name__ == "__main__":
             libsumo.close()
             chains = [isolated_destination(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]), n)
                       for n in (12, 85)]
+            shared_goal(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]))
             print(normal, loops, *chains)
         finally:
             if libsumo.isLoaded():

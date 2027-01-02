@@ -871,6 +871,24 @@ The check retains at most 64 incoming roads per group and 256 groups per
 batch. A larger set uses the full weighted search. Reopening the street
 creates a fresh batch, so cached negatives cannot delay reconnection.
 
+On reopening a road, many drivers may be able to reach the same destination
+again. Different speed factors and caps can still make their best routes
+different. For a large group of simple static searches, a reverse traversal
+provides a lower bound on remaining cost and one feasible continuation.
+Each driver prices that continuation independently to obtain an upper bound.
+The forward search skips a branch only if its cost so far plus the lower
+bound exceeds that upper bound. It retains the original numerical tie order
+and the original per-edge costs. A failed bounded search retries without
+the bound.
+
+This applies to at most one shared destination and vehicle class per repair
+batch, with at least 64 independent single-target searches. It excludes
+active routing devices, nondefault modes, extra weights, zones, rail, loop
+fallbacks, replacement entrances and mandatory stops. `lastAccess.bounded`
+is present when the batch used this optimization and reports the number
+of eligible searches it bounded. Neither coverage counter represents
+saved travel time.
+
 ### Walking during an edit
 
 For `live=True`, a vehicle turn ban can leave a pedestrian crossing

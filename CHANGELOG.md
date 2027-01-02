@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Avoid repeated city-wide searches when a closure isolates a destination. On reopening, bound eligible forward searches using the shared destination and each driver's own feasible cost. Keep that driver's route choice and arrival accounting.
+
 - Recheck permission changes during both ordinary gridlock transfers and construction reentry. Hold disconnected trips until a legal continuation exists. Retain future lane edits across graph replacement and preserve original route slots when a shared itinerary forks.
 - Schedule each routing device once per weight snapshot, including sub-step periods. Preserve the next deadline, private route ownership and event ordering.
 - Restore disconnected future trips under a new seed, clear removed holds, and protect short-track railway reversals and departure indices.

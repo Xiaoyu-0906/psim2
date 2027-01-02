@@ -583,7 +583,7 @@ bool Sim::routeCompute(int from, int to, const RouteProfile& driver, std::vector
 // visited en route costs only the predecessor walk. Never resume across
 // calls, including on the same graph revision.
 bool Sim::roadTree(int from, const RouteProfile& driver, RouteWS& ws,
-                   const RoadTarget* targets, size_t count) const {
+                   const RoadTarget* targets, size_t count, const RoadBound* bound) const {
     if (!count || routeProhibited(from, driver, ws) ||
             (count == 1 && routeProhibited(targets[0].edge, driver, ws))) return false;
     const int nE = (int)rtViaSucc.size();  // edges and taz connectors
@@ -633,6 +633,8 @@ bool Sim::roadTree(int from, const RouteProfile& driver, RouteWS& ws,
                 const int s = f.first;
                 const double old = ws.effort[s];
                 if (!ws.visited[s] && effort < old) {
+                    if (bound && effort + STEPS2TIME(bound->minimumMs[s]) * bound->scale > bound->ceiling)
+                        continue;
                     ws.effort[s] = effort;
                     ws.prev[s] = m;
                     if (old == UNREACHED) {
@@ -658,6 +660,125 @@ bool Sim::roadTree(int from, const RouteProfile& driver, RouteWS& ws,
         found = true;
     }
     return found;
+}
+
+// Many road-work holds can resume at once with a common destination
+// but different speed factors. A single reverse tree supplies bounds
+// only. A driver can and often does take a different forward path.
+size_t RoadBatch::prepareLimits(const Sim& s, Limits& limits) const {
+    constexpr size_t minSearches = 64;
+    constexpr size_t maxRoads = 1u << 20;  // bound transient per-road storage
+    const size_t n = s.net.edges.size();
+    if (groups.size() < minSearches || n > maxRoads || s.rtHaveExtras || !s.loadedWeights.empty() ||
+            !s.tazs.empty() || s.railActive || s.net.haveTransientPermissions ||
+            s.opt.minorPenalty < 0 || s.opt.turnaroundPenalty < 0) return 0;
+
+    // Build at most one tree. Exclude smoothed, time-dependent and
+    // randomized costs, multi-target groups and special route modes.
+    using Sink = std::pair<int, SVCPermissions>;
+    auto eligible = [&](const Group& g) {
+        return g.fixed && g.driver.mode <= 0 && g.targets.size() == 1 && g.driver.speedFactor > 0 &&
+            std::isfinite(g.driver.speedFactor) && std::isfinite(g.driver.maxSpeed) &&
+            g.from != g.targets[0].edge && s.net.edges[g.from].isNormal() &&
+            s.net.edges[g.targets[0].edge].isNormal();
+    };
+    std::map<Sink, size_t> demand;
+    Sink winner{};
+    size_t largest = 0;
+    for (const auto& g : groups) if (eligible(g)) {
+        const Sink key{g.targets[0].edge, g.driver.vclass};
+        const size_t count = ++demand[key];
+        if (count > largest) {
+            largest = count;
+            winner = key;
+        }
+    }
+    if (largest < minSearches) return 0;
+    const int to = winner.first;
+    const SVCPermissions vc = winner.second;
+    auto uses = [&](const Group& g) {
+        return eligible(g) && g.driver.vclass == vc && g.targets[0].edge == to;
+    };
+    Sim::RouteWS ws;
+    ws.staticEffort = true;
+    ws.queryTime = STEPS2TIME(s.now);
+    Sim::RouteProfile optimistic{vc, -1, 0, 0, DMAX, 0};
+    std::vector<char> needed(n, 0);
+    size_t pending = 0;
+    for (const auto& g : groups) if (uses(g)) {
+        optimistic.speedFactor = std::min(optimistic.speedFactor, g.driver.speedFactor);
+        optimistic.maxSpeed = std::max(optimistic.maxSpeed, g.driver.maxSpeed);
+        if (!needed[g.from]) { needed[g.from] = 1; ++pending; }
+    }
+    if (s.routeProhibited(to, optimistic, ws)) return 0;
+
+    // For a driver with factor f, f times the static travel cost is
+    // nondecreasing in f and nonincreasing in the vehicle speed cap.
+    // The smallest f and largest cap therefore give a lower bound after
+    // scaling back by f_min/f. This includes class limits and nonnegative
+    // turn penalties. Round each transition down with a millisecond of
+    // slack to protect floating-point ties. Clip only these bounds.
+    constexpr double day = 86400.;
+    auto& dist = limits.minimumMs;
+    dist.assign(n, TIME_MAX);
+    std::vector<int> next(n, -1);
+    using Entry = std::pair<Time, int>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+    dist[to] = 0;
+    queue.emplace(0, to);
+    Time settled = 0;
+    while (!queue.empty()) {
+        const Time d = queue.top().first;
+        const int edge = queue.top().second;
+        queue.pop();
+        if (dist[edge] != d) continue;
+        settled = d;
+        if (needed[edge] && --pending == 0) break;
+        for (int prev : s.net.edges[edge].predecessors) {
+            if (dist[prev] <= d || s.routeProhibited(prev, optimistic, ws) ||
+                    !s.net.allowedLanes(prev, edge, vc)) continue;
+            const auto& turns = s.rtViaSucc[prev];
+            const auto turn = std::find_if(turns.begin(), turns.end(),
+                                           [&](const auto& item) { return item.first == edge; });
+            if (turn == turns.end()) continue;
+            const double base = s.routingEffort(prev, optimistic, ws);
+            const double cost = s.routeViaEffort(turn->second, optimistic, ws, -1, base);
+            if (!(cost >= 0) || !std::isfinite(cost)) return 0;
+            const auto candidate = d + std::max<Time>(0, TIME2STEPS(std::min(day, cost)) - 1);
+            if (candidate >= dist[prev]) continue;
+            dist[prev] = candidate;
+            next[prev] = edge;
+            queue.emplace(candidate, prev);
+        }
+    }
+    // Tentative distances can still decrease. Cap them at the last
+    // settled value, which is a lower bound for every unsettled vertex.
+    for (auto& value : dist) value = std::min(value, settled);
+    limits.minFactor = optimistic.speedFactor;
+    limits.ceiling.assign(groups.size(), 0.);
+    size_t bounded = 0;
+    std::vector<int> path;
+    for (size_t i = 0; i < groups.size(); ++i) {
+        const auto& g = groups[i];
+        if (!uses(g) || next[g.from] < 0) continue;
+        path.clear();
+        constexpr size_t maxHintLength = 4096;  // bound serial work on very long itineraries
+        int e = g.from;
+        while (e >= 0 && e != to && path.size() < maxHintLength) {
+            path.push_back(e);
+            e = next[e];
+        }
+        if (e != to) continue;
+        path.push_back(to);
+        // Price a known legal route for this driver, including the final
+        // edge. Never substitute it for the forward Dijkstra result.
+        const double cost = s.routeCosts(path, g.driver, ws);
+        if (cost >= 0 && cost < day) {
+            limits.ceiling[i] = cost + STEPS2TIME(1);
+            ++bounded;
+        }
+    }
+    return bounded;
 }
 
 // SUMOAbstractRouter::compute with positions: computeLooped when the target lies behind the start
