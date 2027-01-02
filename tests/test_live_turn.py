@@ -8,6 +8,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from test_measurements import SUMO
+from test_live_roads import roads
 from test_net_updates import LIB, ROOT, car
 from test_network_routing import reference_scene
 
@@ -245,6 +246,76 @@ def braking_and_history(api, case, kind):
         case.assertEqual([s.get("lane") for s in ET.parse("prior-stops.xml").findall("stopinfo")], ["A_0"])
 
 
+def repeated_destination(api, case, permission, reopen, record=False):
+    # The car is committed to A, but only its second visit can finish the
+    # journey. A full graph and a permission overlay have the same effect.
+    full = roads("joined")
+    closed = ET.fromstring(full)
+    closed.find("edge[@id='E']/lane").set("allow", "bus")
+    Path("loop.xml").write_text(full)
+    Path("lap.xml").write_text('<routes><vType id="car" speedDev="0" sigma="0"/>'
+                               + car("lap", "F A E F A", 107, 10) + "</routes>")
+    output = ["--vehroute-output", "lap-routes.xml", "--vehroute-output.last-route"] if record else []
+    api.start(["sumo", "-n", "loop.xml", "-r", "lap.xml", "--step-length", "0.1",
+               "--threads", "6" if permission else "1", "--time-to-teleport", "3",
+               "--psim2.access-check", "verify", "--no-step-log", *output])
+
+    def publish(xml):
+        result = api.publishNetwork(xml, live=True, expectedRevision=api.getNetworkRevision())
+        case.assertEqual(result["status"], "published", result.get("reason"))
+
+    def finish():
+        if permission:
+            result = api.restoreLaneOverrides(["E_0"], expectedRevision=api.getNetworkRevision())
+            case.assertEqual(result["status"], "published")
+        else:
+            publish(full)
+        visited = [first, api.vehicle.getRoadID("lap")]
+        for tick in range(1000):
+            api.simulationStep()
+            if tick == 0:
+                # The frozen prefix belongs to an active journey. The
+                # engine releases it after writing the arrival outputs.
+                live = api.getMobilityFrame(includeRoutes=True)["vehicles"][0]
+                case.assertEqual(live["history"] + live["route"], ["F", "A", "E", "F", "A"])
+            if api.simulation.getArrivedIDList():
+                case.assertEqual(api.simulation.getArrivedIDList(), ("lap",))
+                break
+            road = api.vehicle.getRoadID("lap")
+            if visited[-1] != road:
+                visited.append(road)
+        case.assertEqual(visited, ["F", "A", "E", "F", "A"])
+        case.assertEqual(api.simulation.getMinExpectedNumber(), 0)
+        case.assertEqual(api.getTransferEvents()["events"], [])
+        row = api.getMobilityFrame(includeRoutes=True, includeFinished=True)["vehicles"][0]
+        case.assertEqual((row["state"], row["departedMs"]), ("arrived", 0))
+        case.assertGreater(row["arrivedMs"], reopen * 1000)
+        return row["arrivedMs"]
+
+    try:
+        publish(full)
+        api.simulationStep()
+        first = api.vehicle.getRoadID("lap")
+        case.assertEqual(first, "F")
+        if permission:
+            result = api.setLanePermissions({"E_0": ["bus"]}, expectedRevision=1)
+            case.assertEqual(result["status"], "published")
+        else:
+            publish(ET.tostring(closed, encoding="unicode"))
+        api.simulationStep(reopen)
+        state = api.getMobilityFrame(includeFinished=True)["vehicles"][0]
+        case.assertEqual((state["state"], state["lane"]), ("waiting-road", "A_0"))
+        if record:
+            return finish()
+        api.simulation.saveState("lap.xml.gz")
+        expected = finish()
+        api.simulation.loadState("lap.xml.gz")
+        case.assertEqual(finish(), expected)
+        return expected
+    finally:
+        api.close()
+
+
 @unittest.skipUnless(LIB.is_file() and SUMO, "requires netconvert and the in-process library")
 class LiveTurn(unittest.TestCase):
     def test_detour_and_wait_after_an_unchanged_junction(self):
@@ -265,5 +336,12 @@ if __name__ == "__main__":
         check.assertEqual(stopped_trip(libsumo, check, False), stopped_trip(libsumo, check, True))
         for variant in ("braking", "past", "stop"):
             braking_and_history(libsumo, check, variant)
+        for reopen in (10, 30):
+            reference = repeated_destination(libsumo, check, False, reopen)
+            check.assertEqual(repeated_destination(libsumo, check, True, reopen), reference)
+            check.assertEqual(repeated_destination(libsumo, check, True, reopen, record=True), reference)
+            completed = ET.parse("lap-routes.xml").findall("vehicle")
+            check.assertEqual([v.get("id") for v in completed], ["lap"])
+            check.assertEqual(completed[0].find("route").get("edges").split(), ["F", "A", "E", "F", "A"])
     else:
         unittest.main()

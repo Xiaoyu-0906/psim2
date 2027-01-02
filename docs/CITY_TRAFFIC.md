@@ -145,6 +145,7 @@ if city.routes_current(batch):
 - `getMobilityClock()` 快速读取 `timeMs`、`revision`、`epoch`。换图按版本丢弃旧几何，读档或重启按代次丢弃旧消息。
 - `getMobilityFrame()` 默认返回活动车辆和人员。`includeRoutes=True` 附加路线，`includePending=True` 加入预约及待发请求，`includeFinished=True` 加入已完成的历史对象。后两项会增加遍历和传输量。
 - `pose` 包含当前道路、XYZ、导航角、速度和沿道路的位置。高程来自车道几何，不可见对象返回 `null`。车辆的 `history` 是由于路网变更而冻结的前缀，`route` 是当前可寻址的行程，`routeIndex` 指向该数组。`waiting-road` 时末端可能尚未连通，不能把未连通的两点直接画成可通行线段。
+- 行程完成时，引擎在写出行程文件后释放冻结前缀。若要保存完整轨迹，可在运行中保留 `history` 和 `route`，或使用 `--vehroute-output` 保存路线。`includeFinished=True` 可核对最终状态和到达时刻，完成后再查这一帧可能只剩路线后缀。环形任务可能多次经过同一路段，不能用第一次经过终点边代替到达事件。见[路口与环线回归](../tests/test_live_turn.py)。
 - 乘客进入 `riding` 后，`vehicle` 指向实际乘坐的车辆。可以只显示车身，同时用人数更新拥挤度。`waiting-transit` 表示正在等车。`walking`、`transferring` 和 `waiting` 分别表示步行、站点接入和停留。活动帧还可以读取已有 SUMO 文件中的多阶段计划。
 - 高频车辆姿态继续用 `getVehicleFrameBytes`，道路几何用 `getLaneGeometry`。只有 `epoch`、车辆槽、`segment` 都连续时才能插值。`relocating` 期间隐藏旧车身，重入后直接用新位置。`getRoadWorkState(includeRoads=True)` 可查询等待原因及稳定道路键。
 - 入口表、未送入引擎的队列、正在编译的草稿由宿主拥有。读档后重建相匹配的宿主状态。旧队列会检测代次变化，避免覆盖读档后的世界。已受理任务与在途对象由引擎存档。

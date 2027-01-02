@@ -300,6 +300,13 @@ bool onCommittedTurn(const Sim& s, int v) {
     if (!x.stops.empty() && x.stops.front().routeIdx == x.routeIdx) return false;
     return s.isInternal(s.kin[v].lane) || servesExit(s.net, s.kin[v].lane, s.routeEdge(v, 1), x.vclass);
 }
+
+// The first visit to the destination can be the already chosen exit.
+// Both publication paths must preserve a later return to that road.
+bool needsReturn(const std::vector<int>& route, int current, bool committed) {
+    const size_t origin = size_t(current) + size_t(committed);
+    return origin + 1 < route.size() && route[origin] == route.back();
+}
 }  // namespace
 
 void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
@@ -409,9 +416,7 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
             trip.junction.clear();
         }
         trip.destination = goal;
-        if (!held) trip.requireReturn = committedExit >= 0
-            ? committedExit == target && size_t(at + 2) < path.size()
-            : first == goal && size_t(at + 1) < path.size();
+        if (!held) trip.requireReturn = needsReturn(path, at, committedExit >= 0);
         if (displaced) {
             evacuate(old, p, v, trip);
             trip.downstream = old.net.edges.at(path.at(at)).to;
@@ -891,8 +896,9 @@ void resumeLiveTraffic(Sim& s) {
         if (!trip.offRoad && (x.status == VehStatus::RUNNING || !state.waiting.count(v)))
             trip.origin = s.net.edges.at(s.curEdge(v)).id;
         if (!trip.offRoad && !state.waiting.count(v)) {
-            trip.destination = s.net.edges.at(s.routes.at(x.route).back()).id;
-            trip.requireReturn = trip.origin == trip.destination && !s.onLastEdge(v);
+            const auto& route = s.routes.at(x.route);
+            trip.destination = s.net.edges.at(route.back()).id;
+            trip.requireReturn = needsReturn(route, x.routeIdx, onCommittedTurn(s, v));
         }
         if (work.shared[i]) {
             s.routes.push_back(s.routes.at(x.route));

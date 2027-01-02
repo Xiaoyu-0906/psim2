@@ -749,6 +749,10 @@ road that really does remove the position occupied by a waiting car.
 Removing a road behind the vehicle preserves an intact suffix, including
 a last turn onto the destination and its mandatory stops. An unsuccessful
 retry must not duplicate the approach or shift a stop to another edge.
+For a trip such as `F A E F A` that has already committed to entering A,
+both live permissions and graph publication check for the return trip
+from A. If E is the only way back and it closes, the first visit to A
+cannot finish the trip.
 For a live endpoint trip to a position behind its starting position on
 the same directed road, keep waiting until a real return path exists.
 The ordinary loader retains SUMO's same-edge fallback. A numeric departure
