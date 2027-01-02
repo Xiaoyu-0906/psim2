@@ -860,6 +860,17 @@ attempt and may result in a hold. `inspected` counts the primary scan and
 excludes the second pass in verification mode. Both counters and the
 index are discarded on load. No phase depends on their previous values.
 
+When a closed street cuts the only entrance to a small group of roads,
+simple repair requests can share a reverse reachability check per
+destination and vehicle permission mask. It walks incoming turns of the
+current graph. An origin outside the fully explored set cannot reach that
+destination. A nonzero `lastAccess.separated` counts these independent
+search jobs, after requests with identical costs have been grouped. It
+does not count vehicles. Each vehicle still receives its own hold.
+The check retains at most 64 incoming roads per group and 256 groups per
+batch. A larger set uses the full weighted search. Reopening the street
+creates a fresh batch, so cached negatives cannot delay reconnection.
+
 ### Walking during an edit
 
 For `live=True`, a vehicle turn ban can leave a pedestrian crossing

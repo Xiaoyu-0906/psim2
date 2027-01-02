@@ -112,7 +112,9 @@ std::string roadWorkState(const Sim& s, bool roads, bool diagnostics) {
             out << "{\"timeMs\":" << a.time << ",\"slots\":" << a.slots << ",\"inspected\":" << a.inspected
                 << ",\"repairs\":" << a.repairs << ",\"deferred\":" << a.deferred
                 << ",\"indexed\":" << (a.indexed ? "true" : "false")
-                << ",\"verified\":" << (a.verified ? "true" : "false") << '}';
+                << ",\"verified\":" << (a.verified ? "true" : "false");
+            if (a.separated) out << ",\"separated\":" << a.separated;
+            out << '}';
         }
     }
     if (roads) {
@@ -597,6 +599,55 @@ void projectSplit(const Sim& s, const LiveTrip& trip, int v, std::vector<int>& p
     }
 }
 
+// A closure can isolate a few destination streets from the rest of a
+// large city. Thousands of different drivers may then exhaust the same
+// city-wide forward search. Prove a negative only if a bounded reverse
+// walk has exhausted ALL possible incoming roads. A truncated walk is
+// inconclusive and always uses the ordinary weighted router.
+class IncomingRoads {
+    static constexpr size_t maxEdges = 64;
+    static constexpr size_t maxTargets = 256;
+    using Key = std::tuple<int, SVCPermissions, bool>;
+    std::map<Key, std::vector<int>> byTarget;
+
+    static std::vector<int> collect(const Sim& s, int to, const Sim::RouteProfile& driver) {
+        const bool ignore = driver.ignoreTransient();
+        const auto& permissions = ignore ? s.rtPermOrig : s.rtPerm;
+        const auto vc = driver.vclass;
+        std::vector<int> edges{to};
+        for (size_t i = 0; i < edges.size(); ++i) {
+            const int e = edges[i];
+            // Network::finish records every direct predecessor used by
+            // buildRoutingGraph, plus via edges. Check the same lane
+            // permissions as roadTree. Costs cannot make a missing turn legal.
+            for (int prev : s.net.edges[e].predecessors) {
+                if ((permissions[prev] & vc) != vc || !s.net.allowedLanes(prev, e, vc, ignore) ||
+                        std::find(edges.begin(), edges.end(), prev) != edges.end()) continue;
+                if (edges.size() == maxEdges) return {};
+                edges.push_back(prev);
+            }
+        }
+        std::sort(edges.begin(), edges.end());
+        return edges;
+    }
+
+public:
+    bool separated(const Sim& s, int from, int to, const Sim::RouteProfile& driver) {
+        // This cache lives for one immutable repair batch. The zone
+        // connector graph has additional predecessors outside Network.
+        if (from == to || !s.tazs.empty() || !s.net.edges[from].isNormal() || !s.net.edges[to].isNormal())
+            return false;
+        const Key key{to, driver.vclass, driver.ignoreTransient()};
+        auto it = byTarget.find(key);
+        if (it == byTarget.end()) {
+            if (byTarget.size() == maxTargets) return false;
+            it = byTarget.emplace(key, collect(s, to, driver)).first;
+        }
+        const auto& edges = it->second;
+        return !edges.empty() && !std::binary_search(edges.begin(), edges.end(), from);
+    }
+};
+
 void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
            const std::vector<int>& vehicles, ThreadPool& workers, Prepared* plan) {
     if (vehicles.empty()) return;
@@ -649,6 +700,8 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
     std::vector<int> individual;
     const bool group = jobs.size() >= 8 && s.opt.weightsRandomFactor == 1.;
     if (group) {
+        IncomingRoads incoming;
+        size_t separated = 0;
         for (int i = 0; i < int(jobs.size()); ++i) {
             auto& job = jobs[i];
             const auto& x = s.veh[job.vehicle];
@@ -657,10 +710,16 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
                 individual.push_back(i);
                 continue;
             }
-            trees.add(s, job.source, job.destination, s.routingProfile(job.vehicle), !x.routingDevice, job.result);
+            const auto driver = s.routingProfile(job.vehicle);
+            if (incoming.separated(s, job.source, job.destination, driver)) {
+                ++separated;
+                continue;  // the same empty result and hold as an exhausted roadTree
+            }
+            trees.add(s, job.source, job.destination, driver, !x.routingDevice, job.result);
         }
         trees.run(s, workers);
-        if (plan) plan->sharedSearches += jobs.size() - individual.size() - trees.size();
+        if (plan) plan->sharedSearches += jobs.size() - individual.size() - separated - trees.size();
+        else s.netUpdates->lastAccess.separated = separated;
     }
     workers.parallel_for(int(group ? individual.size() : jobs.size()), [&](int slot) {
         const int i = group ? individual[slot] : slot;

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from test_live_roads import roads
 from test_net_updates import LIB, ROOT, add_side_road
@@ -156,6 +157,61 @@ def repeated(api, check, mode, workers):
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
+def isolated_destination(api, check, mode, workers, size):
+    # P0 -> ... -> Q -> A -> (B or C) -> D. Closing Q cuts off all
+    # outside origins. A vehicle already inside must still detour via C.
+    # A long prefix exercises the bounded reverse search's fallback.
+    graph = ET.fromstring(roads("open"))
+    head = graph.find("junction[@id='w']")
+    head.set("type", "priority")
+    head.set("incLanes", "Q_0")
+    ET.SubElement(head, "request", index="0", response="0", foes="0", cont="0")
+    chain = [f"P{i}" for i in range(size)] + ["Q"]
+    for i, name in enumerate(chain):
+        x = 50 * (i - len(chain))
+        edge = ET.Element("edge", id=name, attrib={"from": f"j{i}", "to": f"j{i+1}" if i < size else "w"})
+        ET.SubElement(edge, "lane", id=name+"_0", index="0", speed="10", length="50", shape=f"{x},0 {x+50},0")
+        graph.insert(i, edge)
+        node = ET.Element("junction", id=f"j{i}", type="priority" if i else "dead_end",
+                          incLanes=chain[i-1]+"_0" if i else "", intLanes="")
+        if i:
+            ET.SubElement(node, "request", index="0", response="0", foes="0", cont="0")
+        graph.insert(list(graph).index(head), node)
+        ET.SubElement(graph, "connection", {"from": name, "to": chain[i+1] if i < size else "A"},
+                      fromLane="0", toLane="0", dir="s", state="M")
+    ET.ElementTree(graph).write("chain.xml")
+    fleet = ['<routes><vType id="car" sigma="0" speedDev="0"/>']
+    for i in range(size + 1):
+        prefix = chain[i:] if i < size else []
+        path = " ".join(prefix + ["A", "B", "D"])
+        fleet.append(f'<vehicle id="v{i}" type="car" depart="120"><route edges="{path}"/></vehicle>')
+    Path("chain-flows.xml").write_text("".join(fleet) + "</routes>")
+    api.start(["sumo", "-n", "chain.xml", "-r", "chain-flows.xml", "--threads", str(workers),
+               "--route-steps", "0", "--psim2.access-check", mode, "--no-step-log"])
+    try:
+        check.assertEqual(api.publishNetwork("chain.xml", live=True, expectedRevision=0)["status"], "published")
+        check.assertEqual(api.setLanePermissions({"Q_0": ["bus"], "B_0": ["bus"]},
+                                                 expectedRevision=1)["status"], "published")
+        api.simulationStep()
+        work = api.getRoadWorkState(includeAccess=True)
+        check.assertEqual(work["lastAccess"]["separated"], size)
+        check.assertEqual({h["id"] for h in work["holds"]}, {f"v{i}" for i in range(size)})
+        check.assertEqual(api.vehicle.getRoute(f"v{size}"), ("A", "C", "D"))
+        check.assertEqual(api.restoreLaneOverrides(["Q_0"], expectedRevision=2)["status"], "published")
+        api.simulationStep()
+        work = api.getRoadWorkState(includeAccess=True)
+        check.assertFalse(work["holds"])
+        check.assertEqual(work["lastAccess"].get("separated", 0), 0)
+        current = api.getMobilityFrame(includePending=True, includeRoutes=True)["vehicles"]
+        check.assertEqual(len(current), size + 1)
+        for row in current:
+            i = int(row["id"][1:])
+            check.assertEqual(row["route"], (chain[i:] if i < size else []) + ["A", "C", "D"])
+        return hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+    finally:
+        api.close()
+
+
 @unittest.skipUnless(LIB.is_file(), "requires the psim2 in-process library")
 class LiveAccess(unittest.TestCase):
     def test_sparse_matches_exhaustive(self):
@@ -179,7 +235,10 @@ if __name__ == "__main__":
             normal = scenario(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]))
             libsumo.close()
             loops = repeated(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]))
-            print(normal, loops)
+            libsumo.close()
+            chains = [isolated_destination(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]), n)
+                      for n in (12, 85)]
+            print(normal, loops, *chains)
         finally:
             if libsumo.isLoaded():
                 libsumo.close()

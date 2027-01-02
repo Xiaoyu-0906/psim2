@@ -124,6 +124,7 @@ struct AccessSample {
     Time time = -1;
     size_t slots = 0, inspected = 0, repairs = 0, deferred = 0;
     bool indexed = false, verified = false;
+    size_t separated = 0;  // repair searches ruled out by the directed graph
 };
 
 struct NetworkUpdates : NetworkHistory {
