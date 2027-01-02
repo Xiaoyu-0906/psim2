@@ -779,6 +779,14 @@ configured SUMO timeout.
 
 ### Checking live permissions
 
+Use `restoreLaneOverrides` to restore the previous masks. In the
+[live SUMO comparison](../tests/test_live_reference.py), the lane
+initially serves all classes. Explicit `["all"]` restores that access
+on the reference side. An empty allow-list left passenger cars excluded
+in the tested SUMO 1.28.0 session. Verify the resulting permissions
+instead of inferring them from an empty list. A scan of active vehicle
+IDs alone can also miss a computed trip waiting to enter the network.
+
 The first live publication establishes the policy even on identical XML.
 Subsequent equivalent graphs and certain static speed-only replacements
 can retain the arrays in place. The owner still compares the candidate,

@@ -2,7 +2,9 @@
 
 From the repository root run python3 -m tools.city_compare --out work/city-runs.
 For a fast two-seed check add --pilot. Use --confirm for a separate fixed
-sample of 160 independent seeds per engine. Never overwrites a run.
+sample of 160 independent seeds per engine. Add --scenario bridges for
+six simultaneous-departure waves across two river crossings. Never
+overwrites a run.
 """
 import argparse
 import hashlib
@@ -42,28 +44,70 @@ def command(args, folder, log, timeout=120):
         raise RuntimeError(f"process returned {proc.returncode}, see {log}")
 
 
-def inputs(out, home):
-    command([home / "bin/netgenerate", "--grid", "--grid.number", 6, "--grid.length", 135,
-             "--default.lanenumber", 2, "--tls.set", "B1,C2,D3,E4", "--no-turnarounds",
-             "--seed", 1441, "-o", "grid.xml"], out, out / "generate.log")
-    # Drop the converter's timestamp comment before hashing the fixture.
-    ET.parse(out / "grid.xml").write(out / "grid.xml", encoding="utf-8")
-    demand = ET.Element("routes")
-    for label, vehicle in (("car", "passenger"), ("freight", "truck")):
-        ET.SubElement(demand, "vType", id=label, vClass=vehicle, sigma="0.35", speedDev="0.06")
+def grid_trips():
     rng = random.Random(73991)
     for i in range(COUNT):
         a, b = rng.randrange(1, 5), rng.randrange(1, 5)
         x, y = chr(65 + a), chr(65 + b)
         start, end = rng.choice(((f"A{a}B{a}", f"E{b}F{b}"), (f"F{a}E{a}", f"B{b}A{b}"),
                                  (f"{x}0{x}1", f"{y}4{y}5"), (f"{x}5{x}4", f"{y}1{y}0")))
+        yield i * .5, start, end
+
+
+def bridge_trips():
+    # Eighty simultaneous route decisions trigger departure batching.
+    # The insertion queue still controls the actual time on the road.
+    rng = random.Random(20270102)
+    for wave in range(6):
+        for start in ("A2B2", "A4B4", "G2F2", "G4F4"):
+            for _ in range(20):
+                row = rng.randrange(7)
+                destination = f"F{row}G{row}" if start.startswith("A") else f"B{row}A{row}"
+                yield 40 * wave, start, destination
+
+
+def seed_pairs(scenario, pilot, confirm):
+    count = 160 if confirm else 2 if pilot else 20
+    if scenario == "bridges":
+        start_a, start_b = (21001, 31001) if confirm else (40001, 41001) if pilot else (11001, 13001)
+    else:
+        start_a, start_b = (5001, 7001) if confirm else (901, 1901)
+    return [(start_a + i, start_b + i) for i in range(count)]
+
+
+def inputs(out, home, scenario="grid"):
+    bridges = scenario == "bridges"
+    if bridges:
+        signals = "B2,B4,D1,D5,F2,F4"
+        detectors = ("D1E1", "E1D1", "D5E5", "E5D5")
+        remove = [f"{a}{row}{b}{row}" for row in (0, 2, 3, 4, 6) for a, b in ("DE", "ED")]
+        params = ["--grid.number", 7, "--grid.length", 120, "--seed", 2648, "--remove-edges.explicit",
+                  ",".join(remove)]
+    else:
+        signals = "B1,C2,D3,E4"
+        detectors = ("B2C2", "C2D2", "C3C2", "D3C3")
+        params = ["--grid.number", 6, "--grid.length", 135, "--seed", 1441]
+    command([home / "bin/netgenerate", "--grid", *params, "--default.lanenumber", 2,
+             "--tls.set", signals, "--no-turnarounds", "-o", "grid.xml"], out, out / "generate.log")
+    # Drop the converter's timestamp comment before hashing the fixture.
+    graph = ET.parse(out / "grid.xml")
+    graph.write(out / "grid.xml", encoding="utf-8")
+    if bridges:
+        across = {e.get("id") for e in graph.iter("edge") if e.get("from") and
+                  {e.get("from")[0], e.get("to")[0]} == {"D", "E"}}
+        if across != set(detectors) or {tl.get("id") for tl in graph.iter("tlLogic")} != set(signals.split(",")):
+            raise ValueError("unexpected river crossing or signal layout")
+    demand = ET.Element("routes")
+    for label, vehicle in (("car", "passenger"), ("freight", "truck")):
+        ET.SubElement(demand, "vType", id=label, vClass=vehicle, sigma="0.35", speedDev="0" if bridges else "0.06")
+    for i, (depart, start, end) in enumerate(bridge_trips() if bridges else grid_trips()):
         ET.SubElement(demand, "trip", id=f"v{i:04d}", type="freight" if i % 12 == 0 else "car",
-                      depart=str(i * .5), departLane="best", departSpeed="avg", to=end, attrib={"from": start})
+                      depart=str(depart), departLane="best", departSpeed="avg", to=end, attrib={"from": start})
     ET.ElementTree(demand).write(out / "demand.xml")
     sensors = ET.Element("additional")
     ET.SubElement(sensors, "edgeData", id="grid", file="edges.xml.gz", period=str(INTERVAL),
                   excludeEmpty="defaults")
-    for road in ("B2C2", "C2D2", "C3C2", "D3C3"):
+    for road in detectors:
         for index in (0, 1):
             lane = f"{road}_{index}"
             ET.SubElement(sensors, "inductionLoop", id=lane, lane=lane, pos="-10", period=str(INTERVAL),
@@ -124,6 +168,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=6)
+    parser.add_argument("--scenario", choices=("grid", "bridges"), default="grid")
     phase = parser.add_mutually_exclusive_group()
     phase.add_argument("--pilot", action="store_true", help="two seeds to test the harness, no equivalence verdict")
     phase.add_argument("--confirm", action="store_true",
@@ -138,11 +183,11 @@ def main():
     version = subprocess.check_output([home / "bin/sumo", "--version"], text=True, timeout=10).splitlines()[0]
     if "1.28.0" not in version:
         raise RuntimeError("the paired reference is pinned to SUMO 1.28.0")
-    count = 160 if args.confirm else 2 if args.pilot else 20
-    start_a, start_b = (5001, 7001) if args.confirm else (901, 1901)
-    schedule = [(start_a + i, start_b + i) for i in range(count)]
+    schedule = seed_pairs(args.scenario, args.pilot, args.confirm)
+    count = len(schedule)
     manifest = dict(version=version, orders=COUNT, threads=args.threads, end=END, pilot=args.pilot,
-                    primary=METRICS, seeds=schedule, inputs=inputs(out, home), launcher=sha(app),
+                    scenario=args.scenario, primary=METRICS, seeds=schedule, inputs=inputs(out, home, args.scenario),
+                    launcher=sha(app),
                     reference=sha(home / "bin/sumo"), confirm=args.confirm)
     binary = app.parents[1] / "psim2/psim2"
     if binary.is_file():

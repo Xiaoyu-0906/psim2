@@ -132,6 +132,8 @@ if city.routes_current(batch):
 
 ## 如何驱动画面
 
+从 TraCI 直接读取的车辆在瞬移期间可能仍有订阅记录，却没有车道，坐标和速度可能是 `INVALID_DOUBLE_VALUE`。这类值是有限浮点数，单用 `isfinite` 无法拦截。跳过缺失车道和无效值，重新出现时建立新的插值起点。使用进程内接口时直接检查 `pose`，并结合会话代次、车辆槽位和连续段号判断是否插值。[实测过程](CITY_RESULTS.md#运行中限行和重开)保留了这类样本出现的条件。
+
 - `getMobilityClock()` 快速读取 `timeMs`、`revision`、`epoch`。换图按版本丢弃旧几何，读档或重启按代次丢弃旧消息。
 - `getMobilityFrame()` 默认返回活动车辆和人员。`includeRoutes=True` 附加路线，`includePending=True` 加入预约及待发请求，`includeFinished=True` 加入已完成的历史对象。后两项会增加遍历和传输量。
 - `pose` 包含当前道路、XYZ、导航角、速度和沿道路的位置。高程来自车道几何，不可见对象返回 `null`。车辆的 `history` 是由于路网变更而冻结的前缀，`route` 是当前可寻址的行程，`routeIndex` 指向该数组。`waiting-road` 时末端可能尚未连通，不能把未连通的两点直接画成可通行线段。

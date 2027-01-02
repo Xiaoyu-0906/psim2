@@ -1,8 +1,27 @@
 # 在用道路、并行寻路和城市接入对照
 
-2026-12-31，Windows 上的 WSL，Eclipse SUMO 1.28.0，Linux x86-64，GCC 13，6 个 psim2 工作线程，仿真以 0.5 秒步长推进。计时试验另外列出步长和线程配置。没有使用外部游戏数据或画面。见[输入输出与试验设计](CITY_OPERATIONS.md#验证和接续)和[试验脚本](../tools/city_compare.py)。
+Windows 上的 WSL，Eclipse SUMO 1.28.0，Linux x86-64，GCC 13，6 个 psim2 工作线程，仿真以 0.5 秒步长推进。计时试验另外列出步长和线程配置。没有使用外部游戏数据或画面。见[输入输出与试验设计](CITY_OPERATIONS.md#验证和接续)和[试验脚本](../tools/city_compare.py)。
+
+## 运行中限行和重开
+
+2027-01-02 的后续实验使用 SUMO 1.28.0 进程和 psim2 六线程有序并行，启用相同随机流。执行 `python3 tests/test_live_reference.py -v` 可复现。测试路网有一条主路 B 和一条较慢的弯曲旁路 C，二者都从 A 通到 D。每次输入 32 个出行需求，间隔 1.6 秒，仿真步长 0.5 秒。第 5 秒将 B 限制为仅公交，第 25 秒恢复通行。
+
+**两边要对齐的操作。** 在第 5 秒有三辆车已上路，还有一辆已经选出 `A B D`，实际发车时间稍晚。原版一侧检查这批已知任务的路线，对已经选中 B 的四辆车调用 `rerouteTraveltime(currentTravelTimes=False)`。psim2 一侧提交一次限行，由 `live=True` 在下一步自动修复，并用 `verify` 对照全量扫描。恢复时原版显式放行 `["all"]`，psim2 释放临时覆盖。两边都读取实际权限确认乘用车可通行。此处比较相同的路权变化和改道目标，原版没有在车辆脚下删除道路。
+
+| 结果 | SUMO | psim2 |
+|---|---:|---:|
+| 五次合计完成 | 160 | 160 |
+| 经主路 B / 旁路 C | 80 / 80 | 80 / 80 |
+| 车辆与时刻组合 | 14,261 | 14,261 |
+| 普通拥堵瞬移 | 0 | 0 |
+
+种子为 11419、12263、12497、12721、13267。逐车核对路径、发车、到达、时长、等待和损失时间，没有差异。以未经 FCD 舍入的订阅数据检查车道、横纵坐标、沿路里程和速度，实测数值的最大绝对差为 0。测试允许数值误差 `1e-6`，另用 FCD 检查时间和 ID 覆盖。该结果限这条走廊、这些随机种子和上述操作。
+
+**保留的失败样本。** 首轮只遍历已上路的车辆，并用空放行名单尝试恢复。在原版实测中，第四辆车未改道，乘用车在恢复命令后仍无权通过 B。种子 11419 下，该车在 113.5 秒开始超时转移，123 秒结束，期间 19 条订阅没有车道且返回无效坐标。轨迹文件没有这些离网位置。分别改变重开指令与改道对象后才定位出两个原因。这也说明画面端需要辨别不可见状态。
 
 ## 相同道路与需求，不同驾驶随机流
+
+2027-01-02 在开发版复跑 2026-12-31 的输入和种子。20 组原版与有序并行配对的五类汇总指标均无差异。独立随机流 160 组的 `runs.json` 与 v0.2 归档逐字节相同。这是原有行为的回归证据，未把复跑数据合并为更多独立样本。
 
 6×6 节点的合成路网，四处信号，480 趟车，420 秒观察窗口。先用 20 个独立运行做比较，再用与前一轮不重合的 160 个随机种子分别运行每个引擎。下表中每轮先算均值或分位数，再按种子取平均。
 
@@ -52,7 +71,10 @@
 ```sh
 python3 -m tools.city_compare --out work/city-runs
 python3 -m tools.city_compare --out work/city-confirm --confirm
+python3 -m tools.city_compare --scenario bridges --out work/bridges
+python3 -m tools.city_compare --scenario bridges --confirm --out work/bridges-confirm
 python3 tests/test_city_reference.py -v
+python3 tests/test_live_reference.py -v
 python3 tests/test_live_roads.py -v
 python3 tests/test_city_context.py -v
 ```

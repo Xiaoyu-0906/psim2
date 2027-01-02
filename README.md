@@ -334,11 +334,17 @@ python tests/rail_regress.py psim2/psim2
 ```
 
 For paired SUMO observations run `python tests/test_city_reference.py -v`.
+For a live closure and reopening run `python tests/test_live_reference.py -v`.
+This checks the stock simulator and the parallel engine at the same edit
+times, including a routed vehicle that has yet to enter the road.
 For a separate stochastic comparison run `python -m tools.city_compare --out work/city-runs`
 with a new output path. This uses 20 SUMO runs, 20 ordinary parallel
 runs with independent seeds and 20 ordered diagnostics. Use `--confirm`
 and a fresh output path for 160 new independent runs per engine. See the
 [comparison protocol](docs/CITY_OPERATIONS.md#验证和接续) before interpreting results.
+Add `--scenario bridges` to either command to test six waves of 80
+simultaneous trips between two districts connected by only two bridges.
+Each workload has its own input files and seed schedule.
 The [observed results](docs/CITY_RESULTS.md) include unfinished trips
 and low-volume road measurements. To exercise repeated construction
 and checkpoint recovery on a POSIX host, build the in-process library
