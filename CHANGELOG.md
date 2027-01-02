@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prepare matching Berlin BeST v2 morning or afternoon inputs with [bestwindow.py](tools/bestwindow.py). Keep the original bus services and stop locations and select cars by departure time.
 - Preserve a required return to the destination after a lane closure. The current turn can already lead onto that road without completing the trip.
 - Reduce network preparation work when a junction has many conflicts or the editor deletes an early road. Keep reciprocal conflict indices, surviving road order, the ordering of new roads and duplicate checks.
 - Keep the exit of a committed turn during a downstream edit. Preserve stop occurrences after a retry and keep vehicles on their final turn when a road behind them disappears.
