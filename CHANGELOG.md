@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce network preparation work when a junction has many conflicts or the editor deletes an early road. Keep reciprocal conflict indices, surviving road order, the ordering of new roads and duplicate checks.
+
 - Keep the exit of a committed turn during a downstream edit. Preserve stop occurrences after a retry and keep vehicles on their final turn when a road behind them disappears.
 - Add and remove independent actuated lights in live mode. Match surviving signals by ID and carry generated loop observations by approach and physical location. Recheck detector occupancy across construction transfers.
 

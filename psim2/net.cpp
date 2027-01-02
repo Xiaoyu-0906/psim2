@@ -1277,7 +1277,7 @@ void Network::setRequestInformation(int linkI, int index, bool hasFoes, bool isC
                 ci2.flag = CONFLICT_SIBLING_CONTINUATION;
                 k.conflicts.push_back(ci2);
                 k.foeLanes.push_back(siblingCont);
-                myRecheck.push_back({linkI, lanes[siblingCont].links.front()});
+                myRecheck.emplace(linkI, lanes[siblingCont].links.front());
             }
         }
         // symmetric conflicts: the link that comes second sets the pointers
@@ -1289,13 +1289,13 @@ void Network::setRequestInformation(int linkI, int index, bool hasFoes, bool isC
                 if (fe.foeLanes[i2] == lane) {
                     k.conflicts[i].foeConflictIndex = i2;
                     fe.conflicts[i2].foeConflictIndex = i;
-                    myRecheck.erase(std::remove(myRecheck.begin(), myRecheck.end(), std::make_pair(foeExit, linkI)), myRecheck.end());
+                    myRecheck.erase({foeExit, linkI});
                     found = i2;
                     break;
                 }
             }
             if (found < 0 && k.conflicts[i].flag != CONFLICT_NO_INTERSECTION) {
-                myRecheck.push_back({linkI, foeExit});
+                myRecheck.emplace(linkI, foeExit);
             }
         }
     }
@@ -1318,8 +1318,6 @@ void Network::setRequestInformation(int linkI, int index, bool hasFoes, bool isC
 
 void Network::recheck() {
     // MSLink::recheckSetRequestInformation (std::set order: by pointer, here by link index)
-    std::sort(myRecheck.begin(), myRecheck.end());
-    myRecheck.erase(std::unique(myRecheck.begin(), myRecheck.end()), myRecheck.end());
     for (const auto& item : myRecheck) {
         Link& link = links[item.first];
         Link& foeExit = links[item.second];

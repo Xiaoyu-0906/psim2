@@ -58,25 +58,34 @@ bool readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
     // surviving road blocks in their LIVE relative order, then append new
     // IDs in lexical order. An unrelated edit must not reschedule traffic
     // just because the candidate writer enumerated its edges differently.
-    // Stream surviving edges in the live order as long as possible. Only
-    // the out-of-order blocks and new roads need storage, as compact raw
-    // lines rather than a heap of individual strings for every lane.
+    // Stream the common prefix. One deletion can defer the whole rest
+    // of a city, but its old ranks are already dense and unique. Only
+    // genuinely new IDs need a lexical sort.
     using Block = std::vector<std::pair<size_t, std::string>>;
-    std::map<std::pair<size_t, std::string>, Block> pending;
+    std::vector<Block> pending;
+    std::map<std::string, Block> added;
     Block* deferred = nullptr;
     size_t next = 0, number = 0;
     bool inEdges = false, done = false;
+    auto edgeField = [](std::string_view tag) {
+        return tag == "ETYPE" || tag == "LANE" || tag == "LIMIT" || tag == "LANEZ" ||
+               tag == "ACCELLANE" || tag == "STOPOFFSET";
+    };
     auto flush = [&] {
         std::vector<std::string> tokens;
         size_t parsed = 0;
-        for (const auto& entry : pending) {
-            for (const auto& [index, line] : entry.second) {
+        auto load = [&](const Block& rows) {
+            for (const auto& [index, line] : rows) {
                 if (cancelled && parsed++ % block == 0 && cancelled()) return false;
                 splitSceneRecord(line, tokens);
                 s.loadRecord(tokens, index);
             }
-        }
+            return true;
+        };
+        for (const auto& rows : pending) if (!rows.empty() && !load(rows)) return false;
+        for (const auto& entry : added) if (!load(entry.second)) return false;
         pending.clear();
+        added.clear();
         deferred = nullptr;
         inEdges = false;
         done = true;
@@ -91,6 +100,12 @@ bool readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
             text->append(line);
             if (!in.eof()) text->push_back('\n');
         }
+        // A deferred lane can contain a long polyline. Tokenize its
+        // fields once when loading the block, keeping its source line.
+        if (deferred && edgeField(sceneTag(line))) {
+            deferred->emplace_back(number, std::move(line));
+            continue;
+        }
         splitSceneRecord(line, fields);
         if (fields.empty() || fields[0][0] == '#') continue;
         const auto& tag = fields[0];
@@ -100,18 +115,23 @@ bool readNetwork(Sim& s, const std::unordered_map<std::string, int>& edgeOrder,
             inEdges = true;
             const auto& id = fields[1];
             const auto it = edgeOrder.find(id);
-            const bool known = it != edgeOrder.end();
-            const auto rank = known ? size_t(it->second) : edgeOrder.size();
-            if (rank < next || (!pending.empty() && pending.count({rank, id})))
-                throw std::runtime_error("duplicate candidate edge " + id);
-            if (known && rank == next) {
-                ++next;
-                deferred = nullptr;
+            if (it == edgeOrder.end()) {
+                auto [entry, unique] = added.try_emplace(id);
+                require(unique, "duplicate candidate edge ", id);
+                deferred = &entry->second;
             } else {
-                deferred = &pending[{rank, id}];
+                const auto rank = size_t(it->second);
+                require(rank >= next && (pending.empty() || pending.at(rank).empty()),
+                        "duplicate candidate edge ", id);
+                if (rank == next) {
+                    ++next;
+                    deferred = nullptr;
+                } else {
+                    if (pending.empty()) pending.resize(edgeOrder.size());
+                    deferred = &pending.at(rank);
+                }
             }
-        } else if (inEdges && tag != "ETYPE" && tag != "LANE" && tag != "LIMIT" && tag != "LANEZ"
-                   && tag != "ACCELLANE" && tag != "STOPOFFSET") {
+        } else if (inEdges && !edgeField(tag)) {
             if (!flush()) return false;
         }
         if (deferred) deferred->emplace_back(number, std::move(line));

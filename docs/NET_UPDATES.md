@@ -593,6 +593,14 @@ The default job only converts XML. `native=True` additionally parses
 the compiled file and builds the static graph and lane-change schedule
 in a detached instance. The owner refreshes permission-dependent checks
 after applying any overlays.
+If a deletion interrupts the original edge order, the reader queues
+surviving records by their old slots and sorts only new IDs. Duplicate
+IDs are rejected in both groups. During conflict construction, unresolved
+directed pairs are kept in link order. Resolving a pair excludes it from
+the final pass without scanning the unresolved movements of other junctions.
+The [native regression](../tests/network_approaches.cpp) reverses the
+surviving edge blocks and compares their conflict indices and geometry.
+
 The owner records the original edge order and class set. On reuse it
 checks those values, the graph revision, the path and the compiled
 bytes. The receipt includes `preloaded: true` on a hit. A single native

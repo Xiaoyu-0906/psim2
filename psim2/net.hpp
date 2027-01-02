@@ -14,6 +14,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -444,7 +445,10 @@ private:
     double computeDistToDivergence(int lane, int sibling, double minDist, bool sameSource) const;
     bool contIntersect(int lane, int foe) const;
     void recheck();
-    std::vector<std::pair<int, int>> myRecheck;
+    // Only unresolved directed conflict pairs need the second pass.
+    // Keep its original lexicographic order without scanning every
+    // unpaired movement in the city when a reverse match arrives.
+    std::set<std::pair<int, int>> myRecheck;
     // allowed lanes per (edge, successor edge, vclass): MSEdge::myAllowedLanes / myAllowed,
     // computed before the simulation (and after edits) so that threads only read them
     friend struct updates::PermissionBatch;

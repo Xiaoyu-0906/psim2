@@ -265,6 +265,68 @@ void checkShapeFields() {
     }
 }
 
+void checkDraftOrder(const ps::Sim& live) {
+    // The live fixture starts with "side". Delete it, reverse all
+    // surviving grid edges and interleave brand new blocks. Even the
+    // internal links and the order of their conflicts must survive.
+    std::ifstream in("without.network");
+    std::string header, tail;
+    std::vector<std::string> blocks;
+    for (std::string row; std::getline(in, row);) {
+        if (row.rfind("EDGE ", 0) == 0) blocks.emplace_back();
+        if (blocks.empty()) header += row + "\n";
+        else if (tail.empty() && (row.rfind("EDGE ", 0) == 0 || row.rfind("LANE ", 0) == 0))
+            blocks.back() += row + "\n";
+        else tail += row + "\n";
+    }
+    require(in.eof() && blocks.size() + 1 == live.net.edges.size() && !tail.empty(), "grid edge blocks");
+    auto extra = [](const std::string& id) {
+        return "EDGE " + id + " normal left right -1 -\n# preserved source line\n"
+               "  LANE " + id + "_0 " + id + " 0 10 20 3.2 8589934591 8589934591 8589934591 0,500;20,500\n";
+    };
+    const auto path = std::filesystem::absolute("ordered.network").string();
+    std::string data = header + extra("new-z");
+    for (auto p = blocks.rbegin(); p != blocks.rend(); ++p) data += *p;
+    data += extra("new-a") + "JUNC left dead_end - -\nJUNC right dead_end new-z_0,new-a_0 -\n" + tail;
+    std::ofstream(path) << data;
+    ps::updates::NetworkDraft draft(live);
+    ps::Sim target(ps::Options{});
+    uint32_t crc = 0;
+    std::string snapshot;
+    require(draft.read(path) && draft.take(live, target, path, crc, &snapshot), "reordered draft failed");
+    require(snapshot == data, "draft did not retain exact input bytes");
+    const auto& n = target.net;
+    for (size_t i = 0; i < blocks.size(); ++i)
+        require(n.edges.at(i).id == live.net.edges[i + 1].id, "survivor order changed");
+    require(n.edges.at(blocks.size()).id == "new-a" && n.edges.back().id == "new-z", "new edge order");
+    require(n.links.size() == live.net.links.size(), "link count changed");
+    size_t conflicts = 0;
+    for (size_t i = 0; i < n.links.size(); ++i) {
+        const auto& a = live.net.links[i];
+        const auto& b = n.links[i];
+        require(a.foeLinks == b.foeLinks && a.conflicts.size() == b.conflicts.size(), "conflict count changed");
+        for (size_t j = 0; j < a.conflicts.size(); ++j) {
+            const auto& x = a.conflicts[j];
+            const auto& y = b.conflicts[j];
+            require(std::tie(x.flag, x.foeConflictIndex, x.conflictSize, x.lengthBehindCrossing) ==
+                    std::tie(y.flag, y.foeConflictIndex, y.conflictSize, y.lengthBehindCrossing), "changed conflict");
+            ++conflicts;
+        }
+    }
+    require(conflicts > 0, "missing junction conflicts in fixture");
+    for (const auto& repeat : {blocks.front(), extra("new-z"), extra("side")}) {
+        std::ofstream(path) << header << repeat << repeat << tail;
+        bool rejected = false;
+        try {
+            ps::updates::NetworkDraft bad(live);
+            bad.read(path);
+        } catch (const std::runtime_error& e) {
+            rejected = std::string(e.what()).find("duplicate candidate edge") != std::string::npos;
+        }
+        require(rejected, "duplicate edge was not rejected");
+    }
+}
+
 void checkCancellation(const ps::Sim& live) {
     // Cancel during a read, before the invalid trailer. A current
     // caller must still see that error. No sleeps or thread timing.
@@ -364,6 +426,7 @@ int main(int argc, char** argv) try {
     ps::Sim sim(opt);
     sim.load("initial.psim2");
     checkCancellation(sim);
+    checkDraftOrder(sim);
     sim.beginRun();
     int crossing = 0, waiting = 0;
     while (!crossing || !waiting) {
