@@ -824,6 +824,8 @@ struct Options {
     bool embedded = false;
     bool interactive() const { return embedded || remotePort != 0; }
     int parallelMinVehicles = 256;
+    enum class AccessCheck { Auto, Full, Indexed, Verify };
+    AccessCheck accessCheck = AccessCheck::Auto;  // execution policy, independent of checkpoint contents
     Time waitingMemory = 100000;
     std::vector<std::string> measurements;
     std::string xmlTripPath, xmlFcdPath, xmlSummaryPath;
@@ -1899,6 +1901,9 @@ public:
     std::vector<std::vector<LoadedWeight>> loadedWeights;
     bool loadedTravelTime(int e, double t, double& value) const;  // MSEdgeWeightsStorage::retrieveExistingTravelTime
     bool routeCompute(int from, int to, const RouteProfile& driver, std::vector<int>& into, RouteWS& ws) const;
+    struct RoadTarget { int edge; std::vector<int>* path; };
+    bool roadTree(int from, const RouteProfile& driver, RouteWS& ws,
+                  const RoadTarget* targets, size_t count) const;
     bool routeComputePos(int from, double fromPos, int to, double toPos, const RouteProfile& driver,
                          std::vector<int>& into, RouteWS& ws) const;
     double routeCosts(const std::vector<int>& edges, const RouteProfile& driver, const RouteWS& ws) const;

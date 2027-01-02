@@ -88,6 +88,8 @@ void writeWalkers(std::ostream& out, const Sim& s) {
         for (size_t i = 0; i < p.plan.size(); ++i) {
             const auto& stage = p.plan[i];
             if (stage.kind == PStage::TRIP && i < size_t(p.step)) continue;
+            if (stage.waitingForPath())
+                throw std::runtime_error("save-state.transportables: disconnected walking plan " + p.id);
             if ((stage.kind != PStage::WALKING && stage.kind != PStage::WAITING &&
                  stage.kind != PStage::WAITING_FOR_DEPART) || stage.destinationStop >= 0)
                 throw std::runtime_error("save-state.transportables: ride, access, unresolved trip or station plan " + p.id);

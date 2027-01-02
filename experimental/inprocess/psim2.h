@@ -85,6 +85,8 @@ const char* psim2_publish_network_flags(const char* path, const char* mapping, l
                                        const char** result) PSIM2_NOEXCEPT;
 /* Owner thread. Returns a borrowed JSON string, as for publication. */
 const char* psim2_road_work_state(int roads, const char** result) PSIM2_NOEXCEPT;
+/* Flags: 1 stable road keys, 2 last access check diagnostics. */
+const char* psim2_road_work_state_ex(int flags, const char** result) PSIM2_NOEXCEPT;
 /* One boundary, one expected revision, independent ordered receipts.
  * Times are simulation milliseconds. Negative one means now or the
  * default position. Arrays and input strings are borrowed for this call.

@@ -461,11 +461,15 @@ extern "C" const char* psim2_mobility_frame(int flags, const char** result) noex
 }
 
 extern "C" const char* psim2_road_work_state(int roads, const char** result) noexcept {
+    return psim2_road_work_state_ex(roads == 0 || roads == 1 ? roads : -1, result);
+}
+
+extern "C" const char* psim2_road_work_state_ex(int flags, const char** result) noexcept {
     return guarded([&] {
         auto& e = episode();
-        if (!result || e.failed || (roads != 0 && roads != 1)) throw std::runtime_error("invalid road status query");
+        if (!result || e.failed || flags < 0 || flags > 3) throw std::runtime_error("invalid road status query");
         if (!e.sim.frameEpoch) e.sim.frameEpoch = ++lastFrameEpoch;
-        e.receipt = ps::updates::roadWorkState(e.sim, roads != 0);
+        e.receipt = ps::updates::roadWorkState(e.sim, flags & 1, flags & 2);
         *result = e.receipt.c_str();
     });
 }

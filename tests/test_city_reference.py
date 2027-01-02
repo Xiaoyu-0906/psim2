@@ -1,6 +1,8 @@
 """Small paired observations with Eclipse SUMO 1.28.0. No downloaded city data."""
+import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,33 @@ def launch(command):
     proc = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=90)
     if proc.returncode:
         raise RuntimeError(proc.stderr[-2200:])
+
+
+def origin_queries(reference):
+    """Run each engine in its own interpreter so their TraCI bindings cannot alias."""
+    rows = json.loads(Path("jobs.json").read_text())
+    if reference:
+        import traci
+        traci.start([str(SUMO), "-n", "roads.xml", "-r", "fleet.xml", "--no-step-log", "--seed", "77"])
+        try:
+            results = []
+            for r in rows:
+                stage = traci.simulation.findRoute(r["from"], r["to"], vType=r["type"],
+                                                   departPos=r["departPos"], arrivalPos=r["arrivalPos"])
+                results.append((stage.edges, stage.travelTime, stage.cost))
+            Path("reference.json").write_text(json.dumps(results))
+        finally:
+            traci.close()
+    else:
+        import libsumo as api
+        api.start(["sumo", "-n", "roads.xml", "-r", "fleet.xml", "--no-step-log", "--seed", "77", "--threads", "6"])
+        try:
+            result = api.publishNetwork("roads.xml", expectedRevision=0, live=True)
+            if result["status"] != "published":
+                raise RuntimeError(result)
+            Path("batch.json").write_text(json.dumps(api.planRoutes(rows, expectedRevision=1)))
+        finally:
+            api.close()
 
 
 def samples(path):
@@ -240,6 +269,44 @@ class CityReference(unittest.TestCase):
                 self.assertIn("No edge found near position", diagnostic)
                 self.assertEqual(actual.stderr.strip().splitlines()[-1], "ValueError: " + diagnostic)
 
+    def test_common_origins_match_find_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            subprocess.run([Path(SUMO).with_name("netgenerate"), "--grid", "--grid.number", "6",
+                            "--grid.length", "135", "--default.lanenumber", "2", "--tls.set", "B1,C2,D3,E4",
+                            "--no-turnarounds", "--seed", "1441", "-o", "roads.xml"],
+                           cwd=d, check=True, timeout=30, stdout=subprocess.DEVNULL)
+            (d / "fleet.xml").write_text('<routes><vType id="car" speedDev="0" sigma="0"/>'
+                                         '<vType id="slow" vClass="truck" maxSpeed="7" speedDev="0"/></routes>')
+            edges = sorted(e.get("id") for e in ET.parse(d / "roads.xml").iter("edge")
+                           if e.get("function", "normal") == "normal")
+            jobs = []
+            for kind in ("car", "slow"):
+                for start in ("D0D1", "A1B1"):
+                    for end in edges:
+                        if end != start:
+                            jobs.append({"id": f"q{len(jobs)}", "from": start, "to": end, "type": kind,
+                                         "departPos": len(jobs) % 18, "arrivalPos": 25 + len(jobs) % 20})
+            random.Random(9340).shuffle(jobs)
+            self.assertEqual(len(jobs), 476)
+            (d / "jobs.json").write_text(json.dumps(jobs))
+            env = dict(os.environ, PSIM2_CACHE_DIR=str(d / "cache"))
+            env.pop("LIBSUMO_AS_TRACI", None)
+            env.pop("LIBTRACI_AS_TRACI", None)
+            for mode in ("sumo", "batch"):
+                if mode == "batch":
+                    env.update(LIBSUMO_AS_TRACI="quiet", PYTHONPATH=str(ROOT / "experimental/inprocess"))
+                p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "origins", mode],
+                                   cwd=d, env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(p.returncode, 0, p.stderr[-1900:])
+            expected = json.loads((d / "reference.json").read_text())
+            batch = json.loads((d / "batch.json").read_text())
+            self.assertEqual((batch["queries"], batch["sharedLegs"]), (476, 472))
+            for request, row, (edges, seconds, cost) in zip(jobs, batch["rows"], expected, strict=True):
+                self.assertEqual((row["id"], row["edges"]), (request["id"], edges))
+                self.assertAlmostEqual(row["costSeconds"], seconds, places=9)
+                self.assertAlmostEqual(row["costSeconds"], cost, places=9)
+
     def test_split_internal_turn_accumulation(self):
         # Two nearly equal paths first meet at B3B4. Grouping the
         # internal costs at D3 changes which of them reaches it first.
@@ -271,7 +338,9 @@ class CityReference(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["compare"]:
+    if sys.argv[1:2] == ["origins"]:
+        origin_queries(sys.argv[2] == "sumo")
+    elif sys.argv[1:2] == ["compare"]:
         if sys.argv[2] == "signals":
             signals(unittest.TestCase())
         else:

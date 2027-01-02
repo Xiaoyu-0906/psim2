@@ -354,7 +354,13 @@ void Sim::writeXmlPersonRoute(int pi) {
                 if (opt.routeExits) times += (i ? " " : "") + (i < stage.exitTimes.size() ? timeText(stage.exitTimes[i]) : "-1");
             }
             attr(out, "edges", edges);
-            destination();
+            // Unfinished SUMO XML can describe the reachable prefix,
+            // not the pending goal. Never place a remote stop or the
+            // target's arrival offset on the last surviving sidewalk.
+            if (stage.waitingForPath()) {
+                const double at = stage.pstate < 0 ? stage.departPos : pstates.at(stage.pstate).edgePos;
+                attr(out, "arrivalPos", number(at));
+            } else destination();
             if (stage.walkingTime > 0) attr(out, "duration", timeText(stage.walkingTime));
             else if (stage.speed > 0) attr(out, "speed", number(stage.speed));
             if (opt.routeLength && !p.container) {

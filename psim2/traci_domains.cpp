@@ -397,9 +397,18 @@ void TraciSession::set(int domain, int var, const std::string& id, Reader& in) {
             edit.target = l;
             s.pendingEdits.push_back(edit);
         };
+        const auto previous = s.pendingEdits.size();
         if (lane) queue(index);
         else for (int l : s.net.edges[index].lanes) queue(l);
-        s.applyEdits();
+        try {
+            s.applyEdits();
+        } catch (const std::runtime_error& e) {
+            // A rejected pedestrian preflight must not remain queued for
+            // the next step. Propagate failures after application as usual.
+            if (s.pendingEdits.size() <= previous) throw;
+            s.pendingEdits.resize(previous);
+            throw Error(e.what());
+        }
         return;
     }
     const int i = lookup(s.net.tlsIdx, id, "Traffic light");

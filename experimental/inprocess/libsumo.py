@@ -78,6 +78,8 @@ _lib.psim2_publish_network_flags.argtypes = _lib.psim2_publish_network_policy.ar
 _lib.psim2_publish_network_flags.restype = ct.c_char_p
 _lib.psim2_road_work_state.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
 _lib.psim2_road_work_state.restype = ct.c_char_p
+_lib.psim2_road_work_state_ex.argtypes = (ct.c_int, ct.POINTER(ct.c_char_p))
+_lib.psim2_road_work_state_ex.restype = ct.c_char_p
 _lib.psim2_vehicle_frame.argtypes = (ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_size_t))
 _lib.psim2_vehicle_frame.restype = ct.c_char_p
 _lib.psim2_vehicle_frame_ex.argtypes = (ct.POINTER(ct.c_double), *_lib.psim2_vehicle_frame.argtypes)
@@ -739,15 +741,17 @@ def getMobilityDetails(snapshot, *, vehicleSlots=(), personSlots=(), includeRout
     return json.loads(result.value)
 
 
-def getRoadWorkState(*, includeRoads=False):
-    """Read waiting trips, reentry totals and optionally the current stable road keys."""
+def getRoadWorkState(*, includeRoads=False, includeAccess=False):
+    """Read holds and reentry totals, with optional road keys and non-persistent scan counters."""
     if not isLoaded():
         raise FatalTraCIError("No active psim2 session")
     _client._socket.check_owner()
     if type(includeRoads) is not bool:
         raise ValueError("includeRoads must be a boolean")
+    if type(includeAccess) is not bool:
+        raise ValueError("includeAccess must be a boolean")
     result = ct.c_char_p()
-    _check(_lib.psim2_road_work_state(includeRoads, ct.byref(result)))
+    _check(_lib.psim2_road_work_state_ex(int(includeRoads) | (int(includeAccess) << 1), ct.byref(result)))
     return json.loads(result.value)
 
 

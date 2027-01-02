@@ -47,6 +47,7 @@ def registry():
             options.append(Option(*line.split("\t")))
     options += [Option("psim2.allow-unsupported", "BOOL", "", "launcher", "false", "psim2"),
                 Option("psim2.net-updates", "FILE", "", "launcher", "", "psim2"),
+                Option("psim2.access-check", "STR", "", "engine", "auto", "psim2"),
                 Option("psim2.lc-color", "BOOL", "", "engine", "false", "psim2", "lc-color"),
                 Option("psim2.ordered-parallel", "BOOL", "", "engine", "false", "psim2", "ordered-parallel"),
                 Option("psim2.grouped-parallel", "BOOL", "", "engine", "false", "psim2", "grouped-parallel"),
@@ -478,6 +479,8 @@ def option_errors(v):
         yield "--end must be at least --begin or -1 for an open-ended run."
     if float(v.get("device.rerouting.adaptation-interval", 0)) < 0:
         yield "Negative value for device.rerouting.adaptation-interval!"
+    if v.get("psim2.access-check", "auto") not in ("auto", "full", "indexed", "verify"):
+        yield "--psim2.access-check expects auto, full, indexed or verify"
     schedules = ("psim2.lc-color", "psim2.sumo-order", "psim2.ordered-parallel", "psim2.grouped-parallel")
     if sum(v.get(name) == "true" for name in schedules) > 1:
         yield "conflicting lane change schedules: choose one of " + ", ".join("--" + name for name in schedules)

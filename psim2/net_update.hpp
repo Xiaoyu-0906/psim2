@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <zlib.h>
 
 namespace ps {
@@ -86,6 +87,9 @@ struct LiveTraffic {
     std::map<std::string, uint8_t> retiredStreams;
     std::vector<SignalProgram> programs;  // input programs, independent of client overrides
     std::map<int, LiveTrip> trips;
+    // Only a terminal walk without a mandatory stop may wait for an
+    // absent destination. Its ID outlives the compact edge slot.
+    std::map<int, std::string> missingWalkGoals;
     // Template slots stay reserved while a road in the template is absent.
     std::map<int, std::pair<std::string, std::vector<std::string>>> dormant;
 };
@@ -115,9 +119,20 @@ struct NetworkHistory {
     LiveTraffic live;
 };
 
+struct AccessIndex;
+struct AccessSample {
+    Time time = -1;
+    size_t slots = 0, inspected = 0, repairs = 0, deferred = 0;
+    bool indexed = false, verified = false;
+};
+
 struct NetworkUpdates : NetworkHistory {
     std::ofstream receipts;
     std::string frameEvents;  // writer state for the last committed edit
+    // Rebuilt after a graph swap or rewind, never part of logical state.
+    std::shared_ptr<AccessIndex> access;
+    AccessSample lastAccess;
+    bool accessTooLarge = false;
 };
 
 namespace updates {
@@ -160,6 +175,27 @@ private:
     std::string source, bytes;
 };
 
+// Stable-ID bindings used by both occupancy and walking migration. Missing
+// roads and unmapped lanes remain -1 until their owner resolves or rejects them.
+struct RoadBinding {
+    RoadBinding(const Network& prior, Network& target) : old(prior), net(target), stable(old.edges.size(), true) {}
+    const Network& old;
+    Network& net;
+    std::vector<int> edges, lanes;
+    std::vector<char> stable;  // old road and both incident junctions survived
+    int lane(int i) const {
+        if (i < 0) return i;
+        if (lanes.at(i) < 0)
+            throw std::runtime_error("no replacement for occupied or referenced lane " + old.lanes[i].id);
+        return lanes[i];
+    }
+    int edge(int i) const {
+        if (edges.at(i) < 0)
+            throw std::runtime_error("removed edge still referenced by demand: " + old.edges[i].id);
+        return edges[i];
+    }
+};
+
 struct Prepared {
     Prepared(const Sim& live, bool includeDetails);
     const bool detailed;
@@ -175,10 +211,13 @@ struct Prepared {
     bool liveRoads = false;
     bool keepSpeedHistory = false;
     LiveTraffic traffic;
+    std::shared_ptr<AccessIndex> retiredAccess;
     std::set<int> evacuate;
     std::vector<int> changedJourneys;
     std::set<std::string> retiredOverrides;
-    size_t searches = 0, blocked = 0, roaming = 0;
+    size_t searches = 0, sharedSearches = 0, blocked = 0, roaming = 0;
+    size_t walkSearches = 0, walkDetours = 0, walkHolds = 0, walkResumed = 0;
+    size_t walkShared = 0, walkSeparated = 0;
     bool preloaded = false;
     std::vector<int> frameBreaks;  // stable slots, only for the extended FCD sidecar
     ConstructionContacts contacts;
@@ -191,6 +230,7 @@ struct Prepared {
     std::map<int, std::vector<int>> removedAhead;
     void prepare(const Sim& live, const NetworkRequest& request, ThreadPool& workers, NetworkDraft* draft = nullptr);
     void observeNewSlots(const Sim& live);
+    void commitPeople(Sim& live) noexcept;
     void commit(Sim& live, NetworkUpdates& state) noexcept;
     bool matches(const Sim& live, const NetworkRequest& request) const;
     bool reusable() const { return !previewText.empty(); }
@@ -205,6 +245,8 @@ private:
 // Invalidate before a mutating command. Newly observed slots must
 // also have their projection recorded in the retained plan.
 using Preview = std::unique_ptr<Prepared>;
+void preservePeople(const Sim& live, Prepared& plan, const RoadBinding& binding, ThreadPool& workers);
+Preview stageWalkingPermissions(Sim& live, const std::vector<std::pair<int, SVCPermissions>>& changes);
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
                     NetworkDraft* draft = nullptr, Preview* retired = nullptr, bool listJourneys = true);
 
@@ -217,10 +259,17 @@ Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute = false);
 void stageLiveRoads(const Sim& live, Prepared& plan, const std::vector<int>& edges,
                     const std::vector<int>& lanes, const std::vector<char>& stable);
 void routeLiveTraffic(Prepared& plan, ThreadPool& workers);
+void notePermission(NetworkUpdates& state, int edge) noexcept;
+void noteRoute(const Sim& s, int v) noexcept;
+struct AccessRepairs {
+    std::vector<int> vehicles;
+    std::vector<char> shared;
+};
+AccessRepairs checkAccess(Sim& s);
 void resumeLiveTraffic(Sim& s);
 void waitForRoute(Sim& s, int v);
 void reenterRoads(Sim& s, const std::vector<int>& arrivals, std::vector<int>& keep);
-std::string roadWorkState(const Sim& s, bool roads);
+std::string roadWorkState(const Sim& s, bool roads, bool diagnostics = false);
 const LiveTrip* liveTrip(const Sim& s, int v);
 Time jamWaiting(const Sim& s, int v, bool afterMove = false);
 void validateLiveTraffic(const Sim& s);

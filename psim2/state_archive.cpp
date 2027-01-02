@@ -56,8 +56,68 @@ constexpr uint32_t offsetRevision = 13;
 constexpr uint32_t shapeRevision = 14;
 constexpr uint32_t groupRevision = 15;
 constexpr uint32_t liveRoadRevision = 16;
+constexpr uint32_t waitingWalkRevision = 17;
+
+bool hasWaitingWalk(const Sim& s) {
+    for (const auto& p : s.persons) for (const auto& leg : p.plan)
+        if (leg.waitingForPath()) return true;
+    return false;
+}
+
+// Keep the complete v16 record layout for every unaffected scene. The
+// sparse suffix identifies stages, including walks after a scheduled ride.
+void waitingWalks(Codec& a, Sim& s) {
+    std::vector<std::pair<std::pair<int, int>, int>> waiting;
+    if (!a.loading()) {
+        for (int i = 0; i < int(s.persons.size()); ++i) {
+            const auto& plan = s.persons[i].plan;
+            for (int j = 0; j < int(plan.size()); ++j)
+                if (plan[j].waitingForPath()) waiting.push_back({{i, j}, plan[j].heldDirection});
+        }
+    }
+    a(waiting);
+    require(!waiting.empty() && s.netUpdates->live.enabled && !s.pedNonInteracting, "invalid waiting walks");
+    std::pair<int, int> last{-1, -1};
+    auto& missing = s.netUpdates->live.missingWalkGoals;
+    size_t retired = 0;
+    for (const auto& [entry, direction] : waiting) {
+        require(direction == PED_FORWARD || direction == PED_BACKWARD, "invalid waiting orientation");
+        const auto [i, j] = entry;
+        require(last < entry && size_t(i) < s.persons.size(), "invalid waiting walker");
+        last = entry;
+        auto& p = s.persons[i];
+        require(!p.terminated && j >= p.step && size_t(j) < p.plan.size(), "invalid waiting stage");
+        auto& leg = p.plan[j];
+        require(leg.kind == PStage::WALKING && leg.currentInternalEdge < 0 && leg.routeStep >= 0 &&
+                leg.route.size() == size_t(leg.routeStep) + 1 &&
+                size_t(leg.route.back()) < s.net.edges.size() && s.net.edges[leg.route.back()].isNormal(),
+                "invalid waiting sidewalk");
+        if (leg.destination == -1) {
+            require(j + 1 == int(p.plan.size()) && leg.destinationStop < 0, "missing intermediate target");
+            std::string name = a.loading() ? std::string{} : missing.at(i);
+            a(name);
+            require(!s.net.edgeIdx.count(name) && s.netUpdates->live.retired.count(name),
+                    "unknown retired walking goal");
+            if (a.loading()) missing.emplace(i, std::move(name));
+            ++retired;
+        } else require(size_t(leg.destination) < s.net.edges.size() &&
+                            s.net.edges.at(leg.destination).isNormal(), "invalid walking goal");
+        if (j == p.step) {
+            require(size_t(leg.pstate) < s.pstates.size(), "missing waiting position");
+            const auto& x = s.pstates[leg.pstate];
+            require(!x.dead && x.person == i && size_t(x.lane) < s.net.lanes.size() &&
+                    s.net.lanes[x.lane].edge == leg.route.back() && x.wap < 0 && x.nli.lane < 0 &&
+                    x.nli.link < 0 && x.speed == 0 && x.speedLat == 0 && x.dir == direction &&
+                    std::isfinite(x.edgePos) && std::isfinite(x.posLat),
+                    "invalid waiting position");
+        } else require(leg.pstate < 0 && leg.routeStep == 0, "waiting walk has already started");
+        if (a.loading()) leg.heldDirection = direction;
+    }
+    require(retired == missing.size(), "unbound retired walking goal");
+}
 
 uint32_t payloadRevision(const Sim& s) {
+    if (s.netUpdates && s.netUpdates->live.enabled && hasWaitingWalk(s)) return waitingWalkRevision;
     if (s.netUpdates && (s.netUpdates->live.enabled ||
             std::any_of(s.netUpdates->requests.begin(), s.netUpdates->requests.end(),
                 [](const NetworkRequest& r) { return r.liveRoads(); }))) return liveRoadRevision;
@@ -224,9 +284,9 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     uint32_t scene = s.sceneCRC;
     a(magic, version, delta, ballistic, scene);
     require(magic == 0x5053494d, "incompatible format");
-    if (version < sceneRevision || version > liveRoadRevision) {
+    if (version < sceneRevision || version > waitingWalkRevision) {
         throw std::runtime_error("state: saved in format " + std::to_string(version) + ", this version of psim2 reads formats " +
-                                 std::to_string(sceneRevision) + " to " + std::to_string(liveRoadRevision));
+                                 std::to_string(sceneRevision) + " to " + std::to_string(waitingWalkRevision));
     }
     // Only grouped runs use the wrapper. The nested revision selects
     // the existing payload for sensors, road history and random draws.
@@ -234,7 +294,7 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
     if (version == groupRevision) {
         version = payloadRevision(s);
         a(version);
-        require((version >= sceneRevision && version <= shapeRevision) || version == liveRoadRevision,
+        require(version >= sceneRevision && version <= waitingWalkRevision && version != groupRevision,
                 "invalid grouped checkpoint payload");
     }
     require(delta == DELTA_T && ballistic == BALLISTIC, "step length or integration method differs");
@@ -361,7 +421,8 @@ void record(Codec& a, Sim& s, const Sim* live = nullptr) {
                         current.scale(lane.length) == lane.lengthGeometryFactor, "invalid reshaped lane " + name);
             }
         }
-        if (version == liveRoadRevision) a(s.rtIdentity, s.netUpdates->live);
+        if (version >= liveRoadRevision) a(s.rtIdentity, s.netUpdates->live);
+        if (version == waitingWalkRevision) waitingWalks(a, s);
         require(payloadRevision(s) == version, "missing construction state");
     }
     if (replay) {
@@ -636,6 +697,9 @@ void commit(Sim& s, Sim& x) noexcept {
         // Update the owning data while retaining the new process's output stream.
         static_assert(std::is_nothrow_move_assignable_v<NetworkHistory>);
         static_cast<NetworkHistory&>(*s.netUpdates) = std::move(static_cast<NetworkHistory&>(*x.netUpdates));
+        s.netUpdates->access.reset();
+        s.netUpdates->lastAccess = {};
+        s.netUpdates->accessTooLarge = false;
     } else {
         s.netUpdates.swap(x.netUpdates);
     }

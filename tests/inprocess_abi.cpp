@@ -253,6 +253,16 @@ void checkRoadWork(const std::string& prefix) {
         uint64_t epoch;
         check(psim2_mobility_clock(&time, &revision, &epoch));
         require(!time && revision == 1 && epoch, "invalid initial clock");
+        check(psim2_road_work_state(0, &result));
+        const std::string originalStatus(result);
+        require(originalStatus.find("lastAccess") == std::string::npos, "default status includes counters");
+        check(psim2_road_work_state_ex(0, &result));
+        require(originalStatus == result, "legacy road status changed");
+        check(psim2_road_work_state_ex(3, &result));
+        require(std::string(result).find("\"lastAccess\":null") != std::string::npos &&
+                std::string(result).find("\"roadKeys\":{") != std::string::npos, "missing road diagnostics");
+        require(psim2_road_work_state(2, &result) && psim2_road_work_state_ex(4, &result) &&
+                psim2_road_work_state_ex(1, nullptr), "accepted invalid road status arguments");
         require(psim2_plan_routes(0, count, trips.data(), &result), "accepted obsolete query");
         check(psim2_plan_routes(1, count, trips.data(), &result));
         require(std::string(result).find("\"queries\":1100") != std::string::npos, "missing route jobs");

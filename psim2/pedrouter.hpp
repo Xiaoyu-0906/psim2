@@ -31,7 +31,12 @@ public:
     void build(const Network& net);
     double walkOppositeFactor = 1;  // --persontrip.walk-opposite-factor (gWeightsWalkOppositeFactor)
     // edges of the route (pedestrian edges only, PedestrianEdge::includeInRoute(true)); empty if none
-    std::vector<int> compute(const Network& net, const Trip& trip) const;
+    std::vector<int> compute(const Network& net, const Trip& trip, bool* startForward = nullptr) const;
+    // Check the directed foot graph, including junction connectors.
+    bool follows(const std::vector<int>& route, size_t first, int direction) const;
+    // A negative test for bulk repairs. Equal components still require a
+    // directed search with the actual endpoint offsets and crossing costs.
+    std::vector<int> components() const;
 
 private:
     enum Kind { PED, DEPART_CONN, ARRIVAL_CONN, WALK_CONN };

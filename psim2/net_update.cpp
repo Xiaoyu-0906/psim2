@@ -200,6 +200,7 @@ Repair repairRoute(Sim& s, int v, int first, bool replacePrivateRoute) {
         x.route = int(s.routes.size()) - 1;
     }
     for (Stop& stop : x.stops) stop.routeIdx = occurrence.at(stop.routeIdx);
+    noteRoute(s, v);
     ++x.nReroutes;
     x.bestLanes.clear();
     x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
@@ -272,6 +273,14 @@ static std::string report(const Sim& s, const NetworkRequest& r, const std::stri
             << ",\"journeyCount\":" << p->changedJourneys.size();
         out << ",\"searches\":" << p->searches << ",\"waiting\":" << p->blocked
             << ",\"circulating\":" << p->roaming << ",\"displaced\":" << p->evacuate.size();
+        if (p->sharedSearches) out << ",\"sharedSearches\":" << p->sharedSearches;
+        if (p->walkSearches || p->walkHolds) {
+            out << ",\"walks\":{\"searches\":" << p->walkSearches << ",\"detours\":" << p->walkDetours
+                << ",\"waiting\":" << p->walkHolds << ",\"resumed\":" << p->walkResumed;
+            if (p->walkShared) out << ",\"shared\":" << p->walkShared;
+            if (p->walkSeparated) out << ",\"separated\":" << p->walkSeparated;
+            out << '}';
+        }
         out << ",\"retiredOverrides\":[";
         bool comma = false;
         for (const auto& lane : p->retiredOverrides) {

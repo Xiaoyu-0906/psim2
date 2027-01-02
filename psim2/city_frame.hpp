@@ -236,6 +236,8 @@ inline void personRow(std::ostream& out, const Sim& s, int pi, bool routes) {
         << ",\"stage\":" << p.step << ",\"requestedMs\":" << p.depart;
     if (!p.plan.empty() && size_t(p.plan.back().destination) < s.net.edges.size())
         out << ",\"finalDestination\":" << json(s.net.edges[p.plan.back().destination].id);
+    else if (!p.plan.empty() && p.plan.back().waitingForPath() && s.netUpdates)
+        out << ",\"finalDestination\":" << json(s.netUpdates->live.missingWalkGoals.at(pi));
     if (p.terminated || p.arrived) {
         out << ",\"state\":" << json(p.arrived ? "arrived" : "terminated") << ",\"pose\":null";
         if (p.arrivalTime >= 0) out << ",\"arrivedMs\":" << TIME2STEPS(p.arrivalTime);
@@ -246,11 +248,17 @@ inline void personRow(std::ostream& out, const Sim& s, int pi, bool routes) {
     const bool ride = stage.kind == PStage::DRIVING;
     const bool riding = ride && stage.vehicle >= 0;
     const char* activity = !p.departed ? "scheduled" : riding ? "riding" : ride ? "waiting-transit" :
-        stage.kind == PStage::WALKING ? "walking" : stage.kind == PStage::ACCESS ? "transferring" :
+        stage.waitingForPath() ? "waiting-path" : stage.kind == PStage::WALKING ? "walking" :
+        stage.kind == PStage::ACCESS ? "transferring" :
         stage.kind == PStage::TRIP ? "routing" : "waiting";
     out << ",\"state\":" << json(activity) << ",\"activity\":" << json(stage.actType);
     if (stage.destination >= 0 && size_t(stage.destination) < s.net.edges.size())
         out << ",\"destination\":" << json(s.net.edges[stage.destination].id);
+    if (stage.waitingForPath()) {
+        if (stage.destination >= 0) out << ",\"reason\":\"disconnected\"";
+        else out << ",\"reason\":\"missing-destination\",\"destination\":"
+                 << json(s.netUpdates->live.missingWalkGoals.at(pi));
+    }
     if (stage.destinationStop >= 0) out << ",\"toStop\":" << json(s.busStops.at(stage.destinationStop).id);
     if (stage.originStop >= 0) out << ",\"fromStop\":" << json(s.busStops.at(stage.originStop).id);
     bool visible = p.departed && stage.kind != PStage::TRIP;

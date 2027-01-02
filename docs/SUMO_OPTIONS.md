@@ -492,6 +492,7 @@ For a route whose next edge cannot be reached from any lane permitted to the veh
 | `--gui-testing.setting-output` |  | FILE | Accepted, no effect |
 | `--psim2.allow-unsupported` |  | BOOL | Launcher |
 | `--psim2.net-updates` |  | FILE | Launcher |
+| `--psim2.access-check` |  | STR | Engine |
 | `--psim2.lc-color` |  | BOOL | Engine |
 | `--psim2.ordered-parallel` |  | BOOL | Engine |
 | `--psim2.grouped-parallel` |  | BOOL | Engine |

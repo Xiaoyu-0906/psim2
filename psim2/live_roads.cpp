@@ -2,6 +2,7 @@
 // relocation owns one vehicle slot until a real insertion can succeed.
 #include "net_update.hpp"
 #include "departure.hpp"
+#include "road_batch.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -75,7 +76,7 @@ Time jamWaiting(const Sim& s, int v, bool afterMove) {
     return elapsed + (afterMove ? std::min<Time>(DELTA_T, waiting - elapsed) : 0);
 }
 
-std::string roadWorkState(const Sim& s, bool roads) {
+std::string roadWorkState(const Sim& s, bool roads, bool diagnostics) {
     const auto* live = s.netUpdates ? &s.netUpdates->live : nullptr;
     std::ostringstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -103,6 +104,17 @@ std::string roadWorkState(const Sim& s, bool roads) {
         comma = true;
     }
     out << ']';
+    if (diagnostics) {
+        out << ",\"lastAccess\":";
+        if (!s.netUpdates || s.netUpdates->lastAccess.time < 0) out << "null";
+        else {
+            const auto& a = s.netUpdates->lastAccess;
+            out << "{\"timeMs\":" << a.time << ",\"slots\":" << a.slots << ",\"inspected\":" << a.inspected
+                << ",\"repairs\":" << a.repairs << ",\"deferred\":" << a.deferred
+                << ",\"indexed\":" << (a.indexed ? "true" : "false")
+                << ",\"verified\":" << (a.verified ? "true" : "false") << '}';
+        }
+    }
     if (roads) {
         out << ",\"roadKeys\":{";
         comma = false;
@@ -600,7 +612,27 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
         if (!trip.junction.empty()) jobs.back().alternatives = exits.at(trip.junction);
     }
     if (plan) plan->searches += jobs.size();
-    workers.parallel_for(int(jobs.size()), [&](int i) {
+    // Share the search only for a simple, surviving start. Relocation
+    // candidates, circular fallback and service stops have separate rules.
+    RoadBatch trees;
+    std::vector<int> individual;
+    const bool group = jobs.size() >= 8 && s.opt.weightsRandomFactor == 1.;
+    if (group) {
+        for (int i = 0; i < int(jobs.size()); ++i) {
+            auto& job = jobs[i];
+            const auto& x = s.veh[job.vehicle];
+            if (job.source < 0 || job.destination < 0 || job.invalidLane || job.mayCircle || job.requireReturn ||
+                    !job.alternatives.empty() || !x.stops.empty()) {
+                individual.push_back(i);
+                continue;
+            }
+            trees.add(s, job.source, job.destination, s.routingProfile(job.vehicle), !x.routingDevice, job.result);
+        }
+        trees.run(s, workers);
+        if (plan) plan->sharedSearches += jobs.size() - individual.size() - trees.size();
+    }
+    workers.parallel_for(int(group ? individual.size() : jobs.size()), [&](int slot) {
+        const int i = group ? individual[slot] : slot;
         try {
             findPath(s, jobs[i]);
         } catch (const std::exception&) {
@@ -702,32 +734,11 @@ void resumeLiveTraffic(Sim& s) {
     auto& state = *s.netUpdates;
     auto& traffic = state.live;
     if (!traffic.accessChanged) return;
-    // One snapshot for all permission commands at this boundary. Keep
-    // commitments inside a junction until the next ordinary edge.
-    std::vector<char> affected(s.veh.size());
-    s.pool.parallel_for(int(affected.size()), [&](int v) {
-        const auto& x = s.veh[v];
-        if (state.waiting.count(v)) { affected[v] = 1; return; }
-        if (x.status != VehStatus::RUNNING && x.status != VehStatus::PENDING) return;
-        if (!x.exr().via.empty() || x.exr().fullRoute >= 0) return;
-        if (x.status == VehStatus::PENDING && x.forceReroute && x.rerouteLast < 0) return;
-        const int current = s.curEdge(v);
-        if (x.status == VehStatus::RUNNING && !s.net.edgeAllows(current, x.vclass)) return;
-        if (firstBrokenTurn(s, v) == int(s.routes[x.route].size()) - 1 &&
-                (x.status != VehStatus::PENDING || mayDepartFrom(s.net, x, current))) return;
-        affected[v] = x.status == VehStatus::RUNNING && s.isInternal(s.kin[v].lane) ? 2 : 1;
-    }, 128);
-    traffic.accessChanged = false;
-    std::vector<int> jobs;
-    for (int v = 0; v < int(affected.size()); ++v) {
-        if (affected[v] == 2) traffic.accessChanged = true;
-        else if (affected[v]) jobs.push_back(v);
-    }
-    if (jobs.empty()) return;
-    std::vector<int> owners(s.routes.size());
-    for (const auto& x : s.veh) ++owners.at(x.route);
-    for (const auto& named : s.routeIdx) ++owners.at(named.second);
-    for (int v : jobs) {
+    const auto work = checkAccess(s);
+    const auto& jobs = work.vehicles;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        const int v = jobs[i];
+        noteRoute(s, v);
         auto& x = s.veh[v];
         auto& trip = traffic.trips[v];
         if (x.status == VehStatus::RUNNING || !state.waiting.count(v))
@@ -736,7 +747,7 @@ void resumeLiveTraffic(Sim& s) {
             trip.destination = s.net.edges.at(s.routes.at(x.route).back()).id;
             trip.requireReturn = trip.origin == trip.destination && !s.onLastEdge(v);
         }
-        if (owners.at(x.route) > 1) {
+        if (work.shared[i]) {
             s.routes.push_back(s.routes.at(x.route));
             x.route = int(s.routes.size()) - 1;
             if (s.opt.interactive()) {

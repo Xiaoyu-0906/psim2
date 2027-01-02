@@ -2,6 +2,7 @@
 // route templates or departure events are installed in the simulation.
 #pragma once
 #include "city_input.hpp"
+#include "road_batch.hpp"
 #include <iomanip>
 #include <map>
 #include <tuple>
@@ -51,6 +52,16 @@ inline void estimate(const Sim& s, RouteEstimate& request) {
     ws.prohibited = nullptr;
     ws.timeOverflow = false;
     const double now = STEPS2TIME(s.now);
+    if (request.searches) {
+        // The road tree chose the edges. Partial first/last positions
+        // still belong to this individual request, as in routeComputePos.
+        if (request.path.empty()) return;
+        request.effort = s.routeCostsPos(request.path, request.driver, ws,
+                                          request.points.front().second, request.points.back().second, now);
+        if (!std::isfinite(request.effort) || request.effort < -NUMERICAL_EPS)
+            throw std::runtime_error("non-finite or negative route cost");
+        return;
+    }
     std::vector<int> leg;
     for (size_t i = 1; i < request.points.size(); ++i) {
         const auto [from, start] = request.points[i - 1];
@@ -101,6 +112,32 @@ inline std::string planRoutes(const Sim& s, ThreadPool& pool, size_t count, cons
         }
     }
     ThreadPool::Batch batch(pool, jobs.size(), s.opt.parallelMinVehicles, ThreadPool::T_ROUTE);
+    size_t simple = 0;
+    RoadBatch trees;
+    if (jobs.size() >= 8 && s.opt.weightsRandomFactor == 1.) {
+        // The duplicate table is already sorted by type, cost seed and
+        // waypoints (origin edge before its offset). Unique origins should
+        // not allocate a second lookup entry or pay for a second barrier.
+        RouteEstimate* prior = nullptr;
+        auto share = [&](RouteEstimate& job) {
+            trees.add(s, job.points.front().first, job.points.back().first, job.driver, false, job.path);
+            job.searches = 1;
+            ++simple;
+        };
+        for (const auto& entry : common) {
+            auto& job = jobs[entry.second];
+            // Keep multi-stop services and backward same-edge loops on
+            // their individual arrival clocks and occurrence rules.
+            const int from = job.points.front().first, to = job.points.back().first;
+            if (job.points.size() != 2 || from == to) continue;
+            if (prior && from == prior->points.front().first && job.driver.type == prior->driver.type) {
+                if (!prior->searches) share(*prior);
+                share(job);
+            }
+            prior = &job;
+        }
+        trees.run(s, pool);
+    }
     pool.parallel_for(int(jobs.size()), [&](int i) { estimate(s, jobs[i]); }, 4);
     size_t searches = 0;
     for (const auto& job : jobs) searches += job.searches;
@@ -108,7 +145,7 @@ inline std::string planRoutes(const Sim& s, ThreadPool& pool, size_t count, cons
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out << std::setprecision(17) << "{\"timeMs\":" << s.now << ",\"revision\":" << s.net.version
         << ",\"epoch\":" << s.frameEpoch << ",\"queries\":" << jobs.size()
-        << ",\"legs\":" << searches << ",\"rows\":[";
+        << ",\"legs\":" << searches << ",\"sharedLegs\":" << simple - trees.size() << ",\"rows\":[";
     for (size_t i = 0; i < count; ++i) {
         out << (i ? "," : "") << "{\"id\":" << json(rows[i].id ? rows[i].id : "");
         if (!errors[i].empty()) {

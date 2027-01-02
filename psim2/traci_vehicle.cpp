@@ -550,6 +550,7 @@ void TraciSession::makePrivateRoute(int v) {
     Veh& x = s.veh[v];
     if (routeNames.size() < s.routes.size()) routeNames.resize(s.routes.size());
     if (x.control() && x.control()->privateRoute) return;
+    updates::noteRoute(s, v);  // rollback may restore the old slot before the next scan
     const int old = x.route;
     x.route = static_cast<int>(s.routes.size());
     s.routes.push_back(s.routes[old]);

@@ -17,6 +17,7 @@
 #include <cstdio>
 
 #include "departure.hpp"
+#include "road_batch.hpp"
 #include "net_update.hpp"
 
 namespace ps {
@@ -558,9 +559,19 @@ bool Sim::routeCompute(int from, int to, const RouteProfile& driver, std::vector
     if (driver.vehicle >= 0 && useRailRouter(driver.vehicle, ws)) {
         return railRouteCompute(from, to, driver.vehicle, into, ws, false);  // MSRouterProvider::getVehicleRouter
     }
-    if (routeProhibited(from, driver, ws) || routeProhibited(to, driver, ws)) {
-        return false;
-    }
+    const RoadTarget target{to, &into};
+    return roadTree(from, driver, ws, &target, 1);
+}
+
+// All targets in one call share a source, weights, departure time and
+// driver. A settled destination stays on the heap until a later target
+// needs its successors. Thus a nearer target, a duplicate, or a target
+// visited en route costs only the predecessor walk. Never resume across
+// calls, including on the same graph revision.
+bool Sim::roadTree(int from, const RouteProfile& driver, RouteWS& ws,
+                   const RoadTarget* targets, size_t count) const {
+    if (!count || routeProhibited(from, driver, ws) ||
+            (count == 1 && routeProhibited(targets[0].edge, driver, ws))) return false;
     const int nE = (int)rtViaSucc.size();  // edges and taz connectors
     if ((int)ws.effort.size() != nE) {
         ws.effort.assign(nE, UNREACHED);
@@ -587,45 +598,52 @@ bool Sim::routeCompute(int from, int to, const RouteProfile& driver, std::vector
     ws.effort[from] = 0;
     ws.touched.push_back(from);
     ws.heap.push_back(from);
-    while (!ws.heap.empty()) {
-        const int m = ws.heap.front();
-        ws.visited[m] = 1;
-        if (m == to) {
-            const size_t first = into.size();
-            for (int e = m; e >= 0; e = ws.prev[e]) {
-                into.push_back(e);
-            }
-            std::reverse(into.begin() + (long)first, into.end());
-            return true;
-        }
-        std::pop_heap(ws.heap.begin(), ws.heap.end(), cmp);
-        ws.heap.pop_back();
-        // (the effort is a travel time: the vehicle enters edge m at the query time plus its effort)
-        const double base = ws.effort[m] + routingEffort(m, driver, ws, ws.queryTime + ws.effort[m])
-                            + prohibitionDelay(m, driver, ws, ws.queryTime + ws.effort[m]);
-        for (const std::pair<int, int>& f : rtViaSucc[m]) {
-            // MSEdge::getViaSuccessors(vClass): successors reachable with lanes allowing the class
-            const bool connector = m >= (int)net.edges.size() || f.first >= (int)net.edges.size();
-            if ((!connector && net.allowedLanes(m, f.first, vc, ignoreTransient) == nullptr) || routeProhibited(f.first, driver, ws)) {
-                continue;
-            }
-            const double effort = routeViaEffort(f.second, driver, ws, ws.queryTime + base, base);
-            const int s = f.first;
-            const double old = ws.effort[s];
-            if (!ws.visited[s] && effort < old) {
-                ws.effort[s] = effort;
-                ws.prev[s] = m;
-                if (old == UNREACHED) {
-                    ws.touched.push_back(s);
-                    ws.heap.push_back(s);
-                    std::push_heap(ws.heap.begin(), ws.heap.end(), cmp);
-                } else {
-                    std::push_heap(ws.heap.begin(), std::find(ws.heap.begin(), ws.heap.end(), s) + 1, cmp);
+    auto settle = [&](int to) {
+        if (ws.visited[to]) return true;
+        while (!ws.heap.empty()) {
+            const int m = ws.heap.front();
+            ws.visited[m] = 1;
+            if (m == to) return true;
+            std::pop_heap(ws.heap.begin(), ws.heap.end(), cmp);
+            ws.heap.pop_back();
+            // (the effort is a travel time: the vehicle enters edge m at the query time plus its effort)
+            const double base = ws.effort[m] + routingEffort(m, driver, ws, ws.queryTime + ws.effort[m])
+                                + prohibitionDelay(m, driver, ws, ws.queryTime + ws.effort[m]);
+            for (const std::pair<int, int>& f : rtViaSucc[m]) {
+                // MSEdge::getViaSuccessors(vClass): successors reachable with lanes allowing the class
+                const bool connector = m >= (int)net.edges.size() || f.first >= (int)net.edges.size();
+                if ((!connector && net.allowedLanes(m, f.first, vc, ignoreTransient) == nullptr) || routeProhibited(f.first, driver, ws)) {
+                    continue;
+                }
+                const double effort = routeViaEffort(f.second, driver, ws, ws.queryTime + base, base);
+                const int s = f.first;
+                const double old = ws.effort[s];
+                if (!ws.visited[s] && effort < old) {
+                    ws.effort[s] = effort;
+                    ws.prev[s] = m;
+                    if (old == UNREACHED) {
+                        ws.touched.push_back(s);
+                        ws.heap.push_back(s);
+                        std::push_heap(ws.heap.begin(), ws.heap.end(), cmp);
+                    } else {
+                        std::push_heap(ws.heap.begin(), std::find(ws.heap.begin(), ws.heap.end(), s) + 1, cmp);
+                    }
                 }
             }
         }
+        return false;
+    };
+    bool found = false;
+    for (size_t i = 0; i < count; ++i) {
+        const int to = targets[i].edge;
+        if ((count > 1 && routeProhibited(to, driver, ws)) || !settle(to)) continue;
+        auto& into = *targets[i].path;
+        const size_t first = into.size();
+        for (int e = to; e >= 0; e = ws.prev[e]) into.push_back(e);
+        std::reverse(into.begin() + (long)first, into.end());
+        found = true;
     }
-    return false;
+    return found;
 }
 
 // SUMOAbstractRouter::compute with positions: computeLooped when the target lies behind the start
@@ -1311,6 +1329,7 @@ bool Sim::replaceRouteEdges(int v, std::vector<int>& edges, bool onInit, int ori
         x.ex().replacedRoutes.push_back({route, onInit ? -1 : x.routeIdx, now, reason});
     }
     route = edges;
+    if (netUpdates && netUpdates->access) updates::noteRoute(*this, v);
     x.routeIdx = newIdx;
     x.initReplaced = false;
     if (!onInit) {
@@ -1591,16 +1610,23 @@ void Sim::rerouteBatch(const std::vector<int>& due, bool onInit) {
         }, ordered ? std::max(1, int(due.size())) : 4);
         return;
     }
-    using Key = std::tuple<int, int, int, double, SVCPermissions, int>;
+    using Key = std::tuple<int, int, double, double, SVCPermissions, int>;
     struct Job { int vehicle; std::vector<int> path; };
-    // Retain at most one path per repeated key in this block. No entry
-    // can outlive the batch or reach a later network revision.
+    // Store one result per distinct destination only for repeated
+    // sources. Unique origins keep the normal in-worker search path.
     constexpr int limit = 4096;
     for (int base = 0; base < int(due.size()); base += limit) {
         const int n = std::min(limit, int(due.size()) - base);
         std::map<Key, int> first;
+        std::map<std::pair<int, int>, int> sinks;
         std::vector<int> group(n, -1);
         std::vector<Job> jobs;
+        auto assign = [&](int leader, int i) {
+            const int v = due[base + i], to = routes[veh[v].route].back();
+            const auto [entry, added] = sinks.try_emplace({leader, to}, int(jobs.size()));
+            if (added) jobs.push_back({v, {}});
+            group[i] = entry->second;
+        };
         for (int i = 0; i < n; ++i) {
             const int v = due[base + i];
             const auto& x = veh[v];
@@ -1608,27 +1634,20 @@ void Sim::rerouteBatch(const std::vector<int>& due, bool onInit) {
                     !x.exr().via.empty() || x.fromTaz >= 0 || x.toTaz >= 0 || x.exr().fullRoute >= 0) continue;
             const auto& path = routes[x.route];
             if (path.size() != 2 || path.front() == path.back()) continue;
-            const Key key{path.front(), path.back(), kin[v].type, x.speedFactor, x.vclass, x.routingMode};
+            const Key key{path.front(), kin[v].type, x.speedFactor, vehMaxSpeed(v), x.vclass, x.routingMode};
             const auto [it, distinct] = first.try_emplace(key, i);
             if (distinct) continue;
-            int& job = group[it->second];
-            if (job < 0) {
-                job = int(jobs.size());
-                jobs.push_back({due[base + it->second], {}});
-            }
-            group[i] = job;
+            const int leader = it->second;
+            if (group[leader] < 0) assign(leader, leader);
+            assign(leader, i);
             ++sharedDepartureSearches;
         }
-        pool.parallel_for(int(jobs.size()), [&](int i) {
-            auto& ws = routingScratch();
-            auto& job = jobs[i];
+        RoadBatch trees;
+        for (auto& job : jobs) {
             const auto& path = routes[veh[job.vehicle].route];
-            ws.staticEffort = false;
-            ws.queryTime = STEPS2TIME(now);
-            ws.prohibited = nullptr;
-            ws.timeOverflow = false;
-            routeCompute(path.front(), path.back(), job.vehicle, job.path, ws);
-        }, 2);
+            trees.add(*this, path.front(), path.back(), routingProfile(job.vehicle), false, job.path);
+        }
+        trees.run(*this, pool);
         pool.parallel_for(n, [&](int i) {
             const auto* path = group[i] < 0 ? nullptr : &jobs[group[i]].path;
             deviceReroute(due[base + i], true, routingScratch(), path);

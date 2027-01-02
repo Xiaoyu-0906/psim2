@@ -72,6 +72,58 @@ class LiveBatches(unittest.TestCase):
             self.assertEqual(one, run(6, factor))
             self.assertEqual(len({p[1] for _, p in one[1]}), 1 if factor == 1 else 2)
 
+    def test_permission_index_after_parallel_route_changes(self):
+        # The index first sees unresolved endpoint pairs. The departure
+        # workers then replace hundreds of those routes before the next
+        # closure, and the same-boundary commands must be combined.
+        self.load(384)
+        plan = ("0 0 live open.network\n0 1 access B_0 bus\n"
+                "0.2 2 access C_0 bus\n0.6 3 access B_0 all\n"
+                "2 4 access B_0 bus\n2 5 access C_0 all\n"
+                "6 6 access B_0 all\n7 7 access C_0 bus\n")
+
+        def run(workers, policy, *args):
+            return self.simulate(workers, 14, plan, "--psim2.access-check", policy,
+                                 "--device.rerouting.period", 3, "--seed", 17, *args)
+
+        expected = run(1, "full")
+        changes = list(map(json.loads, expected[0].splitlines()))
+        self.assertEqual([r["status"] for r in changes], ["published"] * 8)
+        self.assertEqual([r["revision"] for r in changes], list(range(1, 9)))
+        self.assertGreater(len(list(csv.DictReader(expected[1].decode().splitlines()))), 5)
+        self.assertEqual(run(6, "verify", "--save-state.times", 1, "--save-state.files", "indexed.xml"), expected)
+        resumed = run(4, "verify", "--load-state", "indexed.xml")
+        self.assertTrue(expected[0].endswith(resumed[0]))
+        self.assertTrue(expected[1].endswith(resumed[1].split(b"\n", 1)[1]))
+        self.assertEqual(expected[2:], resumed[2:])
+
+    def test_bulk_walking_repair_preserves_duplicate_legs_and_restore(self):
+        rows = ['<routes><vType id="person" vClass="pedestrian" speedDev="0"/>']
+        for i in range(640):
+            rows.append(f'<person id="walker{i}" type="person" depart="{6 + i * .5}" departPos="130">'
+                        f'<walk edges="A B D" speed="1.4" arrivalPos="{1 + (i % 320) * .25}"/></person>')
+        (self.root / "walks.xml").write_text("".join(rows) + "</routes>")
+        self.run_ok(sys.executable, ROOT / "tools/psim2scen.py", "open.xml", "walks.xml", "scene.psim2",
+                    "--step", "0.5", "--full-net")
+        plan = ("0.5 0 live cut.network\n2 1 dryLive gone.network\n2 1 live gone.network\n")
+
+        def run(threads, *flags):
+            log = self.simulate(threads, 42, plan, "--pedestrian.striping.dawdling", "0", *flags, force=False)[0]
+            if threads > 1:
+                self.assertRegex((self.root / "summary.txt").read_text(), r"pool\.route calls=[1-9]")
+            return list(map(json.loads, log.splitlines())), (self.root / "personfcd.csv").read_bytes()
+
+        events, positions = run(1)
+        self.assertEqual([e["status"] for e in events], ["published", "preview", "published"])
+        cut, preview, opened = (e["demandMigration"]["walks"] for e in events)
+        self.assertEqual(cut, dict(searches=0, detours=0, waiting=640, resumed=0, separated=640))
+        self.assertEqual(opened, dict(searches=320, detours=0, waiting=0, resumed=640, shared=320))
+        self.assertEqual(preview, opened)
+        self.assertIn(b",C,", positions)
+        self.assertNotIn(b",B,", positions)
+        self.assertEqual(run(6, "--save-state.times", 1, "--save-state.files", "waiting.xml"), (events, positions))
+        self.assertEqual(run(4, "--load-state", "waiting.xml"), (events[1:], positions))
+
     def test_replacement_entrances_and_individual_gaps(self):
         # Two distinct bridges to one destination. Every lost source
         # has slot -1, but a car must reenter at its own upstream node.

@@ -974,7 +974,10 @@ double Sim::walkDistance(const Person& p, const PStage& s, bool partial) const {
     const double lengthBwd = length - (net.edges[s.route.front()].length - s.departPos)
                              - (departBwdArrivalDir == PED_BACKWARD ? arrivalPos : lastLen - arrivalPos);
     if (s.route.size() == 1) {
-        length = s.departPos > s.arrivalPos ? lengthBwd : lengthFwd;
+        // While a walk is held, its target position still belongs to a
+        // different (possibly absent) edge. Only the prefix is walkable.
+        if (s.waitingForPath()) length = std::abs(arrivalPos - s.departPos);
+        else length = s.departPos > s.arrivalPos ? lengthBwd : lengthFwd;
     } else if (mayStartForward && mayStartBackward) {
         length = lengthFwd < lengthBwd ? lengthFwd : lengthBwd;
     } else if (mayStartForward) {
@@ -1603,7 +1606,9 @@ void Sim::pedAdd(int pi) {
     stage.pstate = psi;
     const std::vector<int>& route = stage.route;
     p.dir = PED_FORWARD;
-    if (route.size() == 1) {
+    if (stage.waitingForPath()) {
+        p.dir = stage.heldDirection;
+    } else if (route.size() == 1) {
         p.dir = (p.edgePos <= stage.arrivalPos) ? PED_FORWARD : PED_BACKWARD;
     } else if (!net.edges[route.front()].isNormal()) {
         if (net.edges[route.front()].isWalkingArea()) {
@@ -1657,7 +1662,7 @@ void Sim::pedAdd(int pi) {
     } else {
         p.posLat = .5 * (net.lanes[lane].width - sw) - p.posLat;  // posLatConversion
     }
-    p.nli = getNextLane(p, lane, -1);
+    if (!stage.waitingForPath()) p.nli = getNextLane(p, lane, -1);
     pedLaneAdd(lane, psi);
     nPedsActive++;
 }
@@ -2064,7 +2069,7 @@ void Sim::arriveAndAdvance(int lane, int dir) {
     for (int i = 0; i < (int)peds.size(); i++) {
         const int psi = peds[i];
         PState& p = pstates[psi];
-        if (p.dir == dir && distToLaneEnd(p) < 0) {
+        if (p.dir == dir && !walkStage(p).waitingForPath() && distToLaneEnd(p) < 0) {
             peds.erase(peds.begin() + i);
             i--;
             const int person = p.person;
@@ -2100,7 +2105,11 @@ void Sim::moveInDirectionOnLane(std::vector<PState*>& peds, int lane, int dir) {
     for (int ii = 0; ii < (int)peds.size(); ++ii) {
         PState& p = *peds[ii];
         std::vector<PedObstacle> currentObs = obs;
-        if (p.dir != dir || p.vehicle >= 0 || pedChanged[p.person] != 0) {
+        // Held walkers are still physical obstacles. Count their waiting
+        // once, in their own direction, without aging the normal jam timer.
+        const bool held = p.vehicle < 0 && p.dir == dir && !pedChanged[p.person] && walkStage(p).waitingForPath();
+        if (held) p.totalWaitingTime += DELTA_T;
+        if (p.dir != dir || p.vehicle >= 0 || pedChanged[p.person] != 0 || held) {
             if (!p.waitingToEnter && !p.jammed) {
                 PedObstacle o = obstacleOf(p);
                 if (p.dir != dir && p.speed == 0.) {

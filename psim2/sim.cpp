@@ -794,8 +794,12 @@ static void byRandomStream(Sim& s, int first, int end, LaneAt laneAt, Run run) {
     for (int i = first; i < end; ++i) {
         groups[s.replay->streams.byLane.at(laneAt(i))].push_back(i);
     }
-    s.pool.parallel_for(int(groups.size()), [&](int g) {
-        for (int i : groups[g]) run(i);
+    std::array<int, OrderedRandom::streamCount> active;
+    int count = 0;
+    for (int g = 0; g < int(groups.size()); ++g)
+        if (!groups[g].empty()) active[count++] = g;
+    s.pool.parallel_for(count, [&](int slot) {
+        for (int i : groups[active[slot]]) run(i);
     }, 1);
 }
 
@@ -1029,8 +1033,16 @@ static Time teleportLimit(const Sim& s, int v) {
 // or a red continuation can instead read a foe's just-updated state.
 static bool orderedBarrier(const Sim& s, int lane) {
     if (s.net.lanes[lane].bidi >= 0) return true;
+    // Walkers have finished their step before vehicle planning. On an
+    // ordinary shared road they are read-only obstacles until integration.
+    // Keep crossing conflicts and passenger operations in sweep order.
+    const bool people = !s.persons.empty();
+    if (people && (s.net.lanes[lane].crossing || s.net.lanes[lane].walkingArea)) return true;
     for (int v : s.lanes[lane].vehs) {
         const auto& x = s.veh[v];
+        if (people && (!x.stops.empty() || (x.extra.p &&
+                (!x.extra.p->riders.empty() || x.extra.p->ridersStopped ||
+                 !x.extra.p->cargo.empty() || x.extra.p->cargoStopped)))) return true;
         // A plan rebuilt after a move may use the destination stream.
         // EIDM updates its correlated errors on the global generator.
         if (s.replay && (s.vt(v).lcContRight < 1 || s.vt(v).cfm == CFM::EIDM)) return true;
@@ -1041,6 +1053,9 @@ static bool orderedBarrier(const Sim& s, int lane) {
         for (const auto& d : x.lf) {
             if (d.link < 0) continue;
             const auto& link = s.net.links[d.link];
+            if (people && (link.havePedestrianCrossingFoe || link.walkingAreaFoe >= 0 ||
+                    link.walkingAreaFoeExit >= 0 || (!s.approachingPersons.empty() &&
+                    !s.approachingPersons[d.link].empty()))) return true;
             if (link.state == LS_ZIPPER || s.net.lanes[link.lane].bidi >= 0 ||
                     s.net.lastWasContState(d.link, LS_RED)) return true;
         }
@@ -1062,7 +1077,7 @@ static void executeOrdered(Sim& s, const std::vector<int>& order, Execute& execu
     // and shared boarding or parking state in the ordered sweep.
     if (!s.pool.parallelEnabled() || order.size() < minParallelLanes || s.haveJoinSplit || s.railActive || s.sublane ||
             s.opt.disconnectedTimeout >= 0 || s.hasParkingAreas() || s.hasRerouters() ||
-            s.rtTurnTT || !s.persons.empty()) {
+            s.rtTurnTT || (!s.persons.empty() && s.running.size() < size_t(s.opt.parallelMinVehicles))) {
         for (int i : order) serial(i);
         return;
     }
@@ -2144,6 +2159,7 @@ std::string formatSumoTime(double seconds) {
 // an arrived (or removed) vehicle keeps only what the outputs at the end need (memory of long simulations)
 void Sim::releaseVehicle(int v) {
     if (netUpdates && netUpdates->live.enabled) {
+        updates::noteRoute(*this, v);
         netUpdates->waiting.erase(v);
         netUpdates->live.trips.erase(v);
     }

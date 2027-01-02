@@ -144,6 +144,15 @@ static void readOptions(ps::Options& o, int argc, const char* const* argv) {
         else if (a == "--lc-single") o.lcSingle = true;
         else if (a == "--lc-dyncolor") o.lcDynColor = true;
         else if (a == "--edgedata-period") o.edgedataPeriod = reportPeriod(next(), a);
+        else if (a == "--psim2.access-check") {
+            const auto mode = next();
+            using Mode = Options::AccessCheck;
+            if (mode == "auto") o.accessCheck = Mode::Auto;
+            else if (mode == "full") o.accessCheck = Mode::Full;
+            else if (mode == "indexed") o.accessCheck = Mode::Indexed;
+            else if (mode == "verify") o.accessCheck = Mode::Verify;
+            else throw std::runtime_error("--psim2.access-check expects auto, full, indexed or verify");
+        }
         else if (a == "--psim2.net-updates") o.netUpdatesFile = next();
         else if (a == "--psim2.net-receipts") o.netReceiptsFile = next();
         else if (a == "--edits") o.editsFile = next();

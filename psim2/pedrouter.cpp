@@ -2,6 +2,7 @@
 #include "pedrouter.hpp"
 #include "ordered_random.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <map>
@@ -236,7 +237,60 @@ double PedRouter::effort(const Network& net, const Node& n, const Trip& trip, do
     return trip.edgeFactor != nullptr ? tt * (*trip.edgeFactor)[n.edge] : tt;  // IntermodalEdge::getRoutingFactor
 }
 
-std::vector<int> PedRouter::compute(const Network& net, const Trip& trip) const {
+std::vector<int> PedRouter::components() const {
+    // Use actual router arcs. Two sidewalks meeting at a junction in XY
+    // need not be connected in the presence of explicit crossings.
+    std::vector<int> parent(myNodes.size(), -1);
+    auto root = [&](int i) {
+        while (parent[i] >= 0) {
+            const int next = parent[i];
+            if (parent[next] >= 0) parent[i] = parent[next];
+            i = next;
+        }
+        return i;
+    };
+    for (int i = 0; i < int(myNodes.size()); ++i) {
+        for (int j : myNodes[i].succ) {
+            int a = root(i), b = root(j);
+            if (a == b) continue;
+            if (parent[a] > parent[b]) std::swap(a, b);
+            parent[a] += parent[b];
+            parent[b] = a;
+        }
+    }
+    std::vector<int> result(myBidi.size(), -1);
+    for (size_t i = 0; i < result.size(); ++i)
+        if (myBidi[i].first >= 0) result[i] = root(myBidi[i].first);
+    return result;
+}
+
+bool PedRouter::follows(const std::vector<int>& route, size_t first, int direction) const {
+    const auto [f, b] = myBidi.at(route.at(first));
+    int a = direction < 0 ? -1 : f, z = direction > 0 ? -1 : b;
+    auto linked = [&](int from, int to) {
+        if (from < 0 || to < 0) return false;
+        for (int x : myNodes[from].succ) {
+            if (x == to) return true;
+            if (myNodes[x].kind == WALK_CONN) {
+                const auto& next = myNodes[x].succ;
+                if (std::find(next.begin(), next.end(), to) != next.end()) return true;
+            }
+        }
+        return false;
+    };
+    // Keep both directions until an endpoint disambiguates them. Two
+    // roads can share both endpoints.
+    for (size_t i = first + 1; i < route.size() && (a >= 0 || z >= 0); ++i) {
+        const auto [x, y] = myBidi.at(route[i]);
+        const bool forward = linked(a, x) || linked(z, x);
+        const bool backward = linked(a, y) || linked(z, y);
+        a = forward ? x : -1;
+        z = backward ? y : -1;
+    }
+    return a >= 0 || z >= 0;
+}
+
+std::vector<int> PedRouter::compute(const Network& net, const Trip& trip, bool* startForward) const {
     std::vector<int> into;
     const int start = trip.from >= 0 ? myDepart[trip.from] : -1;
     const int target = trip.to >= 0 ? myArrival[trip.to] : -1;
@@ -272,6 +326,7 @@ std::vector<int> PedRouter::compute(const Network& net, const Trip& trip) const 
             }
             for (auto it = path.rbegin(); it != path.rend(); ++it) {
                 if (myNodes[*it].kind == PED) {
+                    if (startForward && into.empty()) *startForward = myNodes[*it].forward;
                     into.push_back(myNodes[*it].edge);
                 }
             }

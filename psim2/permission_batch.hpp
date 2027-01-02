@@ -45,7 +45,9 @@ struct PermissionBatch {
         history.originalPermissions.merge(originals);
         if (!lanes.empty()) {
             exchange(s);
-            if (history.live.enabled) history.live.accessChanged = true;
+            if (walks) walks->commitPeople(s);
+            if (history.live.enabled)
+                for (const auto& row : lanes) notePermission(history, s.net.lanes[row.lane].edge);
             // A prior static route query can leave these masks populated.
             // Only publish them after the receipt succeeds, never on preview.
             if (!s.rtPerm.empty()) {
@@ -74,6 +76,12 @@ private:
     }
 
     void stage(Sim& s) {
+        if (s.netUpdates && s.netUpdates->live.enabled && (!s.persons.empty() || !s.busStops.empty())) {
+            std::vector<std::pair<int, SVCPermissions>> changes;
+            changes.reserve(lanes.size());
+            for (const auto& row : lanes) changes.emplace_back(row.lane, row.mask);
+            walks = stageWalkingPermissions(s, changes);
+        }
         std::vector<int> affected;
         for (const auto& row : lanes) {
             const auto& lane = s.net.lanes[row.lane];
@@ -128,6 +136,7 @@ private:
     std::vector<std::pair<int, SVCPermissions>> links;
     std::vector<Choice> choices;
     std::unique_ptr<OrderedRandom> replay;
+    Preview walks;
     bool changed = true;
 
     void exchange(Sim& s) noexcept {

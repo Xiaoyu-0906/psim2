@@ -159,6 +159,14 @@ void Sim::setLaneSpeed(int index, double speed, bool modified) noexcept {
 
 void Sim::applyEdits() {
     if (pendingEdits.empty()) return;
+    updates::Preview walks;
+    if (netUpdates && netUpdates->live.enabled && (!persons.empty() || !busStops.empty())) {
+        std::vector<std::pair<int, SVCPermissions>> changes;
+        for (const auto& e : pendingEdits)
+            if (e.kind == EditRequest::LANE_PERMISSIONS && e.closing < 0)
+                changes.emplace_back(e.target, SVCPermissions(e.value));
+        walks = updates::stageWalkingPermissions(*this, changes);
+    }
     const bool replayable = (netUpdates || opt.embedded) && !sceneHasSpeedSigns && !hasRerouters()
         && std::all_of(pendingEdits.begin(), pendingEdits.end(), [&](const EditRequest& e) {
             return (e.kind == EditRequest::LANE_PERMISSIONS || (e.kind == EditRequest::LANE_SPEED && e.speedModified))
@@ -194,6 +202,8 @@ void Sim::applyEdits() {
                 if (e.closing < 0) {
                     net.lanes[e.target].permissions = (SVCPermissions)e.value;
                     net.lanes[e.target].origPermissions = (SVCPermissions)e.value;
+                    if (netUpdates && netUpdates->live.enabled)
+                        updates::notePermission(*netUpdates, net.lanes[e.target].isNormal() ? edge : -1);
                     permanent = true;
                 } else {
                     net.setTransientPermissions(e.target, e.closing, e.reopen, (SVCPermissions)e.value);
@@ -235,7 +245,6 @@ void Sim::applyEdits() {
         // edit they are rebuilt on its next attempt. The closings of rerouters
         // leave them alone, as in SUMO.
         if (permanent) {
-            if (netUpdates && netUpdates->live.enabled) netUpdates->live.accessChanged = true;
             for (int v : pending) {
                 veh[v].bestLanes.clear();
             }
@@ -257,6 +266,7 @@ void Sim::applyEdits() {
             for (int edge : permissionEdges) refreshRoutingPermissions(edge);
         }
     }
+    if (walks) walks->commitPeople(*this);
     ++net.version;
     seenNetVersion = net.version;
 }

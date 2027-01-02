@@ -308,6 +308,7 @@ void Sim::incorporate(int v, int lane, double pos, double speed) {
     const bool notifyReminders = x.status != VehStatus::TELEPORTING;
     const bool departed = x.status == VehStatus::PENDING;
     x.status = VehStatus::RUNNING;
+    if (netUpdates && netUpdates->access) updates::noteRoute(*this, v);
     markEdgeDelayed(lane);
     if (departed && x.routingDevice) {
         // the vehicle's devices come first among its reminders (MSDevice_Routing::notifyEnter may reroute)

@@ -87,7 +87,7 @@ class OrderedWorkers(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.d = Path(tmp.name)
         self.env = dict(os.environ, PSIM2_CACHE_DIR=str(self.d / "cache"))
-        self.binary = ROOT / "psim2/psim2"
+        self.binary = Path(os.environ.get("PSIM2_BIN", ROOT / "psim2/psim2")).resolve()
         self.grid = ROOT / "examples/grid3x3/scene.psim2"
 
     def run_process(self, *cli, error=False):
@@ -241,6 +241,32 @@ class OrderedWorkers(unittest.TestCase):
         self.assertTrue(reference["fcd-events.jsonl"])
         for workers in (4, 6):
             self.assertEqual(run("--ordered-parallel", workers), reference)
+
+    def test_walkers_do_not_serialize_distant_lanes(self):
+        # Shared carriageways on three of the independent roads, with
+        # both approaching cars and pedestrians present during the run.
+        scene = long_tail_scene(independent=192).replace("sigma=0", "sigma=0.35")
+        scene = scene.replace("NETVERSION", "TYPE foot pedestrian maxSpeed=1.5 length=0.3 width=0.6\nNETVERSION")
+        scene += "".join(f"PERSON ped{i} foot 0 55 1\nPWALK ped{i} b{i} 1.3 - 420 - 0 -\n"
+                         for i in (0, 64, 128))
+        (self.d / "walking").write_text(scene)
+
+        def run(workers):
+            self.run_process(self.binary, "walking", "--threads", workers,
+                             "--sumo-order" if workers == 1 else "--ordered-parallel",
+                             "--reference-random", "--seed", 42, "--sumo-seed", 42,
+                             "--parallel-min-vehicles", 0, "--end", 42, "--out", "./", "--fcd")
+            if workers > 1:
+                # A pedestrian on an ordinary road has finished moving
+                # before the cars. It must not fragment the sweep.
+                self.assertIn("pool.exec calls=41 ", (self.d / "summary.txt").read_text())
+            data = {f.name: f.read_bytes() for f in self.d.glob("*.csv")}
+            self.assertIn(b"ped64", data["personfcd.csv"])
+            return data
+
+        expected = run(1)
+        for n in (4, 6):
+            self.assertEqual(run(n), expected)
 
     def test_grouped_independent_roads_and_worker_threshold(self):
         scene = self.d / "corridors"

@@ -128,6 +128,7 @@ inline void fields(Codec& a, PedNextLane& x) {
     a(x.lane, x.link, x.dir);
 }
 inline void fields(Codec& a, PStage& x) {
+    // heldDirection is a sparse v17 extension in state_archive.cpp.
     a(x.kind, x.destination, x.destinationStop, x.arrivalPos, x.arrivalPosUnspecified, x.route, x.speed);
     a(x.walkingTime, x.departPos, x.departPosLat, x.departLane, x.tripFrom, x.tripModes, x.tripVTypes);
     a(x.walkFactor, x.hasArrivalPos, x.duration, x.until, x.actType, x.departed, x.arrived, x.exitTimes);
