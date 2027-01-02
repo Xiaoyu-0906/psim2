@@ -14,7 +14,9 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 
 **Editing roads under traffic.** The [city host guide](docs/CITY_TRAFFIC.md) follows a trip from dispatch to arrival. Repeated edits can interrupt a vehicle even after a new route has been chosen. A disconnected transfer waits for a usable route. A construction relocation waits for a real gap. In both cases keep the original task and hide any vehicle with a null pose. The [comparison notes](docs/CITY_RESULTS.md) separate live closure tests from fixed-network SUMO runs.
 
-**中文入口**　[城建接入](docs/CITY_TRAFFIC.md) · [道路、车道、信号与人车字段](docs/CITY_OPERATIONS.md) · [SUMO 统计对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)。施工建议先用 `live=True`。车辆可以短暂离网，在有合法空间后重新出现。没有路时保留任务，接通后重算。这个策略不启用允许重叠的施工选项。
+**Berlin BeST v2** is the main city example for this development branch. The [Berlin report](docs/BERLIN_BEST_V2.md) distinguishes a lane closure from actual road removal under moving cars. Restoring the road kept the previous vehicle identities and signal clocks. All 14 vehicles displaced by construction returned to the road. The report includes the remaining cost of a full-network preview, comparisons with SUMO 1.28.0 and [commands to reproduce the fixed-network windows](docs/BERLIN_BEST_V2.md#berlin-replay).
+
+**中文入口**　[柏林拆路与整城实测](docs/BERLIN_BEST_V2.md) · [城建接入](docs/CITY_TRAFFIC.md) · [道路、车道、信号与人车字段](docs/CITY_OPERATIONS.md) · [SUMO 统计对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)。施工建议先用 `live=True`。车辆可以短暂离网，在有合法空间后重新出现。没有路时保留任务，接通后重算。这个策略不启用允许重叠的施工选项。
 
 | Goal | Start here |
 |---|---|
@@ -22,6 +24,7 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 | Run a `.sumocfg` and write SUMO XML | [SUMO launcher](#run-a-sumo-configuration) |
 | Control traffic and read vehicle state | [TraCI client](#control-the-simulation-from-python) or [in-process adapter](docs/INPROCESS.md) |
 | Cut a bridge under a moving vehicle and recover without overlap exceptions | [Host event stream](examples/occupied_bridge.py) |
+| Reproduce Berlin Mitte 07:00–09:00 or Berlin 15:00–16:30 | [Window preparation](tools/bestwindow.py) and [measurement protocol](docs/BERLIN_BEST_V2.md) |
 | Close a road and two pedestrian paths during a bus commute | [Walk, wait, board and resume](examples/walk_closure.py) |
 | Compare strict validation with explicit overlap permission and undo | [Construction policy example](examples/live_construction.py) |
 | Submit journeys from a city simulation and observe people and vehicles | [City integration guide (中文)](docs/CITY_TRAFFIC.md) and [runnable example](examples/live_city.py) |

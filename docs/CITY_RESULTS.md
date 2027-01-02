@@ -1,5 +1,7 @@
 # 在用道路、并行寻路和城市接入对照
 
+[柏林 BeST v2 实测](BERLIN_BEST_V2.md)使用真实路网场景，分开记录高峰期车流和施工期间的等待、复通与寻路延迟。下文的合成路网用来隔离单一操作、复现错误和进行多种子统计检验。
+
 Windows 上的 WSL，Eclipse SUMO 1.28.0，Linux x86-64，GCC 13，6 个 psim2 工作线程，仿真以 0.5 秒步长推进。计时试验另外列出步长和线程配置。没有使用外部游戏数据或画面。见[输入输出与试验设计](CITY_OPERATIONS.md#验证和接续)和[试验脚本](../tools/city_compare.py)。
 
 ## 运行中限行和重开
@@ -82,6 +84,8 @@ Windows 上的 WSL，Eclipse SUMO 1.28.0，Linux x86-64，GCC 13，6 个 psim2 �
 
 同一起点时，可把许多目的地交给一次搜索。此时 1 线程和 6 线程的耗时接近。32 个起点时有多组独立搜索可以并行。起点全不同时，这一轮的单线程耗时上升，复用没有收益。各轮负载有波动，不能将单一批次的加速比套到整城。
 
+针对最后一行单线程变慢的问题，另把两份旧程序和一份新程序轮流绑定到同一个可用逻辑处理器，每次仅让一个进程查询，三者采用全部六种先后顺序，各重复六次。原始请求和返回摘要与上表一致。两个旧版耗时中位数为 40.61 和 40.52 毫秒，新版为 40.80 毫秒。36 次配对中新版快 19 次。初轮的大幅下降没有稳定复现，也没有证据表明全分散起点可以从共享搜索获得明显收益。
+
 **车道限行和整图提交。** 128 条独立走廊、12,032 个已装载车辆槽，其中 128 辆已出发。每次关闭或重开一条车道。限行计时包含提交和随后的一个 0.2 秒仿真步。整图提交另行测量，不包含仿真步。两个版本对全部待发车和行驶车辆的状态与路线核对一致。
 
 | 操作 | 每组样本数 | 旧版 6 线程 P50 / P95 | 新版 6 线程 P50 / P95 |
@@ -149,6 +153,28 @@ python3 tools/live_access_bench.py --columns 128 --per-road 94 --edits 50 --thre
 
 例如均值 0.00625 表示 160 次运行合计观察到 1 次进入。在这种稀疏数据上，相对差会非常不稳定。单独保留观测次数，不能据此认定对应道路的车流完全等效。
 
+## 回归与原版案例的区别
+
+`a70600f` 的源码与测试在 Windows 的 WSL 中通过 418 个项目测试，未跳过。原生引擎为 `6219a77`，随后只加入柏林时窗准备工具和测试。下表使用 SUMO 1.28.0 的官方样例，按[固定输入的对照方法](DYNAMIC_NETWORK_PLAN.md)运行。原版案例的目标是核对交通行为，和项目自身的回归分开计数。
+
+| 对照 | 匹配 | 尚未匹配 |
+|---|---:|---:|
+| 12 类官方样例 | 2,260 / 2,507 | 247 |
+| 指定六线程有序并行和原版随机流的重寻路样例 | 229 / 231 | 2 |
+
+在第一行的 2,260 项中，1,923 项比较了车辆状态，160 项只比较人员，69 项命中预期错误，108 项没有可比较的人车状态。未匹配的 247 项中，176 项状态有差异，7 项转换问题，4 项跳过或没有输入，60 项为其他失败。按类别，子车道模型尚有 76 项、借用对向车道尚有 65 项、信号控制尚有 29 项、跟驰模型尚有 24 项不匹配。与 v0.2 的逐项记录相比没有新增失配，已有差异也仍然存在。第二行包括 21 个预期错误，未通过的两例为出租车和公共交通组合出行。
+
+两条对照命令均因存在未匹配项返回状态码 1。复查时比较每个案例的结果，保留不匹配项。按照 [README](../README.md#testing) 将 `PSIM2_SUMO_TESTS` 指向本地 SUMO 1.28.0 源码的 `tests/sumo`，设置 `PSIM2_SUMO_BIN="$SUMO_HOME/bin"` 并导出。两个输出目录分开，重寻路专项使用了与整套默认对照不同的随机流设置。
+
+```sh
+PSIM2_WORK=official-standard python3 tools/sumotest.py --expect-count 2507 --derandomize \
+    action_step_length basic cf_model devices extended junction_model lc_model \
+    opposite_direction_driving pedestrian_model rail sublane_model tls
+
+PSIM2_WORK=official-ordered python3 tools/sumotest.py --expect-count 231 --derandomize \
+    --ordered-parallel 6 --reference-random devices/rerouting
+```
+
 ## 对应的复测入口
 
 ```sh
@@ -159,6 +185,11 @@ python3 -m tools.city_compare --scenario bridges --confirm --out work/bridges-co
 python3 tests/test_city_reference.py -v
 python3 tests/test_live_reference.py -v
 python3 tests/test_transfer_routing.py -v
+python3 tests/test_live_reentry.py -v
+python3 tests/test_live_turn.py -v
+python3 tests/test_live_actuated.py -v
+python3 tests/test_city_boundaries.py -v
+python3 tests/test_live_access.py -v
 python3 tests/test_live_roads.py -v
 python3 tests/test_city_context.py -v
 ```

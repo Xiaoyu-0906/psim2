@@ -1,5 +1,8 @@
 # Berlin Mitte full day (BeST v2)
 
+For the later Berlin morning and afternoon tests and the live closure,
+see [the Windows WSL results](BERLIN_BEST_V2.md).
+
 This historical comparison used Eclipse SUMO 1.28.0 and the
 [BeST v2](https://www.dcaiti.tu-berlin.de/research/simulation/downloads/get/best-scenario-v2.zip)
 Berlin Mitte scenario (0–86,400 s, 361,122 vehicles including 3,223 buses,
