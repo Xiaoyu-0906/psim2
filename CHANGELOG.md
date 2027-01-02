@@ -1,29 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.3-experimental
 
-- Prepare matching Berlin BeST v2 morning or afternoon inputs with [bestwindow.py](tools/bestwindow.py). Keep the original bus services and stop locations and select cars by departure time.
-- Preserve a required return to the destination after a lane closure. The current turn can already lead onto that road without completing the trip.
-- Reduce network preparation work when a junction has many conflicts or the editor deletes an early road. Keep reciprocal conflict indices, surviving road order, the ordering of new roads and duplicate checks.
+This release keeps trips and traffic signals consistent when occupied streets change. Read the [Berlin measurements](docs/BERLIN_BEST_V2.md) for the timings and the [upgrade guide](README.md#versions-and-checkpoints) before resuming a saved session. The [previous main](https://github.com/Xiaoyu-0906/psim2/tree/snapshot-before-v0.3) and [v0.2 release](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.2-experimental) remain available.
+
+### Road and junction edits
+
 - Keep the exit of a committed turn during a downstream edit. Preserve stop occurrences after a retry and keep vehicles on their final turn when a road behind them disappears.
+- Preserve a required return to the destination after a lane closure. The current turn can already lead onto that road without completing the trip.
 - Add and remove independent actuated lights in live mode. Match surviving signals by ID and carry generated loop observations by approach and physical location. Recheck detector occupancy across construction transfers.
+- Reduce network preparation work when a junction has many conflicts or the editor deletes an early road. Keep reciprocal conflict indices, surviving road order, the ordering of new roads and duplicate checks.
+- Retain eligible live traffic in place for equivalent publications and simple static speed changes. Keep physical receipts, revision checks and the first activation of live road work.
 
+### Routing and recovery
+
+- Share a shortest-path tree among eligible trips with the same start and cost profile. Preserve individual endpoint corrections, ordered stops and random costs. Bound and cancel pending city queries independently from dispatch.
 - Avoid repeated city-wide searches when a closure isolates a destination. On reopening, bound eligible forward searches using the shared destination and each driver's own feasible cost. Keep that driver's route choice and arrival accounting.
-
+- Use an optional reverse index for live permission edits. `--psim2.access-check verify` compares the affected slots, route sharing and deferrals with an exhaustive scan. `getRoadWorkState(includeAccess=True)` reports the last check separately from checkpoint state.
 - Recheck permission changes during both ordinary gridlock transfers and construction reentry. Hold disconnected trips until a legal continuation exists. Retain future lane edits across graph replacement and preserve original route slots when a shared itinerary forks.
+- Keep ordinary road routing devices on their periodic clock during a congestion teleport. A legal new continuation can permit reentry on a different lane. Keep planned jumps, parking and construction holds separate.
 - Schedule each routing device once per weight snapshot, including sub-step periods. Preserve the next deadline, private route ownership and event ordering.
 - Restore disconnected future trips under a new seed, clear removed holds, and protect short-track railway reversals and departure indices.
-- Keep boarding and alighting active during off-road stops. Validate fixed service lanes and platform access before publication. Align pedestrian departure and waiting clocks with nonzero starts, preserve implicit crossing paths and check positions after sidewalk shortening.
-- Use the actual sidewalk for elevated walk positions. Split the motion segment after a manual move and reject stale selected vehicle samples in the Python adapter.
-- Mark incomplete seed comparisons as inconclusive, distinguish process and simulation timings, and count each waiting vehicle once in the native final report.
 
-- Keep ordinary road routing devices on their periodic clock during a congestion teleport. A legal new continuation can permit reentry on a different lane. Keep planned jumps, parking and construction holds separate.
+### Walking, public transport and display
+
 - Repair a severed walking leg from a surviving sidewalk. Hold an active or upcoming walk until a later road or permission edit restores a route. Protect occupied crossings and preserve the boarding destination. Native payload 17 adds a sparse list of waiting stages, directions and missing terminal road names. Other live saves still use payload 16.
 - Rebind intact pedestrian access lanes at roadside stops, including a passenger already transferring between the footway and platform. Preserve mandatory stops and reject moving their entrances.
-- Use an optional reverse index for live permission edits. `--psim2.access-check verify` compares the affected slots, route sharing and deferrals with an exhaustive scan. `getRoadWorkState(includeAccess=True)` reports the last check separately from checkpoint state.
-- Share a shortest-path tree among eligible trips with the same start and cost profile. Preserve individual endpoint corrections, ordered stops and random costs. Bound and cancel pending city queries independently from dispatch.
-- Retain eligible live traffic in place for equivalent publications and simple static speed changes. Keep physical receipts, revision checks and the first activation of live road work.
+- Keep boarding and alighting active during off-road stops. Validate fixed service lanes and platform access before publication. Align pedestrian departure and waiting clocks with nonzero starts, preserve implicit crossing paths and check positions after sidewalk shortening.
 - Keep passenger and pedestrian interactions ordered while allowing independent vehicle ranges to run on workers.
+- Use the actual sidewalk for elevated walk positions. Split the motion segment after a manual move and reject stale selected vehicle samples in the Python adapter.
+
+### Comparisons and diagnostics
+
+- Prepare matching Berlin BeST v2 morning or afternoon inputs with [bestwindow.py](tools/bestwindow.py). Keep the original bus services and stop locations and select cars by departure time.
+- Mark incomplete seed comparisons as inconclusive, distinguish process and simulation timings, and count each waiting vehicle once in the native final report.
 
 ## 0.2-experimental
 

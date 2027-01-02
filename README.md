@@ -3,20 +3,22 @@
 [![Build and test](https://github.com/Xiaoyu-0906/psim2/actions/workflows/ci.yml/badge.svg)](https://github.com/Xiaoyu-0906/psim2/actions/workflows/ci.yml)
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-blue.svg)](LICENSE)
 
-**psim2 is a parallel microscopic traffic simulator for SUMO scenarios.**
-It reads SUMO networks, routes and configurations, and runs individual vehicles through lane changes, junctions and traffic lights. You can control an episode from Python, modify a road while vehicles are moving, or run a batch of scenarios from the command line.
+**psim2 is a parallel C++17 traffic simulator for SUMO networks.** Run a scenario from the command line or embed the engine in a city simulation. The host supplies roads, entrances and trips. psim2 computes routes, moves individual vehicles and pedestrians, and reports where they are and what they are doing.
 
-[Quick start](#quick-start) · [Live road edits](#live-road-edits) · [Parallel modes](#scheduling-and-random-draws) · [Performance](#performance) · [SUMO compatibility](#scope) · [Tests](#testing) · [Versions](#versions-and-checkpoints) · [Changelog](CHANGELOG.md)
+[**v0.3-experimental**](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.3-experimental) · [Build](#build) · [Quick start](#quick-start) · [Live road edits](#live-road-edits) · [Berlin results](#berlin-benchmarks) · [Parallel modes](#scheduling-and-random-draws) · [Compatibility](#scope) · [Tests](#testing) · [Changelog](CHANGELOG.md) · [Earlier versions](#versions-and-checkpoints)
 
-**v0.2-experimental** adds live road replacement, batched routing and a host interface for city traffic. A host supplies directed streets, lane connections, signals, entrances and trips. psim2 returns routes, movement and activity. The city model and renderer stay in the host application.
+## What changed in v0.3
 
-**Development since v0.2** adds [cancellable route queries](docs/INPROCESS.md#city-query-queue), shared searches from a common origin and [local permission checks](docs/NET_UPDATES.md#checking-live-permissions). A walker can wait on an intact sidewalk when a route is cut, then continue on a legal route when connectivity returns. Rebuild the in-process library together with the Python adapter.
+- **Road edits under traffic.** Cars keep a committed turn when a later road disappears. Disconnected trips can wait and resume, including a required return to the same destination. Independent actuated lights retain their clocks across supported junction edits.
+- **Routing and recovery.** [Queue or cancel route queries](docs/INPROCESS.md#city-query-queue), share eligible searches and [check local access changes](docs/NET_UPDATES.md#checking-live-permissions). A blocked pedestrian can wait on a surviving sidewalk, then continue to a bus or destination.
+- **Reproducible city tests.** Prepare [Berlin BeST v2 time windows](docs/BERLIN_BEST_V2.md#berlin-replay) from an extracted dataset. The report separates fixed-network throughput, temporary restrictions and physical road removal.
 
-**Editing roads under traffic.** The [city host guide](docs/CITY_TRAFFIC.md) follows a trip from dispatch to arrival. Repeated edits can interrupt a vehicle even after a new route has been chosen. A disconnected transfer waits for a usable route. A construction relocation waits for a real gap. In both cases keep the original task and hide any vehicle with a null pose. The [comparison notes](docs/CITY_RESULTS.md) separate live closure tests from fixed-network SUMO runs.
+**中文入口**　[柏林实测和复现](docs/BERLIN_BEST_V2.md) · [城市接入](docs/CITY_TRAFFIC.md) · [道路编辑和人车数据](docs/CITY_OPERATIONS.md) · [SUMO 对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)
 
-**Berlin BeST v2** is the main city example for this development branch. The [Berlin report](docs/BERLIN_BEST_V2.md) distinguishes a lane closure from actual road removal under moving cars. Restoring the road kept the previous vehicle identities and signal clocks. All 14 vehicles displaced by construction returned to the road. The report includes the remaining cost of a full-network preview, comparisons with SUMO 1.28.0 and [commands to reproduce the fixed-network windows](docs/BERLIN_BEST_V2.md#berlin-replay).
+城建接入建议先跑[拆桥和重连示例](#live-road-edits)。`live=True` 会优先绕行，无路时保留原任务。车身所在道路被拆掉时，车辆可暂时离网，等到安全间隙再重入。`construction=True` 是单独允许重叠的选项。完整换图仍可能暂停仿真线程，频繁限行优先使用车道批量接口。
 
-**中文入口**　[柏林拆路与整城实测](docs/BERLIN_BEST_V2.md) · [城建接入](docs/CITY_TRAFFIC.md) · [道路、车道、信号与人车字段](docs/CITY_OPERATIONS.md) · [SUMO 统计对照](docs/CITY_RESULTS.md) · [开发计划](docs/DYNAMIC_NETWORK_PLAN.md#live-trial)。施工建议先用 `live=True`。车辆可以短暂离网，在有合法空间后重新出现。没有路时保留任务，接通后重算。这个策略不启用允许重叠的施工选项。
+<details>
+<summary>Examples and guides by task</summary>
 
 | Goal | Start here |
 |---|---|
@@ -32,13 +34,19 @@ It reads SUMO networks, routes and configurations, and runs individual vehicles 
 | Dispatch a train and a passenger on fixed track | [Rail example](examples/live_rail.py) |
 | Check whether additional threads help | [Worker benchmark](#performance) |
 
+</details>
+
 psim2 implements a [subset](#scope) of [Eclipse SUMO 1.28.0](https://github.com/eclipse-sumo/sumo/tree/v1_28_0). It is an independent, experimental project with no affiliation to Eclipse SUMO or DLR. Native scene and checkpoint formats may evolve. Use SUMO itself when you need its GUI, an unsupported model or an exact reference trajectory.
 
 ## Build
 
 Build on Linux or macOS. On Windows, run the same commands inside a WSL2 Linux distribution. You need Make, a C++17 compiler, POSIX threads and the development files for zlib and Expat. The Makefile uses `clang++` on macOS and `g++` elsewhere. Set `CXX` to choose another compiler.
 
+Clone the release tag and build the executable. If you already have the source, start with `make` at the repository root.
+
 ```sh
+git clone --branch v0.3-experimental https://github.com/Xiaoyu-0906/psim2.git
+cd psim2
 make -C psim2 -j4
 ```
 
@@ -87,7 +95,16 @@ make -C psim2 -j4 inprocess
 LIBSUMO_AS_TRACI=quiet PYTHONPATH="$PWD/experimental/inprocess" python examples/occupied_bridge.py
 ```
 
-The example waits for the car to enter the bridge, cuts both paths, waits ten simulated seconds, then connects a bypass. Each line is JSON. Watch `on-bridge`, `relocating`, `no-path` and `resumed`. The car keeps its slot. A null pose hides it during construction. A changed segment starts a new visual track. A commuter on a different street walks to a stop, rides a bus and walks to the destination.
+The example waits for a car to enter the bridge, cuts both paths, waits ten simulated seconds and connects a bypass. A commuter on another street walks to a stop, rides a bus and walks to the destination. Each line is JSON.
+
+| Event | What the host should see |
+|---|---|
+| `on-bridge` | The car is moving on the road that will be removed. |
+| `relocating`, `no-path`, `waiting` | Keep the trip and its vehicle slot. Hide the car while its pose is null. |
+| `resumed` | The same car is on `bypass_0`. Start a new visual segment at that position. |
+| `complete` | One displacement, one reinsertion and no outstanding construction holds. |
+
+Choose an edit policy before publishing a network.
 
 | Policy | Use it when |
 |---|---|
@@ -202,6 +219,28 @@ The [benchmark](tools/threadbench.py) compares work counters and CSV hashes befo
 For throughput measurements, use a larger network and omit `--fcd` unless trajectory output is part of the workload. Leave out `--force-workers` to measure the normal small-step shortcut. By default, regular movement runs serially below 256 active vehicles and 256 active people. Large arrivals, search batches and reentry work can engage the workers separately. Native `summary.txt` reports `pool.route` and `sharedDepartureSearches`. See [timing fields and benchmark options](docs/ENVIRONMENT.md#measuring-the-parallel-phases).
 
 Earlier [city benchmarks](docs/COMPARISONS.md#wall-time-and-cpu-measurements) compare psim2 to stock SUMO on the same machine. Those ratios measure different engines. Worker scaling compares a single build at different thread counts. Both depend on the scenario, system load and output volume.
+
+### Berlin benchmarks
+
+These measurements used the v0.3 engine in Linux on Windows (WSL2) with a one-second simulation step, the same pre-routed car demand and bus schedules, and the same output types. The native conversion cache was warm. Wall time covers process start through exit. Speedup compares **one and six psim2 workers** for each seed.
+
+| BeST v2 window | 1 worker | 6 workers | Speedup |
+|---|---:|---:|---:|
+| Berlin, 15:00–16:30, one seed | 1,958.08 s | 352.78 s | 5.55× |
+| Mitte, 07:00–09:00, three seeds | 132.89–161.48 s | 44.91–52.74 s | 3.06× median |
+
+The Berlin run loaded 250,289 vehicles and peaked at 39,061 on the road. Both thread counts produced identical trip records, per-second traffic summaries and stop records. SUMO 1.28.0 completed 211,719 trips and psim2 completed 211,629. Mean completed travel times were 740.33 s and 738.75 s. For the 209,951 trips completed by both engines, the mean absolute difference was 63.96 s. The shared machine's load and the chosen window affect timing.
+
+**Editing an occupied street** was a separate replay with 915 active vehicles. A permission change plus the next step took 71.6 ms with six workers and index verification. Removing the road and rebuilding its two junctions took 4.41 s of background preparation, 919 ms for preview and 141 ms to commit the preview. The edit left 909 trips waiting for a route. After restoration the remaining 11 vehicles waiting for a gap reentered on the next step. All 14 construction relocations across both edits ended in reentry. The run recorded two ordinary congestion teleports and zero collisions. These individual events exclude rendering.
+
+See [inputs, timings and repeat runs](docs/BERLIN_BEST_V2.md) and the [SUMO comparison protocol](docs/CITY_RESULTS.md). To prepare the fixed-network windows, set `PSIM2_BEST_DIR` to the extracted BeST v2 directory. The data is external. Use new output directories.
+
+```sh
+python3 tools/bestwindow.py mitte --out work/best-mitte
+python3 tools/bestwindow.py berlin --out work/best-berlin
+```
+
+Both commands produce `cars.rou.xml` and `window.sumocfg`. Follow the [paired run instructions](docs/BERLIN_BEST_V2.md#berlin-replay) to compare identical windows in SUMO and psim2.
 
 ## Agreement with SUMO
 
@@ -336,6 +375,8 @@ Use [road updates](docs/NET_UPDATES.md#release-temporary-lane-edits) to release 
 
 ## Testing
 
+The v0.3 WSL build passed **418 project tests** with the in-process library enabled. A separate comparison matched **2,260 of 2,507** selected SUMO 1.28.0 cases. These include 69 expected errors and 108 cases without vehicle or person states to compare. The ordered six-worker rerouting comparison matched 229 of 231 cases. The [full breakdown and commands](docs/CITY_RESULTS.md#回归与原版案例的区别) cover the remaining differences, including sublane motion, opposing lanes and traffic lights.
+
 Use the Python environment above. Build the shared library before test discovery so the embedded checks run.
 
 ```sh
@@ -386,6 +427,7 @@ For the city adapter, run these after the in-process build. Use new output names
 ```sh
 python3 -m unittest discover -s tests -v -k test_walk_edits -k test_live_access -k test_route_tree -k test_city_traffic -k test_ordered_workers
 python3 -m unittest discover -s tests -v -k test_city_boundaries -k test_live_reentry -k test_transfer_routing
+python3 -m unittest discover -s tests -v -k test_live_turn -k test_live_actuated -k test_bestwindow
 python3 tools/city_route_bench.py --out work/queries.json --threads 1 6
 python3 tools/live_access_bench.py --out work/access.json --threads 1 6
 python3 tools/live_access_bench.py --out work/full.json --threads 1 6 --check full
@@ -395,17 +437,20 @@ python3 tools/live_access_bench.py --out work/full.json --threads 1 6 --check fu
 
 | Version | Source and migration |
 |---|---|
-| Development | Cancellable queries, local live permission checks and pedestrian detours. Payload 17 is used only for disconnected walking legs. |
+| [v0.3-experimental](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.3-experimental) | Live junction edits, route recovery and waiting walks. See [release changes](CHANGELOG.md) and [native saves](docs/STATE.md). |
+| [Snapshot immediately before v0.3](https://github.com/Xiaoyu-0906/psim2/tree/snapshot-before-v0.3) | Main at `9b049f0`, the same commit as v0.2. |
 | [v0.2-experimental](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.2-experimental) | Live road work, parallel route batches and the optional city adapter. See the [changelog](CHANGELOG.md) and [checkpoint guide](docs/STATE.md). |
 | [Snapshot immediately before v0.2](https://github.com/Xiaoyu-0906/psim2/tree/snapshot-before-v0.2) | The previous main branch at `fc0c57e`, including the updates following the first release. |
 | [v0.1-experimental](https://github.com/Xiaoyu-0906/psim2/releases/tag/v0.1-experimental) | The original experimental release. |
 
-Use a separate checkout and output directory when comparing versions.
-To keep the current checkout untouched, run `git fetch --tags origin` and
-`git worktree add --detach ../psim2-before-v0.2 snapshot-before-v0.2`.
-Retain the original input files with older saves. Live construction uses
-payload 16 or 17. v0.2 can read 16. Keep copies before migrating, and save
-the host's entrance mappings and unsent requests alongside the engine save.
+**Upgrading from v0.2.** Rebuild the in-process library and use the Python adapter from the same checkout. Keep the original inputs, a copy of older saves, the host's entrance mappings and unsent tasks. Live road work uses native payload 16. A disconnected walking leg can require payload 17, which v0.2 cannot read. Restore the host queues after loading a checkpoint. See [checkpoint formats](docs/STATE.md).
+
+To compare versions without disturbing the current checkout, use a separate worktree and output directory.
+
+```sh
+git fetch --tags origin
+git worktree add --detach ../psim2-before-v0.3 snapshot-before-v0.3
+```
 
 ## Repository layout
 
@@ -417,6 +462,7 @@ examples/grid3x3/         Preconverted native scene that runs without SUMO
 examples/signal/          Small SUMO network with a traffic light, used in the examples above
 examples/live_construction.py  Live overlap, undo and checkpoint recovery in one episode
 examples/live_city.py      Road planning, live demand, pedestrian and bus activity
+examples/occupied_bridge.py  Cut a bridge under a car, wait for a path and resume
 examples/walk_closure.py   Walk to a bus after a simultaneous road and sidewalk closure
 examples/live_rail.py      Fixed-track service and passenger admission
 experimental/inprocess/   In-process Python adapter
