@@ -254,6 +254,7 @@ private:
 // also have their projection recorded in the retained plan.
 using Preview = std::unique_ptr<Prepared>;
 void preservePeople(const Sim& live, Prepared& plan, const RoadBinding& binding, ThreadPool& workers);
+void occupyEditedLoop(Sim& s, int detector, int vehicle);
 Preview stageWalkingPermissions(Sim& live, const std::vector<std::pair<int, SVCPermissions>>& changes);
 std::string publish(Sim& live, const NetworkRequest& request, Preview& slot, bool detailed = true,
                     NetworkDraft* draft = nullptr, Preview* retired = nullptr, bool listJourneys = true);

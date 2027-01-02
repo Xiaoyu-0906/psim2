@@ -276,6 +276,30 @@ bool needsRelocation(const Sim& old, const Sim& s, int v, const std::vector<int>
     };
     return changed(k.lane) || std::any_of(k.further.begin(), k.further.end(), changed);
 }
+
+// A held route can consist of two disconnected anchors. Do not mistake
+// its destination for a turn that the occupied lane can actually enter.
+bool servesExit(const Network& net, int lane, int exit, SVCPermissions vc) {
+    if (exit < 0) return false;
+    const auto& origin = net.lanes.at(lane);
+    if (origin.internal) {
+        const auto& to = net.lanes.at(net.normalSuccessorLane(lane));
+        return to.edge == exit && to.allows(vc);
+    }
+    for (int link : origin.links) {
+        const auto& turn = net.links[link];
+        const auto& to = net.lanes[turn.lane];
+        if (to.edge == exit && to.allows(vc) && (turn.via < 0 || net.lanes[turn.via].allows(vc))) return true;
+    }
+    return false;
+}
+
+bool onCommittedTurn(const Sim& s, int v) {
+    const auto& x = s.veh[v];
+    if (x.status != VehStatus::RUNNING || s.rerouteOriginIdx(v) == x.routeIdx) return false;
+    if (!x.stops.empty() && x.stops.front().routeIdx == x.routeIdx) return false;
+    return s.isInternal(s.kin[v].lane) || servesExit(s.net, s.kin[v].lane, s.routeEdge(v, 1), x.vclass);
+}
 }  // namespace
 
 void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
@@ -325,19 +349,6 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
             for (int i = at; !broken && i + 1 < int(mapped.size()); ++i)
                 broken = !s.net.allowedLanes(mapped[i], mapped[i + 1], x.vclass);
         }
-        // A cut far downstream does not cancel a turn already in progress.
-        // Keep its actual exit as the first route anchor. The commitment
-        // check has already evacuated changed junctions and lost footprints.
-        int committedExit = -1;
-        if (internal && (broken || reduced || held || legacyHold) && !p.evacuate.count(v)) {
-            if (x.stops.empty() && size_t(at + 1) < path.size()) {
-                const int exitLane = s.net.normalSuccessorLane(lanes.at(old.kin[v].lane));
-                const auto& exit = s.net.lanes.at(exitLane);
-                if (exit.edge == edges.at(path[at + 1]) && exit.edge != target && exit.allows(x.vclass))
-                    committedExit = exit.edge;
-            }
-            if (committedExit < 0) p.evacuate.insert(v);
-        }
         // Unrelated edits must not redraw a route, restart a circuit or
         // reset a hold. A restored anchor or entry junction can still wake it.
         if (detached && held && !reduced && last->junction.empty() &&
@@ -349,14 +360,12 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
             ++p.blocked;
             continue;
         }
-        const bool displaced = p.evacuate.count(v);
+        bool displaced = p.evacuate.count(v);
         if (!reduced && !held && !legacyHold && !missing && !broken && !displaced) {
             if (!x.exr().replacedRoutes.empty()) rememberRoutes(old, v, traffic.trips[v], x);
             continue;
         }
-        const bool serviceTransfer = (off || displaced) && target >= 0 && transferableService(x);
-        check((x.stops.empty() || (!missing && !off && !displaced) || serviceTransfer) &&
-              x.exr().via.empty() && x.exr().fullRoute < 0 &&
+        check(x.exr().via.empty() && x.exr().fullRoute < 0 &&
               x.exr().arrivalIdx < 0 && !x.departTriggered, "cannot change mandatory itinerary for ", x.id);
         auto& trip = traffic.trips[v];
         rememberRoutes(old, v, trip, x);
@@ -380,12 +389,29 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
                 continue;
             }
         }
+        // Freeze a valid suffix above before considering relocation. For
+        // a downstream edit keep the physical exit both on the turn and
+        // inside the same braking boundary used by ordinary rerouting.
+        int committedExit = -1;
+        if (active && !displaced && onCommittedTurn(old, v)) {
+            const int exit = edges.at(path.at(at + 1));
+            if (servesExit(s.net, lanes.at(old.kin[v].lane), exit, x.vclass)) committedExit = exit;
+        }
+        if (internal && !displaced && committedExit < 0) {
+            p.evacuate.insert(v);
+            displaced = true;
+        }
+        const bool serviceTransfer = (off || displaced) && target >= 0 && transferableService(x);
+        check(x.stops.empty() || (!missing && !off && !displaced) || serviceTransfer,
+              "cannot change mandatory itinerary for ", x.id);
         if (!off && !(pending && held)) {
             trip.origin = first;
             trip.junction.clear();
         }
         trip.destination = goal;
-        if (!held) trip.requireReturn = first == goal && size_t(at + 1) < path.size();
+        if (!held) trip.requireReturn = committedExit >= 0
+            ? committedExit == target && size_t(at + 2) < path.size()
+            : first == goal && size_t(at + 1) < path.size();
         if (displaced) {
             evacuate(old, p, v, trip);
             trip.downstream = old.net.edges.at(path.at(at)).to;
@@ -424,7 +450,7 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
         std::vector<int> anchors;
         if (from >= 0) anchors.push_back(from);
         if (committedExit >= 0) anchors.push_back(committedExit);
-        int lastVisit = at + (displaced && internal ? 1 : 0);
+        int lastVisit = at + int(committedExit >= 0 || (displaced && internal));
         for (auto& stop : x.stops) {
             check(stop.routeIdx >= lastVisit, "out-of-order stop for ", x.id);
             const int mapped = edges.at(path.at(stop.routeIdx));
@@ -492,7 +518,8 @@ void routeService(const Sim& s, Search& job, Sim::RouteWS& ws) {
         if (start < 0 || !s.net.edgeAllows(start, x.vclass)) return;
         // A replacement road preceding the first unserved stop does not
         // have an occurrence in the retained stop list.
-        int last = start == job.source && road.at(x.routeIdx) == start ? x.routeIdx : -1;
+        const int origin = x.routeIdx + int(onCommittedTurn(s, job.vehicle));
+        int last = start == job.source && road.at(origin) == start ? origin : -1;
         std::vector<int> path{start}, leg, occurrences;
         auto advance = [&](int occurrence) {
             if (last == occurrence) return true;
@@ -663,10 +690,6 @@ public:
     }
 };
 
-bool onCommittedTurn(const Sim& s, int v) {
-    return s.veh[v].status == VehStatus::RUNNING && s.isInternal(s.kin[v].lane);
-}
-
 void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
            const std::vector<int>& vehicles, ThreadPool& workers, Prepared* plan) {
     if (vehicles.empty()) return;
@@ -777,7 +800,7 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             route = job.result;
             if (trip.offRoad) projectSplit(s, trip, v, route);
             for (size_t j = 0; j < x.stops.size(); ++j)
-                x.stops[j].routeIdx = job.stopOccurrences.at(j);
+                x.stops[j].routeIdx = job.stopOccurrences.at(j) + int(approach >= 0);
             if (!trip.offRoad && approach < 0) trip.origin = s.net.edges.at(route.front()).id;
             ++x.nReroutes;
             x.initReplaced = false;
@@ -787,7 +810,9 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             if (job.destination >= 0 && (job.source != job.destination || job.requireReturn))
                 route.push_back(job.destination);
         }
-        if (approach >= 0) route.insert(route.begin(), approach);
+        // A failed service search retains the original stop itinerary,
+        // which still includes its incoming road.
+        if (approach >= 0 && (!job.result.empty() || x.stops.empty())) route.insert(route.begin(), approach);
         trip.circulating = job.circulating;
         if (blocked) {
             // Do not apply time spent waiting for a road to a virtual
@@ -993,7 +1018,7 @@ bool reenterRoad(Sim& s, int v, LiveTrip& trip, const BodyIndex* index, Sim::Ree
             if (!s.isInsertionSuccess(v, lane, 0, pos, false, false, &run)) continue;
             // The generic teleport path already registered its virtual
             // lane. A construction transfer had no lane until this point.
-            s.loopNotifyEnterNow(v, lane);
+            for (int detector : s.laneLoops.at(lane)) occupyEditedLoop(s, detector, v);
             // Neither the construction jump nor a second departure belongs
             // in trip distance, demand counters or the device event heaps.
             x.routeLength -= pos;
@@ -1019,6 +1044,18 @@ bool reenterRoad(Sim& s, int v, LiveTrip& trip, const BodyIndex* index, Sim::Ree
     return false;
 }
 }  // namespace
+
+// A work-site placement can begin halfway along an extended detector.
+// There is no preceding movement over its entry point. Use the whole
+// footprint here, without changing ordinary SUMO movement notifications.
+void occupyEditedLoop(Sim& s, int detector, int v) {
+    auto& loop = s.loops.at(detector);
+    const auto& ignored = s.veh[v].noRem;
+    if (!s.detects(loop, v) || std::find(ignored.begin(), ignored.end(), loop.lane) != ignored.end() ||
+            s.positionOnLane(v, loop.lane) < loop.pos || s.backPositionOnLane(v, loop.lane) > loop.endPos) return;
+    if (std::none_of(loop.onDet.begin(), loop.onDet.end(), [v](const auto& r) { return r.first == v; }))
+        loop.onDet.emplace_back(v, STEPS2TIME(s.now));
+}
 
 void reenterRoads(Sim& s, const std::vector<int>& arrivals, std::vector<int>& keep) {
     auto& state = *s.netUpdates;

@@ -212,12 +212,18 @@ def isolated_destination(api, check, mode, workers, size):
         api.close()
 
 
-def shared_goal(api, check, mode, workers):
+def shared_goal(api, check, mode, workers, class_limit=False):
     # At low speed factors the fast branch B wins. Once both branches
     # hit the vehicle's speed cap, the shorter C wins. An approximate
     # reverse path must never replace the individual forward decisions.
     graph = ET.fromstring(roads("open"))
     graph.find("edge[@id='C']/lane").attrib.update(length="80", speed="7")
+    if class_limit:
+        road_type = ET.Element("type", id="local")
+        ET.SubElement(road_type, "restriction", vClass="passenger", speed="7")
+        graph.insert(0, road_type)
+        graph.find("edge[@id='C']").set("type", "local")
+        graph.find("edge[@id='C']/lane").set("speed", "15")
     ET.ElementTree(graph).write("alternatives.xml")
     n = 96
     types = [f'<vType id="t{i}" speedFactor="{.6+i/80}" speedDev="0" maxSpeed="11" sigma="0"/>'
@@ -233,6 +239,10 @@ def shared_goal(api, check, mode, workers):
         api.simulationStep()
         check.assertEqual(len(api.getRoadWorkState()["holds"]), n)
         check.assertEqual(api.restoreLaneOverrides(list(mask), expectedRevision=2)["status"], "published")
+        if class_limit:
+            # Both the class limit times the driver's factor and the
+            # temporary speed cap must hold on this same reopening step.
+            check.assertEqual(api.setLaneSpeeds({"C_0": 8}, expectedRevision=3)["status"], "published")
         api.simulationStep()
         work = api.getRoadWorkState(includeAccess=True)
         check.assertEqual(work["lastAccess"]["bounded"], n)
@@ -240,11 +250,14 @@ def shared_goal(api, check, mode, workers):
         choices = set()
         for i in range(n):
             job = {"id": f"q{i}", "type": f"t{i}", "from": "A", "to": "D"}
-            scalar = api.planRoutes([job], expectedRevision=3)["rows"][0]
+            scalar = api.planRoutes([job], expectedRevision=4 if class_limit else 3)["rows"][0]
             actual = api.vehicle.getRoute(f"v{i}")
             check.assertEqual(actual, tuple(scalar["edges"]))
             choices.add(actual)
-        check.assertEqual(choices, {("A", "B", "D"), ("A", "C", "D")})
+        expected = {("A", "B", "D")}
+        if not class_limit:
+            expected.add(("A", "C", "D"))
+        check.assertEqual(choices, expected)
     finally:
         api.close()
 
@@ -275,7 +288,8 @@ if __name__ == "__main__":
             libsumo.close()
             chains = [isolated_destination(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]), n)
                       for n in (12, 85)]
-            shared_goal(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]))
+            for class_limit in (False, True):
+                shared_goal(libsumo, unittest.TestCase(), sys.argv[1], int(sys.argv[2]), class_limit)
             print(normal, loops, *chains)
         finally:
             if libsumo.isLoaded():

@@ -711,7 +711,7 @@ is separate from relocation via a checked off-road transfer.
 | Situation | Live behavior |
 |---|---|
 | A turn or a future leg disappears | Keep the driven prefix and search for a legal suffix. Preserved service stops stay in order. |
-| A later road disappears while the car is crossing a different junction | On an intact internal movement, keep the chosen exit of a simple trip. Find a route from that exit or let the car clear the junction and wait on the exit road. |
+| A later road disappears after a driver has committed to a turn | Keep a surviving exit when the driver is crossing a different junction or is already inside its braking distance. Route from the exit or clear the junction and wait on the exit road. |
 | No connection | Keep a pending vehicle at its origin or let an active vehicle wait at the broken route. Restore connectivity or a permission to wake the request. |
 | `roam=True` and a legal circuit exists | An active car may take a circuit of at most 32 edges back to the same road. The original destination stays pending. Vehicles with stop obligations do not take a discretionary circuit. |
 | The head, tail or occupied internal movement loses its road | Remove the vehicle from the candidate lane queues and reservations. Preserve the slot and original departure. Prefer the same road or a valid continuation from the lost road's upstream junction. When that junction was removed, look back along the driven prefix. |
@@ -738,6 +738,9 @@ If the approach to that junction survives and has sufficient braking
 space in both graphs, a downstream edit need not displace the vehicle.
 The [turn regression](../tests/test_live_turn.py) also covers a shortened
 road that really does remove the position occupied by a waiting car.
+Removing a road behind the vehicle preserves an intact suffix, including
+a last turn onto the destination and its mandatory stops. An unsuccessful
+retry must not duplicate the approach or shift a stop to another edge.
 For a live endpoint trip to a position behind its starting position on
 the same directed road, keep waiting until a real return path exists.
 The ordinary loader retains SUMO's same-edge fallback. A numeric departure
@@ -770,14 +773,19 @@ Ordinary fixed-time traffic lights can be added, changed or removed when
 there are no competing programs, external controls, detectors, schedules
 or signal output bindings. Matching controllers retain their clocks by ID.
 
-For actuated lights with automatically generated detectors, live edits
-can also change the turns served by an existing program. Keep the same
-controllers in the same order with the original phase definitions. At
-publication, the candidate keeps its own detector indices and phase bindings.
+Independent actuated lights with automatically generated detectors can
+be added or removed in live mode. An existing controller can serve a
+different set of turns while retaining its ID and phase definitions.
+Moving an unrelated light to a new array slot does not change its priority
+or displace cars approaching it. The candidate keeps its own detector
+indices and phase bindings.
 An unchanged detector inherits history by controller, approach lane and
 physical placement. A new detector samples vehicles already covering it.
 An evacuated car leaves its old loop and activates a new one only after a
-successful insertion. See the [two-controller test](../tests/test_live_actuated.py).
+successful insertion. This includes a vehicle placed inside a long detector.
+Temporary limits and permissions retain the original layout. If the physical
+loop moves, the last time its approach received green survives when its
+served phases still match. See the [two-controller test](../tests/test_live_actuated.py).
 This requires a network of independent static or actuated programs without
 custom actuation parameters, alternate programs, external detector bindings,
 switching rules, schedules or signal output streams. The stricter binding

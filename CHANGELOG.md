@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the exit of a committed turn during a downstream edit. Preserve stop occurrences after a retry and keep vehicles on their final turn when a road behind them disappears.
+- Add and remove independent actuated lights in live mode. Match surviving signals by ID and carry generated loop observations by approach and physical location. Recheck detector occupancy across construction transfers.
+
 - Avoid repeated city-wide searches when a closure isolates a destination. On reopening, bound eligible forward searches using the shared destination and each driver's own feasible cost. Keep that driver's route choice and arrival accounting.
 
 - Recheck permission changes during both ordinary gridlock transfers and construction reentry. Hold disconnected trips until a legal continuation exists. Retain future lane edits across graph replacement and preserve original route slots when a shared itinerary forks.

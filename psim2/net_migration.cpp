@@ -187,8 +187,9 @@ struct Correspondence : RoadBinding {
     std::vector<int> movements;
     std::set<std::string> changed;
     bool retainedRoadsStable = true;  // adds/removals in detached components only
-    bool fixedSignals = false;
+    bool localSignals = false;
     std::vector<int> signalSources;  // candidate -> surviving old program, or -1
+    std::vector<int> loopTargets;  // original -> matching generated detector, or -1
     bool identical = true;  // except for the ordinary speed changes below
     std::vector<std::pair<int, double>> speeds;
 
@@ -201,18 +202,16 @@ struct Correspondence : RoadBinding {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
                                                   [&](int i, int j) { return lanes[i] == j; });
     }
-    bool independentSignals(const Sim& live) const {
-        return old.signalLoops.empty() && net.signalLoops.empty() && live.programSchedules.empty() &&
-               live.client.inactivePrograms.empty() && live.sensors.signals.empty() &&
-               live.sensors.switches.empty() && live.signalAreas.empty();
+    bool sameController(int i, int j) const {
+        if (i < 0 || j < 0) return i == j;
+        return old.tls.at(i).id == net.tls.at(j).id;
     }
     // A named detector, alternate program or switching rule can observe
     // detector numbers. Those networks still use the strict binding below.
-    bool generatedOnly(const Sim& live, const std::vector<SignalProgram>& input) const {
-        if (!independentSignals(live) || !live.arrivalLoops.empty()) return false;
-        for (size_t i = 0; i < old.tls.size(); ++i) {
-            const auto& d = old.tls[i];
-            if (!d.alternatives.empty() || (!input.empty() && !sameProgram(input.at(i), d))) return false;
+    static bool generatedOnly(const Network& n) {
+        if (!n.signalLoops.empty()) return false;
+        for (const auto& d : n.tls) {
+            if (!d.alternatives.empty()) return false;
             if (d.type == "static") continue;
             if (d.type != "actuated" || !d.params.empty() || !d.conditions.empty() ||
                     !d.assignments.empty() || !d.functions.empty()) return false;
@@ -221,15 +220,12 @@ struct Correspondence : RoadBinding {
         }
         return true;
     }
-    // A fixed controller with no other owner can be created, removed or
-    // rebuilt. Retain phase clocks by ID only for identical movements.
-    bool bindFixedSignals(const Sim& live, const std::vector<SignalProgram>& input) {
-        auto simple = [](const Network& n) {
-            return std::all_of(n.tls.begin(), n.tls.end(), [](const TLSDef& d) {
-                return d.type == "static" && d.alternatives.empty();
-            });
-        };
-        if (!simple(old) || !simple(net) || !independentSignals(live)) return false;
+    // An independent controller can appear or disappear. Match survivors
+    // by external ID. Slots can shift even far away from the work site.
+    bool bindLocalSignals(const Sim& live, const std::vector<SignalProgram>& input) {
+        if (!generatedOnly(old) || !generatedOnly(net) || !live.programSchedules.empty() ||
+                !live.client.inactivePrograms.empty() || !live.sensors.signals.empty() ||
+                !live.sensors.switches.empty() || !live.signalAreas.empty() || !live.arrivalLoops.empty()) return false;
         auto invalidate = [&](const Network& graph, const TLSDef& signal) {
             identical = false;
             for (const auto& group : signal.links) for (int link : group) {
@@ -242,6 +238,20 @@ struct Correspondence : RoadBinding {
             const auto& a = old.tls[i];
             const auto& base = input.empty() ? static_cast<const SignalProgram&>(a) : input.at(i);
             const int j = lookup(net.tlsIdx, a.id);
+            if (j != int(i)) identical = false;
+            if (a.type == "actuated" || (j >= 0 && net.tls[j].type == "actuated")) {
+                require(sameProgram(base, a), "cannot change client-controlled signal ", a.id);
+                if (j < 0) {
+                    require(!live.tlsRT.at(i).forced, "cannot remove client-controlled signal ", a.id);
+                    invalidate(old, a);
+                } else {
+                    // Changed turn groups get candidate-local detector
+                    // bindings. They must still serve the same phases.
+                    require(sameProgram(base, net.tls[j]), "signal program changed: ", a.id);
+                    signalSources[j] = int(i);
+                }
+                continue;
+            }
             bool keep = j >= 0 && sameProgram(base, net.tls[j]) && a.links.size() == net.tls[j].links.size();
             for (size_t k = 0; keep && k < a.links.size(); ++k) {
                 std::vector<int> mapped, incoming(net.tls[j].links[k]);
@@ -267,9 +277,11 @@ struct Correspondence : RoadBinding {
                 live.netUpdates->live.programs : live.initialPrograms;
         if (plan.liveRoads) {
             plan.traffic.programs.assign(net.tls.begin(), net.tls.end());
-            fixedSignals = bindFixedSignals(live, input);
-            if (fixedSignals) return;
-            plan.automaticLoops = generatedOnly(live, input);
+            localSignals = bindLocalSignals(live, input);
+            if (localSignals) {
+                plan.automaticLoops = !live.loops.empty() || !plan.next.loops.empty();
+                return;
+            }
         }
         require(net.tls.size() == old.tls.size(), "signal set changed");
         require(net.signalLoops.size() == old.signalLoops.size(), "signal detector set changed");
@@ -287,13 +299,9 @@ struct Correspondence : RoadBinding {
             // the original program before restoring the effective one.
             const SignalProgram& base = input.empty()
                 ? static_cast<const SignalProgram&>(a) : input.at(t);
-            const bool rebind = plan.automaticLoops && a.type == "actuated";
             require(a.id == b.id && sameProgram(base, b) && a.alternatives.size() == b.alternatives.size()
                     && std::equal(a.alternatives.begin(), a.alternatives.end(), b.alternatives.begin(), sameProgram)
-                    && (rebind || a.links.size() == b.links.size()), "signal program or index changed: ", a.id);
-            // Lane correspondence already marks the changed junctions.
-            // Their commitments will be evacuated before cars can move.
-            if (rebind) continue;
+                    && a.links.size() == b.links.size(), "signal program or index changed: ", a.id);
             for (size_t i = 0; i < a.links.size(); ++i) {
                 std::vector<int> mapped, current(b.links[i]);
                 for (int x : a.links[i]) mapped.push_back(movements[x]);
@@ -428,8 +436,9 @@ struct Correspondence : RoadBinding {
                 if (p >= b.links.size()) continue;
                 auto& y = net.links[b.links[p]];
                 if (lanes[x.lane] != y.lane || (x.via < 0 ? y.via >= 0 : lanes[x.via] < 0 || lanes[x.via] != y.via)
-                    || std::tie(x.dir, x.offState, x.tls, x.tlIndex, x.visibility, x.keepClear, x.indirect) !=
-                       std::tie(y.dir, y.offState, y.tls, y.tlIndex, y.visibility, y.keepClear, y.indirect)) {
+                    || !sameController(x.tls, y.tls)
+                    || std::tie(x.dir, x.offState, x.tlIndex, x.visibility, x.keepClear, x.indirect) !=
+                       std::tie(y.dir, y.offState, y.tlIndex, y.visibility, y.keepClear, y.indirect)) {
                     changed.insert(e.to);
                     continue;
                 }
@@ -462,7 +471,7 @@ struct Correspondence : RoadBinding {
                 if (count != 1) continue;
                 movements[ol] = match;
                 Link& y = net.links[match];
-                if (y.tls == x.tls && y.tlIndex == x.tlIndex) {
+                if (sameController(x.tls, y.tls) && y.tlIndex == x.tlIndex) {
                     y.state = x.state;
                     y.lastGreenState = x.lastGreenState;
                     y.lastStateChange = x.lastStateChange;
@@ -674,10 +683,22 @@ void preserveSignalAreas(const Sim& live, Sim& next, const Correspondence& m) {
 // initTLS has already built candidate-local detector names, slots, approach
 // lanes and phase membership. A change at the first controller can renumber
 // every loop in the city. Carry only the clock and matching observations.
-void rebindAutomaticLoops(const Sim& live, Sim& next, const Correspondence& m, std::vector<int>& fresh) {
+void rebindLocalSignals(const Sim& live, Sim& next, Correspondence& m, std::vector<int>& fresh) {
+    m.loopTargets.assign(live.loops.size(), -1);
     for (size_t t = 0; t < next.tlsRT.size(); ++t) {
-        const auto& a = live.tlsRT.at(t);
         auto& b = next.tlsRT[t];
+        const int source = m.signalSources[t];
+        if (source < 0) {
+            for (const auto& y : b.loops) fresh.push_back(y.loop);
+            next.setTLSignals(int(t));  // a retimed static program may reuse a physical link
+            continue;  // initTLS set this new program's phase at the current time
+        }
+        const auto& a = live.tlsRT.at(source);
+        if (!a.actuated) {
+            b = a;
+            next.setTLSignals(int(t));
+            continue;
+        }
         b.step = a.step;
         b.lastSwitch = a.lastSwitch;
         b.lastEnd = a.lastEnd;
@@ -695,6 +716,9 @@ void rebindAutomaticLoops(const Sim& live, Sim& next, const Correspondence& m, s
             });
             auto& detector = next.loops.at(y.loop);
             if (x != a.loops.end()) {
+                // Green service belongs to the approach and its phases.
+                // Moving the loop only invalidates the physical readings.
+                if (x->servedPhase == y.servedPhase) y.lastGreenTime = x->lastGreenTime;
                 const auto& before = live.loops.at(x->loop);
                 const auto& from = m.old.lanes.at(before.lane);
                 const auto& to = m.net.lanes.at(detector.lane);
@@ -702,7 +726,7 @@ void rebindAutomaticLoops(const Sim& live, Sim& next, const Correspondence& m, s
                         before.pos == detector.pos && before.endPos == detector.endPos && before.vTypes == detector.vTypes) {
                     detector.onDet = before.onDet;
                     detector.lastLeaveTime = before.lastLeaveTime;
-                    if (x->servedPhase == y.servedPhase) y.lastGreenTime = x->lastGreenTime;
+                    m.loopTargets.at(x->loop) = y.loop;
                     continue;
                 }
             }
@@ -729,28 +753,14 @@ void refreshLoopOccupancy(Prepared& plan, const std::vector<int>& fresh) {
     for (int index : fresh) {
         auto& loop = s.loops.at(index);
         const int lane = loop.lane;
-        auto observe = [&](int v) {
-            const auto& ignored = s.veh[v].noRem;
-            if (!s.detects(loop, v) || std::find(ignored.begin(), ignored.end(), lane) != ignored.end()) return;
-            if (s.positionOnLane(v, lane) >= loop.pos && s.backPositionOnLane(v, lane) <= loop.endPos)
-                loop.onDet.emplace_back(v, now);
-        };
-        for (int v : s.lanes[lane].vehs) observe(v);
-        for (int v : s.lanes[lane].partials) observe(v);
+        for (int v : s.lanes[lane].vehs) occupyEditedLoop(s, index, v);
+        for (int v : s.lanes[lane].partials) occupyEditedLoop(s, index, v);
     }
 }
 
 // Recreate detector placement on the candidate before transferring history.
 // A changed approach can move a loop upstream even with identical TLS XML.
 void preserveSignals(const Sim& live, Sim& next, const Correspondence& m) {
-    if (m.fixedSignals) {
-        for (size_t t = 0; t < next.tlsRT.size(); ++t) {
-            const int old = m.signalSources[t];
-            if (old >= 0) next.tlsRT[t] = live.tlsRT.at(old);
-            next.setTLSignals(int(t));
-        }
-        return;
-    }
     require(live.loops.size() == next.loops.size(), "actuated detector count changed");
     for (size_t i = 0; i < live.loops.size(); ++i) {
         const auto& a = live.loops[i];
@@ -1144,12 +1154,9 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
             const auto& before = live.laneLoops.at(old);
             const auto& after = s.laneLoops.at(lane);
             require(before.size() == after.size(), "changed transfer detector set ", a.id);
-            for (size_t i = 0; i < before.size(); ++i) {
-                const auto& src = live.loops.at(before[i]);
-                const auto& dst = s.loops.at(after[i]);
-                require(src.pos == dst.pos && src.endPos == dst.endPos && src.vTypes == dst.vTypes,
+            for (int loop : before)
+                require(std::find(after.begin(), after.end(), m.loopTargets.at(loop)) != after.end(),
                         "changed transfer detector input ", a.id);
-            }
         }
         if (!sameGeometry(a, b)) {
             require(plan.construction && translatedLane(live, m, old, lane, limit),
@@ -1625,8 +1632,11 @@ void checkBodies(const Sim& live, Prepared& plan, ThreadPool& workers) {
     }
 }
 
-void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request, Prepared& plan) {
-    if (!live.netUpdates) return;
+void initSignalsAndOverrides(const Sim& live, Sim& s, const NetworkRequest& request, Prepared& plan) {
+    if (!live.netUpdates) {
+        s.initTLS();
+        return;
+    }
     const auto& history = *live.netUpdates;
     auto retiring = [&](const std::string& id) {
         if (!plan.liveRoads || s.net.laneIdx.count(id)) return false;
@@ -1660,21 +1670,32 @@ void carryLaneOverrides(const Sim& live, Sim& s, const NetworkRequest& request, 
                 live.net.edges[a.edge].id == s.net.edges[b.edge].id, "changed edited lane ", id);
         return b;
     };
+    // Temporary limits do not move physical loop detectors. Both accepted
+    // XML forms (base or effective values) must generate the same layout.
+    std::vector<std::pair<Lane*, const Lane*>> speeds, permissions;
     for (const auto& [id, base] : history.originalSpeed) {
         if (retiring(id)) continue;
         auto& b = overrideLane(id);
         const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
         require(b.speed == base || b.speed == a.speed, "conflicting speed on ", id);
-        b.speed = a.speed;
-        b.speedModified = a.speedModified;
+        b.speed = base;
+        speeds.emplace_back(&b, &a);
     }
     for (const auto& [id, base] : history.originalPermissions) {
         if (retiring(id)) continue;
         auto& b = overrideLane(id);
         const auto& a = live.net.lanes.at(live.net.laneIdx.at(id));
         require(b.permissions == base || b.permissions == a.permissions, "conflicting permissions on ", id);
-        b.origPermissions = b.permissions = a.permissions;
+        b.origPermissions = b.permissions = base;
+        permissions.emplace_back(&b, &a);
     }
+    s.initTLS();
+    for (const auto& [target, source] : speeds) {
+        target->speed = source->speed;
+        target->speedModified = source->speedModified;
+    }
+    for (const auto& [target, source] : permissions)
+        target->origPermissions = target->permissions = source->permissions;
     if (!history.originalPermissions.empty()) {
         s.net.edgeVersionPermissions = true;
         for (auto& link : s.net.links)
@@ -2031,8 +2052,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     for (const auto& tls : s.net.tls)
         require(tls.type == "static" || tls.type == "actuated" || tls.type == "delay_based",
                 "unsupported signal ", tls.id);
-    s.initTLS();
-    carryLaneOverrides(live, s, request, *this);
+    initSignalsAndOverrides(live, s, request, *this);
     Correspondence m(live, s.net, request.mapping, keep ? &previewMap : nullptr, *this);
     preserveSignalAreas(live, s, m);
     unchanged = m.identical && m.speeds.empty();
@@ -2059,7 +2079,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     }
     preserveRoadStops(live, s, m, liveRoads);
     std::vector<int> freshLoops;
-    if (automaticLoops) rebindAutomaticLoops(live, s, m, freshLoops);
+    if (m.localSignals) rebindLocalSignals(live, s, m, freshLoops);
     else preserveSignals(live, s, m);
     preserveMeasurements(live, *this, m);
     // Commit swaps the candidate Sim into the live owner. Keep the
