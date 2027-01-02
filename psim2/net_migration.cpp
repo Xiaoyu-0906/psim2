@@ -835,6 +835,24 @@ bool canReplanApproach(const Sim& s, const Correspondence& m, int v, const Link&
     return false;
 }
 
+// A driver can already have registered at the next junction while still
+// crossing the previous one. Count the unentered approach only when it
+// survives and is long enough on both maps. A registration is made before
+// motion, so subtract the distance already driven during that step.
+bool canStopOnNextApproach(const Sim& s, const Correspondence& m, const Approach& a, const Link& link) {
+    const auto& k = s.kin[a.veh];
+    const int incoming = s.net.normalPredecessorLane(link.laneBefore);
+    const auto& lane = s.net.lanes.at(incoming);
+    if (s.routeEdge(a.veh, 1) != lane.edge || s.curEdge(a.veh) == lane.edge ||
+            junction(s.net, k.lane) == junction(s.net, incoming) || s.actionStepLength(a.veh) != DELTA_T)
+        return false;
+    const int next = m.lanes.at(incoming);
+    if (next < 0 || m.net.lanes[next].id != lane.id) return false;
+    const double margin = s.cfBrakeGap(a.veh, k.speed) + SPEED2DIST(k.speed) + s.vt(a.veh).minGap;
+    return std::min(lane.length, m.net.lanes[next].length) > margin &&
+           a.dist - std::max(0., s.veh[a.veh].lastStepDist) > margin;
+}
+
 void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
     for (size_t i = 0; i < s.approaching.size(); ++i) {
         const auto& id = junction(s.net, s.net.links[i].laneBefore);
@@ -843,7 +861,8 @@ void guardCommitments(const Sim& s, const Correspondence& m, Prepared& plan) {
             if (!a.willPass || s.veh[a.veh].status != VehStatus::RUNNING) continue;
             if (plan.liveRoads) {
                 const auto& k = s.kin[a.veh];
-                if (s.isInternal(k.lane) || s.net.lanes[k.lane].length - k.pos < s.cfBrakeGap(a.veh, k.speed))
+                if ((s.isInternal(k.lane) || s.net.lanes[k.lane].length - k.pos < s.cfBrakeGap(a.veh, k.speed)) &&
+                        !canStopOnNextApproach(s, m, a, s.net.links[i]))
                     plan.evacuate.insert(a.veh);
                 ++plan.counts.replannedApproaches;
                 continue;

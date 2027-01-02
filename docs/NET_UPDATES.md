@@ -711,6 +711,7 @@ is separate from relocation via a checked off-road transfer.
 | Situation | Live behavior |
 |---|---|
 | A turn or a future leg disappears | Keep the driven prefix and search for a legal suffix. Preserved service stops stay in order. |
+| A later road disappears while the car is crossing a different junction | On an intact internal movement, keep the chosen exit of a simple trip. Find a route from that exit or let the car clear the junction and wait on the exit road. |
 | No connection | Keep a pending vehicle at its origin or let an active vehicle wait at the broken route. Restore connectivity or a permission to wake the request. |
 | `roam=True` and a legal circuit exists | An active car may take a circuit of at most 32 edges back to the same road. The original destination stays pending. Vehicles with stop obligations do not take a discretionary circuit. |
 | The head, tail or occupied internal movement loses its road | Remove the vehicle from the candidate lane queues and reservations. Preserve the slot and original departure. Prefer the same road or a valid continuation from the lost road's upstream junction. When that junction was removed, look back along the driven prefix. |
@@ -732,6 +733,11 @@ must agree within half a lane width. The engine still checks the body
 and the ordinary insertion rules. A mandatory stop is never skipped.
 Post-reconnection jam timing starts afresh. The driver's actual stop
 duration, impatience and journey statistics are preserved.
+A vehicle may already have requested passage at a second junction.
+If the approach to that junction survives and has sufficient braking
+space in both graphs, a downstream edit need not displace the vehicle.
+The [turn regression](../tests/test_live_turn.py) also covers a shortened
+road that really does remove the position occupied by a waiting car.
 For a live endpoint trip to a position behind its starting position on
 the same directed road, keep waiting until a real return path exists.
 The ordinary loader retains SUMO's same-edge fallback. A numeric departure

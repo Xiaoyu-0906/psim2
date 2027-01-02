@@ -325,7 +325,19 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
             for (int i = at; !broken && i + 1 < int(mapped.size()); ++i)
                 broken = !s.net.allowedLanes(mapped[i], mapped[i + 1], x.vclass);
         }
-        if (internal && (broken || reduced || held)) p.evacuate.insert(v);
+        // A cut far downstream does not cancel a turn already in progress.
+        // Keep its actual exit as the first route anchor. The commitment
+        // check has already evacuated changed junctions and lost footprints.
+        int committedExit = -1;
+        if (internal && (broken || reduced || held || legacyHold) && !p.evacuate.count(v)) {
+            if (x.stops.empty() && size_t(at + 1) < path.size()) {
+                const int exitLane = s.net.normalSuccessorLane(lanes.at(old.kin[v].lane));
+                const auto& exit = s.net.lanes.at(exitLane);
+                if (exit.edge == edges.at(path[at + 1]) && exit.edge != target && exit.allows(x.vclass))
+                    committedExit = exit.edge;
+            }
+            if (committedExit < 0) p.evacuate.insert(v);
+        }
         // Unrelated edits must not redraw a route, restart a circuit or
         // reset a hold. A restored anchor or entry junction can still wake it.
         if (detached && held && !reduced && last->junction.empty() &&
@@ -411,6 +423,7 @@ void stageLiveRoads(const Sim& old, Prepared& p, const std::vector<int>& edges,
         const int from = edgeIndex(s.net, trip.origin);
         std::vector<int> anchors;
         if (from >= 0) anchors.push_back(from);
+        if (committedExit >= 0) anchors.push_back(committedExit);
         int lastVisit = at + (displaced && internal ? 1 : 0);
         for (auto& stop : x.stops) {
             check(stop.routeIdx >= lastVisit, "out-of-order stop for ", x.id);
@@ -650,6 +663,10 @@ public:
     }
 };
 
+bool onCommittedTurn(const Sim& s, int v) {
+    return s.veh[v].status == VehStatus::RUNNING && s.isInternal(s.kin[v].lane);
+}
+
 void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
            const std::vector<int>& vehicles, ThreadPool& workers, Prepared* plan) {
     if (vehicles.empty()) return;
@@ -677,7 +694,10 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
     for (int v : vehicles) {
         const auto& x = s.veh[v];
         const auto& trip = traffic.trips.at(v);
-        const int from = edgeIndex(s.net, trip.origin), to = edgeIndex(s.net, trip.destination);
+        // The new suffix can be shared by cars entering from different
+        // roads. Their own approach is reattached only after the barrier.
+        const int from = onCommittedTurn(s, v) ? s.routeEdge(v, 1) : edgeIndex(s.net, trip.origin);
+        const int to = edgeIndex(s.net, trip.destination);
         const bool circle = traffic.roam && x.status == VehStatus::RUNNING && !trip.circulating;
         const bool invalidLane =
             (x.status == VehStatus::PENDING && from >= 0 && !mayDepartFrom(s.net, x, from)) ||
@@ -742,6 +762,7 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
         auto& trip = traffic.trips.at(v);
         const auto& job = jobs[choice[i]];
         const bool blocked = job.result.empty() || job.circulating;
+        const int approach = onCommittedTurn(s, v) ? s.curEdge(v) : -1;
         auto& route = s.routes.at(x.route);
         // A permission-only wakeup can occur after part of a circuit.
         // Preserve every visited occurrence even if the name repeats.
@@ -757,7 +778,7 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             if (trip.offRoad) projectSplit(s, trip, v, route);
             for (size_t j = 0; j < x.stops.size(); ++j)
                 x.stops[j].routeIdx = job.stopOccurrences.at(j);
-            if (!trip.offRoad) trip.origin = s.net.edges.at(route.front()).id;
+            if (!trip.offRoad && approach < 0) trip.origin = s.net.edges.at(route.front()).id;
             ++x.nReroutes;
             x.initReplaced = false;
         } else if (x.stops.empty()) {
@@ -766,6 +787,7 @@ void solve(Sim& s, LiveTraffic& traffic, std::map<int, Time>& waiting,
             if (job.destination >= 0 && (job.source != job.destination || job.requireReturn))
                 route.push_back(job.destination);
         }
+        if (approach >= 0) route.insert(route.begin(), approach);
         trip.circulating = job.circulating;
         if (blocked) {
             // Do not apply time spent waiting for a road to a virtual
