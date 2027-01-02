@@ -236,7 +236,7 @@ void evacuate(const Sim& old, Prepared& p, int v, LiveTrip& trip) {
     constexpr int safety = IC_COLLISION | IC_LEADER_GAP | IC_FOLLOWER_GAP | IC_JUNCTION;
     check((old.insertionChecksOf(v) & safety) == safety, "disabled reentry gap checks for ", x.id);
     check((x.stops.empty() || transferableService(x)) && x.exr().via.empty() && x.aliasLane < 0 &&
-          x.aliasLoopLane < 0 && x.noRem.empty() && old.laneLoops.at(k.lane).empty(),
+          x.aliasLoopLane < 0 && x.noRem.empty() && (p.automaticLoops || old.laneLoops.at(k.lane).empty()),
           "cannot relocate a stop, via or detector reminder for ", x.id);
     trip.lane = lane.id;
     trip.position = k.pos;
@@ -453,7 +453,8 @@ bool canFit(const Sim& s, int v, int lane) {
     const auto& type = s.vt(v);
     return l.isNormal() && l.allows(s.veh[v].vclass) && l.speed > 0 &&
         type.width <= l.width + NUMERICAL_EPS && l.length >= type.length + 2 * POSITION_EPS &&
-        s.laneLoops.at(lane).empty();
+        (s.laneLoops.at(lane).empty() ||
+         (s.net.signalLoops.empty() && s.signalAreas.empty() && s.arrivalLoops.empty()));
 }
 
 bool hasEntrance(const Sim& s, int v, const std::vector<int>& path) {
@@ -968,6 +969,9 @@ bool reenterRoad(Sim& s, int v, LiveTrip& trip, const BodyIndex* index, Sim::Ree
             x.bestLanes.clear();
             x.lastBestLanesEdge = x.lastBestLanesInternalLane = -1;
             if (!s.isInsertionSuccess(v, lane, 0, pos, false, false, &run)) continue;
+            // The generic teleport path already registered its virtual
+            // lane. A construction transfer had no lane until this point.
+            s.loopNotifyEnterNow(v, lane);
             // Neither the construction jump nor a second departure belongs
             // in trip distance, demand counters or the device event heaps.
             x.routeLength -= pos;

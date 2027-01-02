@@ -201,17 +201,35 @@ struct Correspondence : RoadBinding {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
                                                   [&](int i, int j) { return lanes[i] == j; });
     }
+    bool independentSignals(const Sim& live) const {
+        return old.signalLoops.empty() && net.signalLoops.empty() && live.programSchedules.empty() &&
+               live.client.inactivePrograms.empty() && live.sensors.signals.empty() &&
+               live.sensors.switches.empty() && live.signalAreas.empty();
+    }
+    // A named detector, alternate program or switching rule can observe
+    // detector numbers. Those networks still use the strict binding below.
+    bool generatedOnly(const Sim& live, const std::vector<SignalProgram>& input) const {
+        if (!independentSignals(live) || !live.arrivalLoops.empty()) return false;
+        for (size_t i = 0; i < old.tls.size(); ++i) {
+            const auto& d = old.tls[i];
+            if (!d.alternatives.empty() || (!input.empty() && !sameProgram(input.at(i), d))) return false;
+            if (d.type == "static") continue;
+            if (d.type != "actuated" || !d.params.empty() || !d.conditions.empty() ||
+                    !d.assignments.empty() || !d.functions.empty()) return false;
+            for (const auto& p : d.phases)
+                if (!p.earlyTarget.empty() || !p.finalTarget.empty()) return false;
+        }
+        return true;
+    }
     // A fixed controller with no other owner can be created, removed or
     // rebuilt. Retain phase clocks by ID only for identical movements.
     bool bindFixedSignals(const Sim& live, const std::vector<SignalProgram>& input) {
         auto simple = [](const Network& n) {
-            return n.signalLoops.empty() && std::all_of(n.tls.begin(), n.tls.end(), [](const TLSDef& d) {
+            return std::all_of(n.tls.begin(), n.tls.end(), [](const TLSDef& d) {
                 return d.type == "static" && d.alternatives.empty();
             });
         };
-        if (!simple(old) || !simple(net) || !live.programSchedules.empty() ||
-                !live.client.inactivePrograms.empty() || !live.sensors.signals.empty() ||
-                !live.sensors.switches.empty() || !live.signalAreas.empty()) return false;
+        if (!simple(old) || !simple(net) || !independentSignals(live)) return false;
         auto invalidate = [&](const Network& graph, const TLSDef& signal) {
             identical = false;
             for (const auto& group : signal.links) for (int link : group) {
@@ -251,6 +269,7 @@ struct Correspondence : RoadBinding {
             plan.traffic.programs.assign(net.tls.begin(), net.tls.end());
             fixedSignals = bindFixedSignals(live, input);
             if (fixedSignals) return;
+            plan.automaticLoops = generatedOnly(live, input);
         }
         require(net.tls.size() == old.tls.size(), "signal set changed");
         require(net.signalLoops.size() == old.signalLoops.size(), "signal detector set changed");
@@ -268,9 +287,13 @@ struct Correspondence : RoadBinding {
             // the original program before restoring the effective one.
             const SignalProgram& base = input.empty()
                 ? static_cast<const SignalProgram&>(a) : input.at(t);
+            const bool rebind = plan.automaticLoops && a.type == "actuated";
             require(a.id == b.id && sameProgram(base, b) && a.alternatives.size() == b.alternatives.size()
                     && std::equal(a.alternatives.begin(), a.alternatives.end(), b.alternatives.begin(), sameProgram)
-                    && a.links.size() == b.links.size(), "signal program or index changed: ", a.id);
+                    && (rebind || a.links.size() == b.links.size()), "signal program or index changed: ", a.id);
+            // Lane correspondence already marks the changed junctions.
+            // Their commitments will be evacuated before cars can move.
+            if (rebind) continue;
             for (size_t i = 0; i < a.links.size(); ++i) {
                 std::vector<int> mapped, current(b.links[i]);
                 for (int x : a.links[i]) mapped.push_back(movements[x]);
@@ -645,6 +668,75 @@ void preserveSignalAreas(const Sim& live, Sim& next, const Correspondence& m) {
             b.view.occupants = a.occupants;
             b.halted = detector.halted;
         }
+    }
+}
+
+// initTLS has already built candidate-local detector names, slots, approach
+// lanes and phase membership. A change at the first controller can renumber
+// every loop in the city. Carry only the clock and matching observations.
+void rebindAutomaticLoops(const Sim& live, Sim& next, const Correspondence& m, std::vector<int>& fresh) {
+    for (size_t t = 0; t < next.tlsRT.size(); ++t) {
+        const auto& a = live.tlsRT.at(t);
+        auto& b = next.tlsRT[t];
+        b.step = a.step;
+        b.lastSwitch = a.lastSwitch;
+        b.lastEnd = a.lastEnd;
+        b.nextSwitch = a.nextSwitch;
+        b.switchAdjustment = a.switchAdjustment;
+        b.lastTrySwitchTime = a.lastTrySwitchTime;
+        b.forced = a.forced;
+        next.setTLSignals(int(t));
+        for (auto& y : b.loops) {
+            // A short approach may have its detector on a predecessor.
+            // Check both the intended approach and the physical location.
+            const auto x = std::find_if(a.loops.begin(), a.loops.end(), [&](const auto& item) {
+                return m.lanes.at(item.lane) == y.lane &&
+                       m.old.lanes[item.lane].id == m.net.lanes[y.lane].id;
+            });
+            auto& detector = next.loops.at(y.loop);
+            if (x != a.loops.end()) {
+                const auto& before = live.loops.at(x->loop);
+                const auto& from = m.old.lanes.at(before.lane);
+                const auto& to = m.net.lanes.at(detector.lane);
+                if (m.lanes.at(before.lane) == detector.lane && from.id == to.id && sameGeometry(from, to) &&
+                        before.pos == detector.pos && before.endPos == detector.endPos && before.vTypes == detector.vTypes) {
+                    detector.onDet = before.onDet;
+                    detector.lastLeaveTime = before.lastLeaveTime;
+                    if (x->servedPhase == y.servedPhase) y.lastGreenTime = x->lastGreenTime;
+                    continue;
+                }
+            }
+            fresh.push_back(y.loop);
+        }
+    }
+}
+
+// Removal is a departure from an old sensor, never a through passage.
+// Newly placed loops can already be underneath a car at publication.
+void refreshLoopOccupancy(Prepared& plan, const std::vector<int>& fresh) {
+    auto& s = plan.next;
+    const double now = STEPS2TIME(s.now);
+    if (!plan.evacuate.empty()) {
+        for (auto& loop : s.loops) {
+            auto end = std::remove_if(loop.onDet.begin(), loop.onDet.end(),
+                    [&](const auto& entry) { return plan.evacuate.count(entry.first); });
+            if (end != loop.onDet.end()) {
+                loop.onDet.erase(end, loop.onDet.end());
+                loop.lastLeaveTime = now;
+            }
+        }
+    }
+    for (int index : fresh) {
+        auto& loop = s.loops.at(index);
+        const int lane = loop.lane;
+        auto observe = [&](int v) {
+            const auto& ignored = s.veh[v].noRem;
+            if (!s.detects(loop, v) || std::find(ignored.begin(), ignored.end(), lane) != ignored.end()) return;
+            if (s.positionOnLane(v, lane) >= loop.pos && s.backPositionOnLane(v, lane) <= loop.endPos)
+                loop.onDet.emplace_back(v, now);
+        };
+        for (int v : s.lanes[lane].vehs) observe(v);
+        for (int v : s.lanes[lane].partials) observe(v);
     }
 }
 
@@ -1027,6 +1119,19 @@ void remapVehicle(const Sim& live, Prepared& plan, const Correspondence& m, int 
         const auto& b = m.net.lanes[lane];
         require(a.id == b.id && a.permissions == b.permissions,
                 "changed transfer or detector lane ", a.id);
+        if (plan.automaticLoops) {
+            // Virtual transfers and lane aliases own their original
+            // reminders, even when the vehicle has no current body here.
+            const auto& before = live.laneLoops.at(old);
+            const auto& after = s.laneLoops.at(lane);
+            require(before.size() == after.size(), "changed transfer detector set ", a.id);
+            for (size_t i = 0; i < before.size(); ++i) {
+                const auto& src = live.loops.at(before[i]);
+                const auto& dst = s.loops.at(after[i]);
+                require(src.pos == dst.pos && src.endPos == dst.endPos && src.vTypes == dst.vTypes,
+                        "changed transfer detector input ", a.id);
+            }
+        }
         if (!sameGeometry(a, b)) {
             require(plan.construction && translatedLane(live, m, old, lane, limit),
                     "changed transfer or detector lane ", a.id);
@@ -1934,7 +2039,9 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
                 !isRailway(s.net.lanes.at(target.lanes.front()).permissions), "changed type calibrator edge ", item.first);
     }
     preserveRoadStops(live, s, m, liveRoads);
-    preserveSignals(live, s, m);
+    std::vector<int> freshLoops;
+    if (automaticLoops) rebindAutomaticLoops(live, s, m, freshLoops);
+    else preserveSignals(live, s, m);
     preserveMeasurements(live, *this, m);
     // Commit swaps the candidate Sim into the live owner. Keep the
     // translated edits there too, with the original cursor and order.
@@ -1992,6 +2099,7 @@ void Prepared::prepare(const Sim& live, const NetworkRequest& request, ThreadPoo
     const auto prior = leaders(live, request.maxDisplacement, workers);
     placeQueues(live, *this, prior, request.maxDisplacement, workers);
     restoreLaneOccupancy(live, s, m, workers);
+    if (automaticLoops) refreshLoopOccupancy(*this, freshLoops);
     // Several publications can occur before the next step. Separation
     // on an intermediate graph ends an exception even without motion.
     // Edit only the staged copy, never the live set during a preview.

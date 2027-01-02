@@ -217,6 +217,7 @@ struct Prepared {
     bool unchanged = false;
     bool construction = false;
     bool liveRoads = false;
+    bool automaticLoops = false;  // rebuild generated actuation on this candidate only
     bool keepSpeedHistory = false;
     LiveTraffic traffic;
     std::shared_ptr<AccessIndex> retiredAccess;

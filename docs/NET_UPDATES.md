@@ -742,7 +742,10 @@ Set `includeJourneyDetails=False` on live calls to omit the serialized
 repair rows. The default for `publishNetwork` keeps them. The
 `demandMigration` receipt includes `journeyDetails`, `journeyCount`,
 `searches`, `waiting`, `circulating` and `displaced`. A search job can
-serve equivalent requests or try several valid entrances. A compact
+serve equivalent requests or try several valid entrances. `sharedSearches`
+counts extra jobs served by a common forward tree. It excludes jobs
+eliminated by a reachability check. The optional `lastAccess` counters
+describe the last permission scan, separate from full graph receipts. A compact
 preview cannot supply missing details at publication. A full preview
 can also serve a compact publication while its input and state match.
 `includePhysicalDetails=False` remains independent. The C entry point
@@ -759,8 +762,22 @@ compatible geometry and attributes.
 
 Ordinary fixed-time traffic lights can be added, changed or removed when
 there are no competing programs, external controls, detectors, schedules
-or signal output bindings. Matching controllers retain their clocks by
-ID. Surviving stop locations and walking paths must be compatible.
+or signal output bindings. Matching controllers retain their clocks by ID.
+
+For actuated lights with automatically generated detectors, live edits
+can also change the turns served by an existing program. Keep the same
+controllers in the same order with the original phase definitions. At
+publication, the candidate keeps its own detector indices and phase bindings.
+An unchanged detector inherits history by controller, approach lane and
+physical placement. A new detector samples vehicles already covering it.
+An evacuated car leaves its old loop and activates a new one only after a
+successful insertion. See the [two-controller test](../tests/test_live_actuated.py).
+This requires a network of independent static or actuated programs without
+custom actuation parameters, alternate programs, external detector bindings,
+switching rules, schedules or signal output streams. The stricter binding
+rules still apply when these dependencies are present.
+
+Surviving stop locations and walking paths must be compatible.
 For a live walking area the approach, exit, lane and path geometry are
 rebound together. Changing the active crossing or the walking model can
 reject the candidate. A bus may take a detour between surviving stops
@@ -867,9 +884,10 @@ current graph. An origin outside the fully explored set cannot reach that
 destination. A nonzero `lastAccess.separated` counts these independent
 search jobs, after requests with identical costs have been grouped. It
 does not count vehicles. Each vehicle still receives its own hold.
-The check retains at most 64 incoming roads per group and 256 groups per
-batch. A larger set uses the full weighted search. Reopening the street
-creates a fresh batch, so cached negatives cannot delay reconnection.
+The check retains at most 64 edges per group, including any internal
+predecessors, and 256 groups per batch. A larger set uses the full
+weighted search. Reopening the street creates a fresh batch, so cached
+negatives cannot delay reconnection.
 
 On reopening a road, many drivers may be able to reach the same destination
 again. Different speed factors and caps can still make their best routes
